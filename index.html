@@ -342,8 +342,8 @@ let db = {
 // v87 문제저장소: 운영 db와 분리. 화면을 열 때만 한 페이지씩 읽는다.
 const problemStore = {
   items:[], selected:new Set(), lastDoc:null, page:1, hasMore:false,
-  loading:false, loaded:false, queryToken:'', searchDebounce:null, filter:{q:'',grade:'',semester:'',major:'',middle:'',concept:'',geometry:'',ask:'',skill:''},
-  tab:'library', ingest:{sources:[],drafts:[],loading:false,loaded:false,sourceFilter:'',statusFilter:'review',aiFilter:'',materialKind:'textbook',school:'',examYear:'',examTerm:'',examType:''},
+  loading:false, loaded:false, queryToken:'', filter:{q:'',source:'',pageFrom:'',pageTo:'',noFrom:'',noTo:'',grade:'',semester:'',major:'',middle:'',concept:'',geometry:'',ask:'',skill:''},
+  tab:'library', ingest:{sources:[],drafts:[],loading:false,loaded:false,sourceFilter:'',loadedSource:'',lastDoc:null,hasMore:false,search:{},statusFilter:'review',aiFilter:'',materialKind:'textbook',school:'',examYear:'',examTerm:'',examType:''},
   analysisRun:{active:false,total:0,done:0,current:'',message:'',error:''},
   saveRun:{active:false,total:0,done:0,saved:0,duplicates:0,failed:0,message:'',errors:[]}
 };
@@ -9275,23 +9275,34 @@ function renderStudentProgressPage(){
 
 /* ---------------- PROBLEM REPOSITORY (on-demand / paged) ---------------- */
 
-function setProblemRepoTab(tab){ problemStore.tab=tab; if(tab==='ingest') ensureProblemIngestLoaded(); render(); }
-async function loadProblemIngestQueue(){
-  if(problemStore.ingest.loading) return;
-  problemStore.ingest.loading=true; render();
+function setProblemRepoTab(tab){
+  if(problemStore.tab!==tab){problemStore.tab=tab;problemStore.loaded=false;problemStore.items=[];problemStore.selected.clear();}
+  if(tab==='ingest') ensureProblemIngestLoaded();
+  render();
+}
+async function loadProblemIngestQueue(reset=true){
+  const ing=problemStore.ingest;
+  if(ing.loading || session?.mode!=='director') return;
+  const sourceId=ing.sourceFilter;
+  if(ing.loadedSource!==sourceId) reset=true;
+  ing.loading=true; render();
   try{
-    const [srcSnap,draftSnap]=await Promise.all([
-      fsdb.collection('problemSources').orderBy('createdAt','desc').limit(50).get().catch(()=>fsdb.collection('problemSources').limit(50).get()),
-      fsdb.collection('problemDrafts').orderBy('createdAt','desc').limit(200).get().catch(()=>fsdb.collection('problemDrafts').limit(200).get())
-    ]);
-    problemStore.ingest.sources=srcSnap.docs.map(d=>({id:d.id,...d.data()}));
-    problemStore.ingest.drafts=draftSnap.docs.map(d=>({id:d.id,...d.data()}));
-    problemStore.ingest.loaded=true;
+    const pageSize=100;
+    const collection=fsdb.collection('problemDrafts');
+    let query=sourceId?collection.where('sourceId','==',sourceId):collection.orderBy('createdAt','desc');
+    if(!reset&&ing.lastDoc) query=query.startAfter(ing.lastDoc);
+    const [srcSnap,draftSnap]=await Promise.all([reset?fsdb.collection('problemSources').get():null,query.limit(pageSize).get()]);
+    if(ing.sourceFilter!==sourceId) return;
+    if(srcSnap) ing.sources=srcSnap.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||'')));
+    const rows=draftSnap.docs.map(d=>({id:d.id,...d.data()}));
+    ing.drafts=reset?rows:[...ing.drafts,...rows];
+    ing.lastDoc=draftSnap.docs.at(-1)||null;ing.hasMore=draftSnap.size===pageSize;
+    ing.loadedSource=sourceId;ing.loaded=true;
   }catch(e){ console.error('problem ingest queue load',e); alert('문제 수집 대기열을 불러오지 못했어요.'); }
-  finally{ problemStore.ingest.loading=false; render(); }
+  finally{ing.loading=false;if(ing.sourceFilter!==sourceId) await loadProblemIngestQueue();else render();}
 }
 function ensureProblemIngestLoaded(){ if(!problemStore.ingest.loaded&&!problemStore.ingest.loading) setTimeout(loadProblemIngestQueue,0); }
-function ingestStatusLabel(s){ return ({queued:'수집대기',analyzing:'자동분석',review:'검토필요',ready:'저장가능',saved:'저장완료',superseded:'이전버전',error:'오류'})[s]||s||'수집대기'; }
+function ingestStatusLabel(s){ return ({queued:'수집대기',analyzing:'자동분석',review:'검토필요',ready:'저장가능',saved:'저장완료',superseded:'이전버전',excluded:'검토 제외',error:'오류'})[s]||s||'수집대기'; }
 
 const PROBLEM_ANALYSIS_VERSION='mnm-taxonomy-v1';
 function problemRuleAnalysis(d){
@@ -9358,11 +9369,14 @@ function problemAiQuality(d){
   return {analyzed:true,valid,issues,confidence:aiConf};
 }
 function problemDraftStatus(d){
-  if(d.status==='saved'||d.status==='superseded'||d.status==='error'||d.status==='analyzing'||d.status==='queued') return d.status;
+  if(['saved','superseded','excluded','error','analyzing','queued'].includes(d.status)) return d.status;
+  if(problemIsPdfDraft(d)&&(!problemDraftUsable(d)||!problemAnswerVerified(d))) return 'review';
   if(d.workshopClassificationRequired&&!(d.grade&&d.semester&&d.majorUnit&&d.middleUnit&&d.curriculumId&&d.primaryUnitId&&d.primaryTypeId&&d.problemTypeName&&d.difficultyConfirmed)) return 'review';
-  if(d.analysis?.needsVision && d.analysis?.status==='vision-pending') return 'review';
-  const aq=problemAiQuality(d);
-  if(aq.analyzed && !aq.valid) return 'review';
+  if(!problemHasManualTaxonomy(d)){
+    if(d.analysis?.needsVision && d.analysis?.status==='vision-pending') return 'review';
+    const aq=problemAiQuality(d);
+    if(aq.analyzed && !aq.valid) return 'review';
+  }
   return problemDraftConfidence(d)>=78 ? 'ready' : 'review';
 }
 
@@ -9522,8 +9536,10 @@ function problemDraftPublicData(d){
     askType:d.askType||'', solutionSkills:d.solutionSkills||[], predictedDifficulty:d.predictedDifficulty||'',materialKind:d.materialKind||'textbook',
     school:d.school||'',examYear:Number(d.examYear)||null,examTerm:d.examTerm||'',examType:d.examType||'',pastExam:!!(d.pastExam||d.isPastExam),isPastExam:!!(d.pastExam||d.isPastExam),majorQuestion:!!(d.majorQuestion||d.isKeyProblem),isKeyProblem:!!(d.majorQuestion||d.isKeyProblem),isFrequent:!!d.isFrequent,
     analysis:{version:d.analysis?.version||PROBLEM_ANALYSIS_VERSION,method:d.analysis?.method||d.analysis?.status||'reviewed',reviewedAt:d.analysis?.reviewedAt||null},
-    imageUrl:d.cropUrl||d.imageUrl||'', cropKey:d.cropKey||'', cropHash:d.cropHash||'', sourceId:d.sourceId||'', sourceName:d.sourceName||'',
+    imageUrl:problemDraftCropSrc(d), cropKey:d.cropKey||'', cropHash:d.cropHash||'', sourceId:d.sourceId||'', sourceName:d.sourceName||'',
     sourcePage:d.page||d.sourcePage||null, sourceProblemNo:d.problemNo||d.no||d.sourceProblemNo||'', occurrenceId:d.id||'',
+    printedProblemNo:d.printedProblemNo||'',
+    sourceOccurrences:d.sourceId?[problemSourceOccurrence(d)]:[],
     sourceKey:d.sourceKey||'', sourceKeys:d.sourceKey?[d.sourceKey]:[],
     originTypes:Array.isArray(d.originTypes)?d.originTypes:[],
     provenance:{sourceId:d.sourceId||'',page:d.page||d.sourcePage||null,problemNo:d.problemNo||d.no||d.sourceProblemNo||'',draftId:d.id||'',ingestVersion:d.ingestVersion||'v87.1',origins:Array.isArray(d.origins)?d.origins:[]},
@@ -9658,7 +9674,7 @@ async function findOpenProblemDraftBySourceKey(sourceKey){
   try{
     const snap=await fsdb.collection('problemDrafts').where('sourceKey','==',sourceKey).limit(10).get();
     const docs=snap.docs.map(d=>({id:d.id,...d.data()}));
-    return docs.find(d=>!['saved','superseded','error'].includes(d.status)) || docs.find(d=>d.status==='saved') || null;
+    return docs.find(d=>!['saved','superseded','excluded','error'].includes(d.status)) || docs.find(d=>d.status==='saved') || null;
   }catch(e){ console.warn('[문제후보 출처키 검색]',e); return null; }
 }
 async function linkProblemOrigin(originType,originId,{problemId='',problemDraftId=''}={}){
@@ -9873,6 +9889,7 @@ async function syncAnsweredQuestionToProblemRepo(qId,answerText,answerPhotos,tag
 
 async function saveProblemDraft(draftId,options={}){
   const silent=!!options.silent;
+  if(session?.mode!=='director') return {ok:false,status:'director-only'};
   const d=problemStore.ingest.drafts.find(x=>x.id===draftId);
   if(!d) return {ok:false,status:'missing'};
   const computed=problemDraftStatus(d);
@@ -9887,6 +9904,11 @@ async function saveProblemDraft(draftId,options={}){
   try{
     const publicData=problemDraftPublicData(d);
     assertNoAnswerLeak(publicData);
+    if(problemIsPdfDraft(d)){
+      const result=await saveVerifiedPdfDraft(d,publicData);
+      if(!silent) render();
+      return result;
+    }
     const fpInfo=problemFingerprintInfo(d);
     const dupSnap=fpInfo.safe
       ? await fsdb.collection('problems').where('dedupFingerprint','==',publicData.dedupFingerprint).limit(1).get()
@@ -10005,7 +10027,7 @@ async function createProblemDraftsFromManifest(packet,{confirmWarnings=true}={})
     title:src.title||src.fileName||'PDF 원본',fileName:src.fileName||'',sourceType:src.sourceType||'pdf',
     grade:src.grade||'',semester:src.semester||'',majorUnit:src.majorUnit||'',middleUnit:src.middleUnit||'',
     materialKind:src.materialKind==='exam'?'exam':'textbook',school:src.school||'',examYear:Number(src.examYear)||null,examTerm:src.examTerm||'',examType:src.examType||'',
-    pageCount:Number(src.pageCount||0)||null,problemCount:problems.length,
+    pageCount:Number(src.pageCount||0)||null,problemCount:problems.length,fileHash:src.fileHash||'',
     ingestMethod:src.ingestMethod||'manifest',segmentationMeta:src.segmentationMeta||null,createdAt:now,ingestVersion:'v87.3'
   });
   if(!sourceId) throw new Error('원본 등록 실패');
@@ -10205,7 +10227,7 @@ function problemPdfRegionBottom(p,x0,x1,top,nextTop){
     if(ix<x0+8||ix>x1-4||base<top+4||base>=nextTop-4) continue;
     lo=Math.max(lo,base+3);
   }
-  return Math.max(top+55,Math.min(hi,lo));
+  return Math.max(top+1,Math.min(hi,lo));
 }
 // ---- 번호 없는 대표 문항(대표유형/대표문제) ----
 // 기준: 원본에 '유형 01' 같은 유형 번호가 있으면 그 번호로 안정적인 식별자('유형01-대표')를 만든다.
@@ -10256,7 +10278,7 @@ function problemPdfRepresentativeRegions(plans,rails,numbered){
     let nextTop=null;
     for(const n of numbered) if(n.page===m.page&&(n.column===m.side||(m.side==='FULL'&&n.column==='FULL'))&&n.markerY>m.top+4) nextTop=nextTop===null?n.markerY:Math.min(nextTop,n.markerY);
     for(const e of ev) if(e!==m&&e.page===m.page&&e.side===m.side&&e.top>m.top+4) nextTop=nextTop===null?e.top:Math.min(nextTop,e.top);
-    const bottom=nextTop!==null?problemPdfRegionBottom(p,x0,x1,top,nextTop):p.height-22;
+    const bottom=nextTop!==null?problemPdfRegionBottom(p,x0,x1,top,nextTop):p.height;
     out.push({problemNo,printedProblemNo:'',page:m.page,x0,y0:top,x1,y1:Math.min(p.height,bottom),column:m.side,markerX:m.x,markerY:m.top,
       segmentationMethod:'text-rail-sequence',markerPrefixLen:0,idSource,typeNo,reviewReason,representative:true});
   }
@@ -10290,7 +10312,7 @@ function problemPdfAdvancedRegions(plans,numbered){
       const sameColumn=n.column===e.side||(e.side==='L'&&n.column==='FULL'&&!twoCol);
       if(n.page===e.page&&sameColumn&&Number.isFinite(n.markerY)&&n.markerY>e.top+4) nextTop=nextTop===null?n.markerY:Math.min(nextTop,n.markerY);
     }
-    const bottom=nextTop!==null?problemPdfRegionBottom(e.p,x0,x1,top,nextTop):e.p.height-22;
+    const bottom=nextTop!==null?problemPdfRegionBottom(e.p,x0,x1,top,nextTop):e.p.height;
     const duplicate=counts.get(e.n)>1;
     return {
       problemNo:duplicate?id+'@p'+e.page+e.side:id,
@@ -10305,7 +10327,7 @@ function problemPdfAdvancedRegions(plans,numbered){
 function problemPdfBuildRegions(plans){
   const rails=problemPdfClusterRails(plans);
   const seq=problemPdfSequentialLabels(plans,rails);
-  const all=[], usedPrinted=new Set(), hasDuplicatePrinted=seq.labels.some((x,i,a)=>a.findIndex(y=>y.n===x.n)!==i);
+  const all=[], hasDuplicatePrinted=seq.labels.some((x,i,a)=>a.findIndex(y=>y.n===x.n)!==i);
 
   for(let i=0;i<seq.labels.length;i++){
     const label=seq.labels[i], p=plans.find(x=>x.pageNo===label.page); if(!p) continue;
@@ -10319,7 +10341,7 @@ function problemPdfBuildRegions(plans){
     }
     const markerTop=p.height-label.y;
     const top=Math.max(0,markerTop-14);
-    const bottom=next?problemPdfRegionBottom(p,x0,x1,top,p.height-next.y):p.height-22;
+    const bottom=next?problemPdfRegionBottom(p,x0,x1,top,p.height-next.y):p.height;
     const printedNo=String(label.n).padStart(2,'0');
     const problemNo=hasDuplicatePrinted?String(i+1).padStart(3,'0'):printedNo;
     all.push({
@@ -10327,7 +10349,6 @@ function problemPdfBuildRegions(plans){
       column:twoCol?label.side:'FULL',markerX:label.x,markerY:markerTop,
       segmentationMethod:'text-rail-sequence',markerPrefixLen:Number(label.prefixLen||0)
     });
-    usedPrinted.add(printedNo);
   }
   const reps=problemPdfRepresentativeRegions(plans,rails,all);
   const advanced=problemPdfAdvancedRegions(plans,all);
@@ -10345,6 +10366,20 @@ function problemPdfBuildRegions(plans){
       if(gridPages.has(a.page)) return a.y0-b.y0||a.x0-b.x0;
       return rank(a)-rank(b)||a.y0-b.y0;
     });
+  }
+  for(const p of plans){
+    const pageRegions=all.filter(r=>r.page===p.pageNo);
+    if(!pageRegions.length) continue;
+    const headings=(p.items||[]).filter(it=>PROBLEM_PDF_TYPE_HEAD_RE.test(String(it.str||'').normalize('NFKC').trim()));
+    for(const r of pageRegions){
+      for(const it of headings){
+        const x=Number(it.transform?.[4]), cut=p.height-Number(it.transform?.[5])-14;
+        if(x>=r.x0 && x<r.x0+p.width*.23 && cut>r.markerY+4 && cut<r.y1) r.y1=cut;
+      }
+      for(const later of pageRegions){
+        if(later.column===r.column && later.y0>r.markerY+4 && later.y0<r.y1) r.y1=later.y0;
+      }
+    }
   }
   return {
     regions:all,
@@ -10721,12 +10756,16 @@ async function problemPdfVisionRegions(pdf,pages,file,say,plans=[]){
       for(const seg of (data.segments||[])){
         const left=Number(seg.left),top=Number(seg.top),right=Number(seg.right),bottom=Number(seg.bottom);
         if(!(right>left&&bottom>top)) continue;
-        out.push({problemNo:String(seg.problemNo||out.length+1).padStart(2,'0'),page:n,
+        const printedProblemNo=seg.idSource==='app-generated'?'':problemPdfAnswerNoKey(seg.printedProblemNo??seg.problemNo);
+        out.push({problemNo:printedProblemNo||String(seg.problemNo||out.length+1).padStart(2,'0'),printedProblemNo,idSource:printedProblemNo?'ai-read':'app-generated',page:n,
           x0:left*pages[n].getViewport({scale:1}).width,y0:top*pages[n].getViewport({scale:1}).height,
           x1:right*pages[n].getViewport({scale:1}).width,y1:bottom*pages[n].getViewport({scale:1}).height,column:'AI'});
       }
     } finally { try{await deleteStoredPhoto(ref);}catch(_){} }
   }
+  const counts=new Map();
+  for(const region of out) counts.set(region.problemNo,(counts.get(region.problemNo)||0)+1);
+  out.forEach((region,i)=>{if(counts.get(region.problemNo)>1)region.problemNo+=`@p${region.page}-${i+1}`;});
   return out;
 }
 
@@ -10754,6 +10793,20 @@ function problemPdfAnswerNoKey(v){
   const n=Number(t);
   if(!Number.isFinite(n)||n<1||n>300) return '';
   return String(n).padStart(2,'0');
+}
+function problemPdfRegionAnswerKey(r){
+  if(['unresolved','app-generated'].includes(r.idSource)) return '';
+  if(r.representative) return r.idSource==='printed-type-number'?r.problemNo:'';
+  const label=r.printedProblemNo||r.problemNo||'';
+  return problemPdfAnswerNoKey(label)||label;
+}
+function problemPdfAnswerKeyCounts(regions){
+  const counts=new Map();
+  for(const r of regions){
+    const key=problemPdfRegionAnswerKey(r);
+    if(key) counts.set(key,(counts.get(key)||0)+1);
+  }
+  return counts;
 }
 // NFKC 는 전각 숫자·공백 정리에는 좋지만 ²→2, ½→1⁄2, ③→3 처럼 정답의 뜻을 바꾸는 글자도 일반 글자로 바꾼다. 그런 글자는 그대로 둔다.
 const PROBLEM_PDF_KEEP_FORM_CHARS='\u00B2\u00B3\u00B9\u00BC-\u00BE\u2070-\u209F\u2150-\u215F\u2460-\u2473\u2776-\u2793';
@@ -11010,10 +11063,10 @@ async function problemPdfExtractAnswerMapFromFile(file){
   return new Map([...map.entries()].map(([key,value])=>[key,{...value,sourceFile:file.name}]));
 }
 
-async function supersedeOlderProblemSourceDrafts(fileName,newSourceId){
-  if(!fileName||!newSourceId) return;
+async function supersedeOlderProblemSourceDrafts(fileHash,newSourceId){
+  if(!fileHash||!newSourceId) return;
   try{
-    const srcSnap=await fsdb.collection('problemSources').where('fileName','==',fileName).get();
+    const srcSnap=await fsdb.collection('problemSources').where('fileHash','==',fileHash).get();
     const oldSources=srcSnap.docs.filter(d=>d.id!==newSourceId&&!d.data()?.supersededBy);
     for(const srcDoc of oldSources){
       const draftSnap=await fsdb.collection('problemDrafts').where('sourceId','==',srcDoc.id).get();
@@ -11021,7 +11074,7 @@ async function supersedeOlderProblemSourceDrafts(fileName,newSourceId){
       let touched=0;
       draftSnap.docs.forEach(d=>{
         const data=d.data()||{};
-        if(data.status==='saved') return;
+        if(['saved','excluded'].includes(data.status)||data.cropEditedAt||data.imageSourceVerified||data.answerMethod==='director-review') return;
         batch.set(d.ref,{status:'superseded',supersededBy:newSourceId,supersededAt:new Date().toISOString()},{merge:true});
         touched++;
       });
@@ -11076,6 +11129,7 @@ async function autoIngestProblemPdf(input,options={}){
   try{
     say('PDF 엔진 불러오는 중…');
     const pdfjs=await loadMnmPdfJs(), bytes=new Uint8Array(await file.arrayBuffer());
+    const fileHash=await pdfSourceFingerprint(file);
     const pdf=await pdfjs.getDocument({data:bytes,cMapUrl:PROBLEM_PDF_CMAP_URL,cMapPacked:true}).promise, pages=[], plans=[];
     for(let n=1;n<=pdf.numPages;n++){ say(`페이지 분석 ${n}/${pdf.numPages}`); const pg=await pdf.getPage(n); pages[n]=pg; plans.push(await problemPdfPagePlan(pg,n)); }
     const built=problemPdfBuildRegions(plans);
@@ -11095,6 +11149,7 @@ async function autoIngestProblemPdf(input,options={}){
     const usedRepIds=new Set(regions.filter(r=>r.representative&&r.idSource==='printed-type-number').map(r=>r.problemNo));
     const unmatchedRep=[...answerMap.entries()].filter(([k,v])=>v&&v.representative&&!usedRepIds.has(k)).map(([k,v])=>({id:k,answerPage:v.answerPage||null}));
     if(unmatchedRep.length) segmentationMeta={...segmentationMeta,unmatchedRepresentativeAnswers:unmatchedRep};
+    const printedCounts=problemPdfAnswerKeyCounts(regions);
     const problems=[];
     for(let i=0;i<regions.length;i++){
       const r=regions[i]; say(`문항 crop·업로드 ${i+1}/${regions.length}`);
@@ -11106,20 +11161,20 @@ async function autoIngestProblemPdf(input,options={}){
       const cropKey=photoStorageKey(photo);
       if(!cropKey) throw new Error(`문항 ${r.problemNo} crop이 R2에 저장되지 않았습니다.`);
       uploadedRefs.push(photo);
-      const printedNo=r.representative?'':(r.printedProblemNo||r.problemNo);
+      const printedNo=r.representative?'':(r.printedProblemNo??r.problemNo);
       // 대표 문항은 식별자가 '유형NN-대표'(원본 유형 번호)일 때만 정답표와 연결한다. 앱 생성 번호('대표NN')·번호 누락·중복은 추측하지 않는다.
-      const linkKey=r.representative?(r.idSource==='printed-type-number'?r.problemNo:''):printedNo;
-      const key=linkKey?answerMap.get(linkKey):null, plan=plans.find(x=>x.pageNo===r.page);
-      let reviewReason=r.reviewReason||'';
+      const linkKey=problemPdfRegionAnswerKey(r), repeated=printedCounts.get(linkKey)>1;
+      const key=linkKey&&!repeated?answerMap.get(linkKey):null, plan=plans.find(x=>x.pageNo===r.page);
+      let reviewReason=r.reviewReason||(repeated?'printed-number-duplicate':'');
       if(!reviewReason&&r.representative&&r.idSource==='app-generated') reviewReason='app-generated-number-no-answer-link';
       if(!reviewReason&&r.representative&&r.idSource==='printed-type-number'&&!key) reviewReason='answer-table-entry-missing';
       if(!reviewReason&&key?.conflict) reviewReason='answer-table-conflict';
       const rawText=plan?problemPdfRegionText(plan.items,r,plan.height):'';
-      problems.push({problemNo:r.problemNo,printedProblemNo:printedNo,idSource:r.representative?r.idSource:'printed-number',typeNo:r.typeNo||'',reviewReason,answerSourcePage:key&&key.answerPage?key.answerPage:null,answerLinkBasis:key&&key.basis?key.basis:'',answerSourceFile:key&&key.answerPage?(key.sourceFile||options.answerSourceFile||file.name):'',page:r.page,rawText,rawTextDecoded:true,type:problemPdfInferType(rawText,key),grade:sourceMeta.grade,semester:sourceMeta.semester,majorUnit:sourceMeta.majorUnit,middleUnit:sourceMeta.middleUnit,materialKind:sourceMeta.materialKind,school:sourceMeta.school,examYear:sourceMeta.examYear,examTerm:sourceMeta.examTerm,examType:sourceMeta.examType,pastExam:sourceMeta.materialKind==='exam',isPastExam:sourceMeta.materialKind==='exam',cropUrl:'',cropKey,cropHash,media:photo?[photo]:[],segmentationMethod:r.segmentationMethod||segmentationMeta.method||'',segmentationQuality:Number(segmentationMeta.quality||0),answer:key?.answer||'',answerConfidence:key?.confidence||0,answerMethod:key?.method||'needs-review',status:'review'});
+      problems.push({problemNo:r.problemNo,printedProblemNo:printedNo,idSource:r.idSource||'printed-number',typeNo:r.typeNo||'',reviewReason,answerSourcePage:key&&key.answerPage?key.answerPage:null,answerLinkBasis:key&&key.basis?key.basis:'',answerSourceFile:key&&key.answerPage?(key.sourceFile||options.answerSourceFile||file.name):'',page:r.page,rawText,rawTextDecoded:true,type:problemPdfInferType(rawText,key),grade:sourceMeta.grade,semester:sourceMeta.semester,majorUnit:sourceMeta.majorUnit,middleUnit:sourceMeta.middleUnit,materialKind:sourceMeta.materialKind,school:sourceMeta.school,examYear:sourceMeta.examYear,examTerm:sourceMeta.examTerm,examType:sourceMeta.examType,pastExam:sourceMeta.materialKind==='exam',isPastExam:sourceMeta.materialKind==='exam',cropUrl:'',cropKey,cropHash,media:photo?[photo]:[],originalRegion:problemRegionRatios(r,pages[r.page].getViewport({scale:1})),segmentationMethod:r.segmentationMethod||segmentationMeta.method||'',segmentationQuality:Number(segmentationMeta.quality||0),answer:key?.answer||'',answerConfidence:key?.confidence||0,answerMethod:key?.method||'needs-review',status:'review'});
     }
     say('수집 대기열 저장 중…');
-    const ingestOut=await createProblemDraftsFromManifest({source:{title:file.name.replace(/\.pdf$/i,''),fileName:file.name,sourceType:'pdf',pageCount:pdf.numPages,grade:sourceMeta.grade,semester:sourceMeta.semester,majorUnit:sourceMeta.majorUnit,middleUnit:sourceMeta.middleUnit,materialKind:sourceMeta.materialKind,school:sourceMeta.school,examYear:sourceMeta.examYear,examTerm:sourceMeta.examTerm,examType:sourceMeta.examType,ingestMethod:'browser-pdfjs-v3-rail-sequence',segmentationMeta},problems},{confirmWarnings:false});
-    if(ingestOut?.sourceId) await supersedeOlderProblemSourceDrafts(file.name,ingestOut.sourceId);
+    const ingestOut=await createProblemDraftsFromManifest({source:{title:file.name.replace(/\.pdf$/i,''),fileName:file.name,fileHash,sourceType:'pdf',pageCount:pdf.numPages,grade:sourceMeta.grade,semester:sourceMeta.semester,majorUnit:sourceMeta.majorUnit,middleUnit:sourceMeta.middleUnit,materialKind:sourceMeta.materialKind,school:sourceMeta.school,examYear:sourceMeta.examYear,examTerm:sourceMeta.examTerm,examType:sourceMeta.examType,ingestMethod:'browser-pdfjs-v3-rail-sequence',segmentationMeta},problems},{confirmWarnings:false});
+    if(ingestOut?.sourceId) await supersedeOlderProblemSourceDrafts(fileHash,ingestOut.sourceId);
     problemStore.ingest.loaded=false; await loadProblemIngestQueue();
     const mcCount=problems.filter(x=>x.type==='mc').length, constructedCount=problems.filter(x=>x.type==='constructed').length;
     say(`완료 · ${regions.length}문항 자동분리 · ${textDetected?'문항번호 레일+연속성':'AI 이미지'} 방식 · 경계품질 ${Math.round(Number(segmentationMeta.quality||0)*100)}% · 객관식 ${mcCount}문항${constructedCount?` · 서술형 ${constructedCount}문항`:''} · 뒤쪽 정답표 ${answerMap.size}개 자동연결 · 나머지 검토필요`);
@@ -11196,6 +11251,7 @@ function problemAiPatch(raw,d,method='server-vision'){
     solutionSkills:a.solutionSkills,
     predictedDifficulty:a.predictedDifficulty,
     type:a.type,
+    updatedAt:new Date().toISOString(),
     analysis:{version:PROBLEM_ANALYSIS_VERSION,method,needsVision:false,status:'analyzed',confidence:a.confidence,analyzedAt:new Date().toISOString()}
   };
   const next={...d,...patch,status:''};
@@ -11234,9 +11290,11 @@ async function analyzeProblemDraftWithServer(d){
   return out.analysis||out;
 }
 async function analyzePendingProblemDrafts(){
+  if(session?.mode!=='director') return;
   const run=problemStore.analysisRun;
   if(run.active){alert(`이미 이미지 분석 중이에요. (${run.done}/${run.total})`);return;}
   const rows=problemStore.ingest.drafts.filter(d=>{
+    if(!problemDraftIsOpen(d)) return false;
     if(!(d.cropKey||photoStorageKey(d.media?.[0]))) return false;
     if(d.analysis?.status==='vision-pending') return true;
     if(d.analysis?.status==='analyzed' && !problemAiQuality(d).valid) return true;
@@ -11289,34 +11347,41 @@ async function analyzePendingProblemDrafts(){
 
 function problemDraftMissing(d){
   const miss=[];
+  if(problemIsPdfDraft(d)&&d.imageSourceVerified!==true) miss.push('이미지·출처 미확인');
   if(!(d.problemText||d.rawText)) miss.push('문제텍스트 미확인');
   if(!d.grade) miss.push('학년 미확인');
   if(!d.semester) miss.push('학기 미확인');
   if(!(d.majorUnit||d.major)) miss.push('대단원 미확인');
   if(!(d.middleUnit||d.middle)) miss.push('중단원 미확인');
   if(!d.type) miss.push('문항유형 미확인');
-  if((d.type||'short')!=='constructed'&&!String(d.answer||'').trim()) miss.push('정답 미확인');
+  if((d.type||'short')!=='constructed'&&(!String(d.answer||'').trim()||(problemIsPdfDraft(d)&&!problemAnswerVerified(d)))) miss.push('정답 미확인');
   if(!(d.cropKey||d.cropUrl||d.imageUrl||d.originalRegion)) miss.push('원본 crop 없음');
-  if(d.analysis?.needsVision&&d.analysis?.status==='vision-pending') miss.push('이미지분석 대기');
+  if(!problemHasManualTaxonomy(d)&&d.analysis?.needsVision&&d.analysis?.status==='vision-pending') miss.push('이미지분석 또는 풀이기술 확인 대기');
   if(d.workshopClassificationRequired&&!(d.grade&&d.semester&&d.majorUnit&&d.middleUnit&&d.curriculumId&&d.primaryUnitId&&d.primaryTypeId&&d.problemTypeName&&d.difficultyConfirmed)) miss.push('M&m 분류·난이도 미확정');
   const aq=problemAiQuality(d);
-  if(aq.analyzed&&!aq.valid) miss.push('AI분석 검토: '+aq.issues.join(', '));
+  if(!problemHasManualTaxonomy(d)&&aq.analyzed&&!aq.valid) miss.push('AI분석 검토: '+aq.issues.join(', '));
   return miss;
 }
 async function queueProblemDraftReanalysis(id){
   const d=problemStore.ingest.drafts.find(x=>x.id===id); if(!d)return;
-  const analysis={...(d.analysis||{}),needsVision:true,status:'vision-pending',queuedAgainAt:new Date().toISOString()};
-  const ok=await fsUpdate('problemDrafts',id,{analysis,status:'review'});
-  if(ok){ d.analysis=analysis; d.status='review'; render(); }
+  if(session?.mode!=='director'||!problemDraftIsOpen(d)) return;
+  const updatedAt=new Date().toISOString(), analysis={...(d.analysis||{}),needsVision:true,status:'vision-pending',queuedAgainAt:updatedAt};
+  const ok=await fsUpdate('problemDrafts',id,{analysis,status:'review',updatedAt});
+  if(ok){ Object.assign(d,{analysis,status:'review',updatedAt}); render(); }
 }
 async function updateProblemDraftAnswer(id,value){
   const answer=String(value||'').trim();
   const d=problemStore.ingest.drafts.find(x=>x.id===id); if(!d)return;
-  const patch={answer,answerMethod:'director-review',answerConfidence:answer?1:0,updatedAt:new Date().toISOString()};
+  if(session?.mode!=='director'||(problemIsPdfDraft(d)&&!problemDraftIsOpen(d))) return;
+  const patch={answer,answerMethod:'director-review',answerConfidence:answer?1:0,answerNeedsRecheck:false,updatedAt:new Date().toISOString()};
+  if(answer!==String(d.answer||'').trim()||(problemIsPdfDraft(d)&&!problemAnswerVerified(d))) patch.acceptedAnswers=answer?[answer]:[];
   const next={...d,...patch}; patch.confidence=problemDraftConfidence(next); patch.status=problemDraftStatus(next);
-  const ok=await fsUpdate('problemDrafts',id,patch);
-  if(!ok){alert('정답 저장에 실패했어요.');return;}
-  Object.assign(d,patch); render();
+  try{
+    if(problemIsPdfDraft(d)) await updateProblemReviewDraft(d,patch);
+    else if(await fsUpdate('problemDrafts',id,patch)) Object.assign(d,patch);
+    else throw new Error('정답 저장에 실패했어요.');
+    render();
+  }catch(e){alert(problemErrorText(e));}
 }
 async function updateProblemDraftTag(id,tag,checked){
   const d=problemStore.ingest.drafts.find(x=>x.id===id); if(!d)return;
@@ -11347,9 +11412,10 @@ function problemDraftCropSrc(d){
 
 function renderProblemIngest(){
   ensureProblemIngestLoaded();
-  const ing=problemStore.ingest;
+  const ing=problemStore.ingest, source=ing.sources.find(s=>s.id===ing.sourceFilter), search=ing.search||{};
   const drafts=ing.drafts.filter(d=>{
     if(ing.sourceFilter&&d.sourceId!==ing.sourceFilter) return false;
+    if(!problemMatchesSource(d,search)) return false;
     if(ing.statusFilter&&problemDraftStatus(d)!==ing.statusFilter) return false;
     if(ing.aiFilter==='done') return problemAiQuality(d).valid;
     if(ing.aiFilter==='review') return d.analysis?.status==='analyzed'&&!problemAiQuality(d).valid;
@@ -11362,8 +11428,11 @@ function renderProblemIngest(){
   ${problemStore.saveRun.message?`<div id="problemSaveRunStatus" style="margin-top:8px;font-size:12px;font-weight:700;color:${problemStore.saveRun.failed?'#b5473d':'#6f6a59'};">${escapeHtml(problemStore.saveRun.message)}</div>`:''}
   ${problemStore.saveRun.errors?.length?`<div style="margin-top:7px;padding:9px 10px;background:#fff1ef;border:1px solid #f2c8c2;border-radius:8px;font-size:11px;line-height:1.65;color:#8b3f36;"><b>저장 실패 상세</b><br>${problemStore.saveRun.errors.slice(0,8).map(x=>`${escapeHtml(String(x.no))} · ${escapeHtml(String(x.error))}`).join('<br>')}<div style="margin-top:7px;"><button class="btn sm outline" onclick="saveAllReadyProblemDrafts()">실패/남은 저장가능 문항 다시 저장</button></div></div>`:''}
   <div style="margin-top:10px;padding:10px;background:#faf8f2;border-radius:9px;font-size:12px;line-height:1.7;"><b>저장 원칙</b> · PDF/학습보관함/학생질문은 모두 같은 문제저장소로 유입 · 문제/도형 원본은 <code>problems</code> · 유입경로는 <code>problemSources/problemDrafts</code> · 정답/선생님 해설은 학생 비공개 <code>problemKeys</code></div><div id="problemPdfAutoStatus" style="margin-top:8px;font-size:12px;color:${problemStore.analysisRun.error?'#b5473d':problemStore.analysisRun.active?'#7a5b00':'#6f6a59'};font-weight:${problemStore.analysisRun.active?'700':'400'};">${escapeHtml((typeof pdfBackgroundState!=='undefined'&&pdfBackgroundState.message)||problemStore.analysisRun.message||'PDF를 선택하세요. 업로드 완료 후에는 화면을 닫아도 서버가 처리합니다.')}</div><div id="pdfBackgroundJobs">${typeof renderPdfBackgroundJobs==='function'?renderPdfBackgroundJobs():''}</div></div>
-  <div class="card" style="margin-bottom:12px;"><div class="row" style="gap:8px;flex-wrap:wrap;"><select onchange="problemStore.ingest.sourceFilter=this.value;render();"><option value="">모든 원본</option>${ing.sources.map(x=>`<option value="${x.id}" ${ing.sourceFilter===x.id?'selected':''}>${escapeHtml(x.title||x.fileName||x.id)}</option>`).join('')}</select><select onchange="problemStore.ingest.statusFilter=this.value;render();"><option value="">모든 상태</option>${['queued','analyzing','review','ready','saved','superseded','error'].map(x=>`<option value="${x}" ${ing.statusFilter===x?'selected':''}>${ingestStatusLabel(x)}</option>`).join('')}</select><select onchange="problemStore.ingest.aiFilter=this.value;render();"><option value="" ${!ing.aiFilter?'selected':''}>모든 AI 상태</option><option value="done" ${ing.aiFilter==='done'?'selected':''}>AI 분석완료</option><option value="review" ${ing.aiFilter==='review'?'selected':''}>AI 검토필요</option><option value="pending" ${ing.aiFilter==='pending'?'selected':''}>이미지분석 대기</option></select><span class="badge gray">원본 ${ing.sources.length}</span><span class="badge gray">초안 ${drafts.length}</span><span class="badge green">저장가능 ${sum.ready}</span><span class="badge yellow">검토 ${sum.review}</span><span class="badge gray">이미지분석 ${sum.vision}</span><span class="badge gray">정답확인 ${sum.answer}</span></div></div>
-  <div class="card">${ing.loading&&!ing.loaded?'<div class="empty">수집 대기열 불러오는 중…</div>':drafts.length?drafts.map(d=>{const crop=problemDraftCropSrc(d),miss=problemDraftMissing(d),glyph=problemTextGlyphIssue(d.problemText||d.rawText||'');return `<div style="padding:12px 0;border-bottom:1px solid var(--line);"><div class="row between"><div><b>${escapeHtml(d.problemNo||d.no||'문항')}</b>${d.idSource==='app-generated'?' <span class="badge gray" title="원본에 인쇄된 번호가 아니라 앱이 쪽 순서대로 붙인 번호">앱 생성 번호</span>':''}${d.reviewReason?` <span class="badge yellow" title="${escapeHtml(d.reviewReason)}">번호·정답 검토</span>`:''} <span class="badge ${problemDraftStatus(d)==='review'?'yellow':problemDraftStatus(d)==='ready'?'green':'gray'}">${ingestStatusLabel(problemDraftStatus(d))}</span>${d.analysis?.status==='analyzed'?(problemAiQuality(d).valid?'<span class="badge green">AI 완료</span>':'<span class="badge yellow">AI 검토필요</span>'):''}<span class="badge gray">자료완성도 ${problemDraftConfidence(d)}%</span></div><span style="font-size:11px;color:#8a8674;">${d.page?`p.${d.page}`:''}</span></div><div style="display:grid;grid-template-columns:minmax(160px,260px) 1fr;gap:12px;margin-top:8px;align-items:start;">${crop?`<img src="${escapeHtml(crop)}" style="width:100%;max-height:300px;object-fit:contain;background:white;border:1px solid var(--line);border-radius:8px;" loading="lazy">`:`<div class="empty" style="padding:20px 8px;">원본 crop 없음</div>`}<div><div style="font-size:12px;">${escapeHtml(problemReadableProblemText(d)||'원본 이미지 분석 대기')}</div>${glyph.has?`<div style="font-size:10px;color:#7a6b4b;margin-top:4px;">✓ PDF 수식글꼴 자동보정${glyph.unknown?` · 미확인 기호 ${glyph.unknown}개는 원본 이미지 기준`:''}</div>`:''}<div style="font-size:11px;color:#8a8674;margin-top:6px;">${[d.grade,d.semester,d.majorUnit,d.middleUnit,d.geometryStructure,d.askType].filter(Boolean).map(escapeHtml).join(' · ')||'분류 대기'}</div>
+  <div class="card" style="margin-bottom:12px;"><div class="row" style="gap:8px;flex-wrap:wrap;"><select aria-label="원본 교재" onchange="setProblemIngestSource(this.value)"><option value="">모든 원본</option>${ing.sources.map(x=>`<option value="${escapeHtml(x.id)}" ${ing.sourceFilter===x.id?'selected':''}>${escapeHtml(x.title||x.fileName||x.id)}</option>`).join('')}</select><select onchange="problemStore.ingest.statusFilter=this.value;render();"><option value="">모든 상태</option>${['queued','analyzing','review','ready','saved','superseded','excluded','error'].map(x=>`<option value="${x}" ${ing.statusFilter===x?'selected':''}>${ingestStatusLabel(x)}</option>`).join('')}</select><select onchange="problemStore.ingest.aiFilter=this.value;render();"><option value="" ${!ing.aiFilter?'selected':''}>모든 AI 상태</option><option value="done" ${ing.aiFilter==='done'?'selected':''}>AI 분석완료</option><option value="review" ${ing.aiFilter==='review'?'selected':''}>AI 검토필요</option><option value="pending" ${ing.aiFilter==='pending'?'selected':''}>이미지분석 대기</option></select><span class="badge gray">원본 ${ing.sources.length}</span><span class="badge gray">초안 ${drafts.length}</span><span class="badge green">저장가능 ${sum.ready}</span><span class="badge yellow">검토 ${sum.review}</span><span class="badge gray">이미지분석 ${sum.vision}</span><span class="badge gray">정답확인 ${sum.answer}</span></div>
+  <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px;align-items:end;">${problemSearchFields(search,true)}${source?.sourceType==='pdf'?'<button class="btn outline" onclick="openProblemCropEditor()">누락 문항 추가</button>':''}</div>
+  ${source?.unsegmentedPages?.length?`<div style="margin-top:8px;color:#8b5b24;">자동 분리 문항이 없는 쪽 · ${escapeHtml(source.unsegmentedPages.join(', '))}</div>`:''}
+  ${source?.unmatchedAnswerKeys?.length?`<div style="margin-top:8px;color:#8b5b24;">정답표에서 문항과 연결되지 않은 번호 · ${escapeHtml(source.unmatchedAnswerKeys.join(', '))}</div>`:''}</div>
+  <div class="card">${ing.loading&&!ing.loaded?'<div class="empty">수집 대기열 불러오는 중…</div>':drafts.length?drafts.map(d=>{const crop=problemDraftCropSrc(d),miss=problemDraftMissing(d),glyph=problemTextGlyphIssue(d.problemText||d.rawText||'');return `<div data-problem-draft style="padding:12px 0;border-bottom:1px solid var(--line);"><div class="row between"><div><b>${escapeHtml(d.problemNo||d.no||'문항')}</b>${d.idSource==='app-generated'?' <span class="badge gray" title="원본에 인쇄된 번호가 아니라 앱이 쪽 순서대로 붙인 번호">앱 생성 번호</span>':''}${d.reviewReason?` <span class="badge yellow" title="${escapeHtml(d.reviewReason)}">번호·정답 검토</span>`:''} <span class="badge ${problemDraftStatus(d)==='review'?'yellow':problemDraftStatus(d)==='ready'?'green':'gray'}">${ingestStatusLabel(problemDraftStatus(d))}</span>${d.analysis?.status==='analyzed'?(problemAiQuality(d).valid?'<span class="badge green">AI 완료</span>':'<span class="badge yellow">AI 검토필요</span>'):''}<span class="badge gray">자료완성도 ${problemDraftConfidence(d)}%</span></div><span style="font-size:11px;color:#8a8674;">${escapeHtml([d.sourceName,d.page?`p.${d.page}`:''].filter(Boolean).join(' · '))}</span></div><div style="display:grid;grid-template-columns:minmax(160px,260px) 1fr;gap:12px;margin-top:8px;align-items:start;">${crop?`<img src="${escapeHtml(crop)}" alt="문항 원본" style="width:100%;max-height:300px;object-fit:contain;background:white;border:1px solid var(--line);border-radius:8px;" loading="lazy">`:`<div class="empty" style="padding:20px 8px;">원본 crop 없음</div>`}<div><div style="font-size:12px;">${escapeHtml(problemReadableProblemText(d)||'원본 이미지 분석 대기')}</div>${glyph.has?`<div style="font-size:10px;color:#7a6b4b;margin-top:4px;">✓ PDF 수식글꼴 자동보정${glyph.unknown?` · 미확인 기호 ${glyph.unknown}개는 원본 이미지 기준`:''}</div>`:''}<div style="font-size:11px;color:#8a8674;margin-top:6px;">${[d.grade,d.semester,d.majorUnit,d.middleUnit,d.geometryStructure,d.askType].filter(Boolean).map(escapeHtml).join(' · ')||'분류 대기'}</div>
 ${d.analysis?.status==='analyzed'?`<div style="margin-top:8px;">
   <button class="btn sm outline" onclick="currentSubState._problemAiDetail=currentSubState._problemAiDetail||{};currentSubState._problemAiDetail['${d.id}']=!currentSubState._problemAiDetail['${d.id}'];render();">${currentSubState._problemAiDetail?.[d.id]?'AI 분석결과 닫기':'AI 분석결과 보기'}</button>
   ${problemAiQuality(d).valid?'<span class="badge green" style="margin-left:5px;">AI 분석완료</span>':`<span class="badge yellow" style="margin-left:5px;">AI 검토필요</span><button class="btn sm outline" style="margin-left:5px;" onclick="queueProblemDraftReanalysis('${d.id}')">AI 재분석 대기</button>`}
@@ -11379,27 +11448,56 @@ ${currentSubState._problemAiDetail?.[d.id]?`<div style="margin-top:8px;padding:1
   <div><b>AI 모델 자신감</b> · ${Math.round(Number(d.analysis?.confidence||0)*100)}% <span style="color:#8a8674;">(참고값)</span></div>
   ${!problemAiQuality(d).valid?`<div style="margin-top:5px;color:#a56b25;"><b>자동 검토사유</b> · ${escapeHtml(problemAiQuality(d).issues.join(' · '))}</div>`:''}
 </div>`:''}`:''}
-<div class="row" style="gap:10px;flex-wrap:wrap;margin:9px 0;padding:8px;background:#faf8f2;border-radius:7px;font-size:11px;"><b>문항 표시</b>${d.materialKind==='exam'?'<span class="badge">기출 · 시험지에서 자동 지정</span>':`<label><input type="checkbox" ${d.pastExam||d.isPastExam?'checked':''} onchange="updateProblemDraftTag('${d.id}','past',this.checked)"> 기출</label>`}<label><input type="checkbox" ${d.majorQuestion||d.isKeyProblem?'checked':''} onchange="updateProblemDraftTag('${d.id}','major',this.checked)"> 주요문항</label><label><input type="checkbox" ${d.isFrequent?'checked':''} onchange="updateProblemDraftTag('${d.id}','frequent',this.checked)"> 빈출</label></div>${renderProblemWorkshopClassificationEditor(d)}<label style="display:block;font-size:11px;margin-top:9px;">정답 ${d.answerMethod==='answer-table-choice'?'<span class="badge green">정답표 자동연결</span>':'<span class="badge yellow">확인 필요</span>'}<div class="row" style="gap:6px;margin-top:4px;"><input value="${escapeHtml(d.answer||'')}" placeholder="정답 확인" style="max-width:180px;" onchange="updateProblemDraftAnswer('${d.id}',this.value)"></div></label>${miss.length?`<div style="font-size:11px;color:#a56b25;margin-top:7px;">검토필요 · ${miss.map(escapeHtml).join(' · ')}</div>`:`<div style="font-size:11px;color:#4f7a52;margin-top:7px;">필수항목 확인 완료</div>`}${problemDraftStatus(d)==='ready'?`<button class="btn sm gold" style="margin-top:8px;" onclick="saveProblemDraft('${d.id}')">문제저장소에 저장</button>`:''}</div></div></div>`}).join(''):'<div class="empty">현재 조건의 수집 초안이 없어요.<br><span style="font-size:11px;">다음 단계에서 PDF 원본 등록/문항분리 기능이 이 대기열을 채웁니다.</span></div>'}</div>`;
+<div class="row" style="gap:10px;flex-wrap:wrap;margin:9px 0;padding:8px;background:#faf8f2;border-radius:7px;font-size:11px;"><b>문항 표시</b>${d.materialKind==='exam'?'<span class="badge">기출 · 시험지에서 자동 지정</span>':`<label><input type="checkbox" ${d.pastExam||d.isPastExam?'checked':''} onchange="updateProblemDraftTag('${d.id}','past',this.checked)"> 기출</label>`}<label><input type="checkbox" ${d.majorQuestion||d.isKeyProblem?'checked':''} onchange="updateProblemDraftTag('${d.id}','major',this.checked)"> 주요문항</label><label><input type="checkbox" ${d.isFrequent?'checked':''} onchange="updateProblemDraftTag('${d.id}','frequent',this.checked)"> 빈출</label></div>${renderProblemWorkshopClassificationEditor(d)}<label style="display:block;font-size:11px;margin-top:9px;">정답 ${d.answerMethod==='answer-table-choice'?'<span class="badge green">정답표 자동연결</span>':'<span class="badge yellow">확인 필요</span>'}<div class="row" style="gap:6px;margin-top:4px;"><input value="${escapeHtml(d.answer||'')}" placeholder="정답 확인" aria-label="검토 정답" style="max-width:180px;" ${problemDraftIsOpen(d)?'':'disabled'}><button class="btn sm outline" data-draft="${escapeHtml(d.id)}" ${problemDraftIsOpen(d)?'':'disabled'} onclick="updateProblemDraftAnswer(this.dataset.draft,this.previousElementSibling.value)">정답 확인 저장</button></div></label>${renderProblemDraftReviewActions(d)}${miss.length?`<div style="font-size:11px;color:#a56b25;margin-top:7px;">검토필요 · ${miss.map(escapeHtml).join(' · ')}</div>`:`<div style="font-size:11px;color:#4f7a52;margin-top:7px;">필수항목 확인 완료</div>`}${problemDraftStatus(d)==='ready'?`<button class="btn sm gold" style="margin-top:8px;" onclick="saveProblemDraft('${d.id}')">문제저장소에 저장</button>`:''}</div></div></div>`}).join(''):'<div class="empty">현재 조건의 수집 초안이 없어요.</div>'}${ing.hasMore?`<button class="btn outline" onclick="loadProblemIngestQueue(false)" ${ing.loading?'disabled':''}>다음 초안 더 불러오기</button>` : ''}</div>`;
 }
 
 function problemText(p){ return p?.problemText || p?.text || p?.stem || p?.title || ''; }
 function problemMetaLabel(p){ return [p.grade,p.semester,p.majorUnit||p.major,p.middleUnit||p.middle].filter(Boolean).join(' · '); }
 function problemTypeLabel(t){ return ({mc:'객관식',short:'단답형',constructed:'서술형'})[t]||t||'미지정'; }
+function problemSourcePage(p){return p.sourcePage||p.page||p.provenance?.page||null;}
+function problemSourceNumber(p){return p.printedProblemNo||p.sourceProblemNo||p.problemNo||p.no||p.provenance?.problemNo||'';}
+function problemSearchPhrase(value){return String(value??'').normalize('NFKC').trim().toLowerCase();}
+function problemMatchesRange(value,from,to){
+  if(!from&&!to) return true;
+  const lower=from?Number(from):1, upper=to?Number(to):Infinity;
+  const label=String(value??'').normalize('NFKC').trim(), normalized=problemPdfAnswerNoKey(label)||label;
+  return /^\d+$/.test(normalized)&&Number(normalized)>=lower&&Number(normalized)<=upper;
+}
+function problemMatchesSource(p,f){
+  const source=problemSearchPhrase(f.source);
+  return [p,...(p.sourceOccurrences||[])].some(row=>{
+    const label=problemSearchPhrase([row.sourceName,row.bookName,row.sourceBook,row.sourceId,row.provenance?.sourceId].join(' '));
+    return (!source||label.includes(source))&&problemMatchesRange(problemSourcePage(row),f.pageFrom,f.pageTo)&&problemMatchesRange(problemSourceNumber(row),f.noFrom,f.noTo);
+  });
+}
+function problemSearchFields(f, workshop=false){
+  const handler=workshop?'setProblemIngestSearch':'setProblemFilter';
+  return `<label style="min-width:145px;font-size:11px;">교재·출처<input value="${escapeHtml(f.source||'')}" onchange="${handler}('source',this.value)" placeholder="교재명 또는 출처 ID" style="width:100%;margin-top:4px;"></label>`+
+    [['pageFrom','쪽 시작'],['pageTo','쪽 끝'],['noFrom','문항 번호 시작'],['noTo','문항 번호 끝']].map(([key,label])=>`<label style="font-size:11px;">${label}<input type="number" min="1" step="1" value="${escapeHtml(f[key]||'')}" onchange="${handler}('${key}',this.value)" style="display:block;width:82px;margin-top:4px;"></label>`).join('');
+}
+function setProblemIngestSearch(key,value){(problemStore.ingest.search||={})[key]=String(value||'').trim();render();}
+function setProblemIngestSource(value){problemStore.ingest.sourceFilter=value;loadProblemIngestQueue();}
 function problemFilteredItems(){
-  const f=problemStore.filter, q=String(f.q||'').trim().toLowerCase();
+  const f=problemStore.filter, q=problemSearchPhrase(f.q), reviewed=problemStore.tab==='reviewed';
   return problemStore.items.filter(p=>{
+    if((reviewed&&!problemDraftUsable(p))||!problemMatchesSource(p,f)) return false;
     const concepts=[p.mainConceptId,...(p.relatedConceptIds||[]),...(p.conceptTags||[])].filter(Boolean).join(' ');
     const skills=(p.solutionSkills||[]).join(' ');
-    const hay=[problemText(p),p.sourceName,p.bookName,p.grade,p.semester,p.majorUnit,p.major,p.middleUnit,p.middle,p.problemNo,p.curriculumId,p.primaryUnitId,p.primaryTypeId,p.problemTypeName,p.problemRole,p.difficultyConfirmed,(p.conditionTags||[]).join(' '),(p.representationTags||[]).join(' '),concepts,p.geometryStructure,p.askType,skills].join(' ').toLowerCase();
-    return (!q||hay.includes(q)) && (!f.grade||p.grade===f.grade) && (!f.semester||p.semester===f.semester)
+    const sourceNumbers=[p,...(p.sourceOccurrences||[])].map(problemSourceNumber);
+    const hay=problemSearchPhrase([problemText(p),problemReadableProblemText(p),p.id,p.sourceName,p.bookName,p.grade,p.semester,p.majorUnit,p.major,p.middleUnit,p.middle,p.problemNo,...sourceNumbers,p.curriculumId,p.primaryUnitId,p.primaryTypeId,p.problemTypeName,p.problemRole,p.difficultyConfirmed,(p.conditionTags||[]).join(' '),(p.representationTags||[]).join(' '),concepts,p.geometryStructure,p.askType,skills].join(' '));
+    return (!q||hay.includes(q)||sourceNumbers.some(no=>problemReviewNumber(no)===problemReviewNumber(q))) && (!f.grade||p.grade===f.grade) && (!f.semester||p.semester===f.semester)
       && (!f.major||String(p.majorUnit||p.major||'').includes(f.major)) && (!f.middle||String(p.middleUnit||p.middle||'').includes(f.middle))
       && (!f.concept||concepts.includes(f.concept)) && (!f.geometry||String(p.geometryStructure||'').includes(f.geometry))
       && (!f.ask||String(p.askType||'').includes(f.ask)) && (!f.skill||skills.includes(f.skill));
   });
 }
 async function loadProblemPage(reset=true){
-  if(problemStore.loading) return;
-  const token=problemPrimarySearchToken(problemStore.filter);
+  if(problemStore.loading||session?.mode!=='director') return;
+  const tab=problemStore.tab, reviewed=tab==='reviewed', filterKey=JSON.stringify(problemStore.filter);
+  const f=problemStore.filter;
+  // Free text, ranges and reviewed drafts also need legacy documents without searchTokens.
+  const sourceSearch=f.q||f.source||f.pageFrom||f.pageTo||f.noFrom||f.noTo;
+  const token=reviewed||sourceSearch?'':problemPrimarySearchToken(f);
   if(!reset && token!==problemStore.queryToken) reset=true;
   problemStore.loading=true;
   if(reset){
@@ -11408,15 +11506,18 @@ async function loadProblemPage(reset=true){
   render();
   try{
     const pageSize=60;
-    let q=fsdb.collection('problems');
+    let q=reviewed?fsdb.collection('problemDrafts').where('imageSourceVerified','==',true):fsdb.collection('problems');
     if(token) q=q.where('searchTokens','array-contains',token);
-    q=q.limit(pageSize);
-    if(!reset && problemStore.lastDoc) q=q.startAfter(problemStore.lastDoc);
-    const snap=await q.get();
-    const rows=snap.docs.map(d=>({id:d.id,...d.data()}));
-    problemStore.items=reset?rows:[...problemStore.items,...rows];
-    problemStore.lastDoc=snap.docs[snap.docs.length-1]||problemStore.lastDoc;
-    problemStore.hasMore=snap.size===pageSize; problemStore.loaded=true;
+    const before=problemFilteredItems().length;
+    for(let i=0;i<(sourceSearch||reviewed?5:1);i++){
+      const next=problemStore.lastDoc?q.startAfter(problemStore.lastDoc):q;
+      const snap=await next.limit(pageSize).get();
+      if(tab!==problemStore.tab||filterKey!==JSON.stringify(problemStore.filter)) return;
+      problemStore.items.push(...snap.docs.map(d=>({id:d.id,...d.data()})));
+      problemStore.lastDoc=snap.docs.at(-1)||problemStore.lastDoc;
+      problemStore.hasMore=snap.size===pageSize;problemStore.loaded=true;
+      if(!problemStore.hasMore||problemFilteredItems().length>before) break;
+    }
     if(!reset) problemStore.page+=1;
   }catch(e){
     console.error('problem repository load',e);
@@ -11429,17 +11530,16 @@ async function loadProblemPage(reset=true){
         problemStore.hasMore=snap.size===60; problemStore.loaded=true; problemStore.queryToken='';
       }catch(e2){ alert('문제저장소를 불러오지 못했어요.'); }
     }else alert('문제저장소를 불러오지 못했어요.');
-  }finally{ problemStore.loading=false; render(); }
+  }finally{
+    problemStore.loading=false;
+    if((tab!==problemStore.tab||filterKey!==JSON.stringify(problemStore.filter))&&problemStore.tab!=='ingest') await loadProblemPage(true);
+    else render();
+  }
 }
 function ensureProblemRepositoryLoaded(){ if(!problemStore.loaded&&!problemStore.loading) setTimeout(()=>loadProblemPage(true),0); }
 function setProblemFilter(key,value){
-  problemStore.filter[key]=value;
-  const nextToken=problemPrimarySearchToken(problemStore.filter);
-  if(nextToken!==problemStore.queryToken){
-    clearTimeout(problemStore.searchDebounce);
-    problemStore.searchDebounce=setTimeout(()=>loadProblemPage(true),260);
-  }
-  render();
+  problemStore.filter[key]=String(value||'').trim();
+  loadProblemPage(true);
 }
 function toggleProblemSelect(id){ problemStore.selected.has(id)?problemStore.selected.delete(id):problemStore.selected.add(id); render(); }
 function clearProblemSelection(){ problemStore.selected.clear(); render(); }
@@ -11456,6 +11556,7 @@ function problemWorkshopIsM31Equation(d){
   return /중3/.test(String(d.grade||'')) && /1/.test(String(d.semester||'')) && /이차방정식/.test(String(d.middleUnit||d.majorUnit||''));
 }
 function renderProblemWorkshopClassificationEditor(d){
+  if(problemIsPdfDraft(d)&&!problemDraftIsOpen(d)) return '';
   const id=escapeHtml(d.id||'');
   const field=(key,label,value,placeholder)=>'<label style="display:block;font-size:10px;">'+label+'<input id="pw_'+id+'_'+key+'" value="'+escapeHtml(value||'')+'" placeholder="'+escapeHtml(placeholder||'')+'" style="width:100%;margin-top:3px;font-size:12px;"></label>';
   const isM31=problemWorkshopIsM31Equation(d);
@@ -11477,6 +11578,7 @@ function renderProblemWorkshopClassificationEditor(d){
     '<label style="display:block;font-size:10px;">문항 역할<select id="pw_'+id+'_role" style="width:100%;margin-top:3px;font-size:12px;">'+roleOptions+'</select></label>'+
     field('conditionTags','조건 태그',Array.isArray(d.conditionTags)?d.conditionTags.join(', '):d.conditionTags,'예: 정수근, 매개변수')+
     field('representationTags','표현 태그',Array.isArray(d.representationTags)?d.representationTags.join(', '):d.representationTags,'예: 식, 그래프, 도형')+
+    field('solutionSkills','풀이기술',Array.isArray(d.solutionSkills)?d.solutionSkills.join(', '):d.solutionSkills,'예: 인수분해, 식 정리')+
     '</div><button class="btn sm outline" style="margin-top:4px;" onclick="saveProblemWorkshopTaxonomy(\''+id+'\')">분류 저장</button>'+
     (d.taxonomyReviewStatus==='confirmed'?'<span class="badge green" style="margin-left:6px;">분류 확인됨</span>':'<span style="font-size:10px;color:#8a8674;margin-left:6px;">과정·단원·유형 ID와 유형명을 입력해주세요.</span>')+'</div>';
 }
@@ -11488,40 +11590,48 @@ function fillProblemWorkshopType(id,typeId){
 }
 async function saveProblemWorkshopTaxonomy(id){
   const d=problemStore.ingest.drafts.find(x=>x.id===id); if(!d)return;
+  if(session?.mode!=='director'||!problemDraftIsOpen(d)) return;
   const value=key=>String(document.getElementById('pw_'+id+'_'+key)?.value||'').trim();
   const tags=key=>value(key).split(/[,·|;/\n]+/).map(x=>x.trim()).filter(Boolean);
-  const patch={grade:value('grade'),semester:value('semester'),majorUnit:value('majorUnit'),middleUnit:value('middleUnit'),curriculumId:value('curriculumId'),primaryUnitId:value('primaryUnitId'),primaryTypeId:value('primaryTypeId'),problemTypeName:value('problemTypeName'),difficultyConfirmed:Number(value('difficulty'))||null,problemRole:value('role'),conditionTags:tags('conditionTags'),representationTags:tags('representationTags'),taxonomyReviewStatus:'confirmed',taxonomyReviewedAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+  const patch={grade:value('grade'),semester:value('semester'),majorUnit:value('majorUnit'),middleUnit:value('middleUnit'),curriculumId:value('curriculumId'),primaryUnitId:value('primaryUnitId'),primaryTypeId:value('primaryTypeId'),problemTypeName:value('problemTypeName'),difficultyConfirmed:Number(value('difficulty'))||null,problemRole:value('role'),conditionTags:tags('conditionTags'),representationTags:tags('representationTags'),solutionSkills:tags('solutionSkills'),taxonomyReviewStatus:'confirmed',taxonomyReviewedAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
   if(!patch.grade||!patch.semester||!patch.majorUnit||!patch.middleUnit||!patch.curriculumId||!patch.primaryUnitId||!patch.primaryTypeId||!patch.problemTypeName||!patch.difficultyConfirmed){alert('학년·학기·단원·과정 코드·기준 단원·세부 유형·난이도를 모두 확인해주세요.');return;}
-  const ok=await fsUpdate('problemDrafts',id,patch); if(!ok){alert('분류 저장에 실패했어요.');return;}
-  Object.assign(d,patch); d.confidence=problemDraftConfidence(d); d.status=problemDraftStatus(d); render();
+  const next={...d,...patch};patch.confidence=problemDraftConfidence(next);patch.status=problemDraftStatus(next);
+  try{
+    if(problemIsPdfDraft(d)) await updateProblemReviewDraft(d,patch);
+    else if(await fsUpdate('problemDrafts',id,patch)) Object.assign(d,patch);
+    else throw new Error('분류 저장에 실패했어요.');
+    render();
+  }catch(e){alert(problemErrorText(e));}
 }
 function renderProblemWorkshopPage(){
-  return '<h1 class="page-title">🛠️ 문제공작소</h1><p class="page-sub">PDF에서 문항을 분리하고, 유형·단원·난이도를 검수해 초안으로 저장합니다. 직접 문제저장소에 저장한 문항만 정식 DB에 추가됩니다.</p>'+
-    '<div class="card" style="margin-bottom:12px;border-left:4px solid var(--gold);"><b>작업 순서</b><div style="font-size:12px;line-height:1.8;margin-top:5px;">① PDF 등록·문항 분할 → ② 원본 crop·정답·분류 검수 → ③ 문항별 저장 승인 → ④ 문제저장소에 누적</div><div style="font-size:11px;color:#7a7666;margin-top:4px;">전체 자료를 한꺼번에 넣지 않아도 됩니다. 처음에는 한 PDF의 일부 문항만 처리해도 돼요.</div><button class="btn sm outline" style="margin-top:8px;" onclick="goto(\'problemRepo\')">승인된 문제 보기</button></div>'+renderProblemIngest();
+  return '<h1 class="page-title">🛠️ 문제공작소</h1><p class="page-sub">PDF 문항의 분리 영역과 출처를 확인하고, 정답·분류까지 검수한 문항은 문제저장소에 정식 등록할 수 있습니다.</p>'+
+    '<div class="card" style="margin-bottom:12px;border-left:4px solid var(--gold);"><b>작업 순서</b><div style="font-size:12px;line-height:1.8;margin-top:5px;">PDF 등록 → 문항 이미지·출처 확인 → 원장 검토 문항에서 활용 → 정답·분류 확인 후 정식 등록</div><div style="font-size:11px;color:#7a7666;margin-top:4px;">전체 자료를 한꺼번에 넣지 않아도 됩니다. 처음에는 한 PDF의 일부 문항만 처리해도 돼요.</div><button class="btn sm outline" style="margin-top:8px;" onclick="setProblemRepoTab(\'reviewed\');goto(\'problemRepo\')">원장 검토 문항 보기</button></div>'+renderProblemIngest();
 }
 
 function renderProblemRepository(){
   const tab=problemStore.tab||'library';
+  if(session?.mode!=='director') return '';
   if(tab==='ingest') return `<h1 class="page-title">🧩 문제저장소</h1><p class="page-sub">문제 원본과 정답키를 분리해 수집합니다.</p><div class="tabs2"><button onclick="setProblemRepoTab('library')">저장된 문제</button><button class="active" onclick="setProblemRepoTab('ingest')">PDF 수집·검토</button></div>${renderProblemIngest()}`;
   ensureProblemRepositoryLoaded();
-  const f=problemStore.filter, rows=problemFilteredItems(), selected=problemStore.selected.size;
+  const reviewed=tab==='reviewed', f=problemStore.filter, rows=problemFilteredItems(), selected=problemStore.selected.size;
   const grades=['초4','초5','초6','중1','중2','중3','고1','고2','고3'];
-  return `<h1 class="page-title">🧩 문제저장소</h1><p class="page-sub">문제는 로그인 때 불러오지 않습니다. 검색 조건이 있으면 서버 인덱스로 후보를 좁힌 뒤 60개 단위로 조회합니다.</p><div class="tabs2"><span class="badge gray">검수 승인된 문제 DB</span><button onclick="goto('problemWorkshop')">🛠️ 문제공작소 열기</button></div>
+  return `<h1 class="page-title">🧩 문제저장소</h1><div class="tabs2"><button class="${reviewed?'':'active'}" onclick="setProblemRepoTab('library')">저장된 문제</button><button class="${reviewed?'active':''}" onclick="setProblemRepoTab('reviewed')">원장 검토 문항</button><button onclick="goto('problemWorkshop')">🛠️ 문제공작소 열기</button></div>
   <div class="card" style="margin-bottom:12px;"><div class="row" style="gap:8px;flex-wrap:wrap;align-items:end;">
-    <label style="flex:2;min-width:180px;font-size:11px;">검색<input value="${escapeHtml(f.q)}" oninput="setProblemFilter('q',this.value)" placeholder="문제·교재·출처 검색" style="width:100%;margin-top:4px;"></label>
+    <label style="flex:2;min-width:180px;font-size:11px;">검색<input value="${escapeHtml(f.q)}" onchange="setProblemFilter('q',this.value)" placeholder="본문·문항 번호·ID 검색" style="width:100%;margin-top:4px;"></label>
     <label style="min-width:105px;font-size:11px;">학년<select onchange="setProblemFilter('grade',this.value)" style="width:100%;margin-top:4px;"><option value="">전체</option>${grades.map(x=>`<option ${f.grade===x?'selected':''}>${x}</option>`).join('')}</select></label>
     <label style="min-width:105px;font-size:11px;">학기<select onchange="setProblemFilter('semester',this.value)" style="width:100%;margin-top:4px;"><option value="">전체</option><option ${f.semester==='1학기'?'selected':''}>1학기</option><option ${f.semester==='2학기'?'selected':''}>2학기</option></select></label>
-    <label style="flex:1;min-width:130px;font-size:11px;">대단원<input value="${escapeHtml(f.major)}" oninput="setProblemFilter('major',this.value)" placeholder="예: 함수" style="width:100%;margin-top:4px;"></label>
-    <label style="flex:1;min-width:130px;font-size:11px;">중단원<input value="${escapeHtml(f.middle)}" oninput="setProblemFilter('middle',this.value)" placeholder="예: 일차함수" style="width:100%;margin-top:4px;"></label>
-    <label style="flex:1;min-width:130px;font-size:11px;">핵심개념<input value="${escapeHtml(f.concept)}" oninput="setProblemFilter('concept',this.value)" placeholder="예: 외심" style="width:100%;margin-top:4px;"></label>
-    <label style="flex:1;min-width:130px;font-size:11px;">도형구조<input value="${escapeHtml(f.geometry)}" oninput="setProblemFilter('geometry',this.value)" placeholder="예: 같은 도형" style="width:100%;margin-top:4px;"></label>
-    <label style="flex:1;min-width:120px;font-size:11px;">묻는 것<input value="${escapeHtml(f.ask)}" oninput="setProblemFilter('ask',this.value)" placeholder="각도·길이·넓이" style="width:100%;margin-top:4px;"></label>
-    <label style="flex:1;min-width:130px;font-size:11px;">풀이기술<input value="${escapeHtml(f.skill)}" oninput="setProblemFilter('skill',this.value)" placeholder="예: 합동" style="width:100%;margin-top:4px;"></label>
-    <button class="btn outline" onclick="loadProblemPage(true)">새로고침</button><button class="btn" onclick="createProblemManually()">+ 문제 등록</button>
+    <label style="flex:1;min-width:130px;font-size:11px;">대단원<input value="${escapeHtml(f.major)}" onchange="setProblemFilter('major',this.value)" placeholder="예: 함수" style="width:100%;margin-top:4px;"></label>
+    <label style="flex:1;min-width:130px;font-size:11px;">중단원<input value="${escapeHtml(f.middle)}" onchange="setProblemFilter('middle',this.value)" placeholder="예: 일차함수" style="width:100%;margin-top:4px;"></label>
+    <label style="flex:1;min-width:130px;font-size:11px;">핵심개념<input value="${escapeHtml(f.concept)}" onchange="setProblemFilter('concept',this.value)" placeholder="예: 외심" style="width:100%;margin-top:4px;"></label>
+    <label style="flex:1;min-width:130px;font-size:11px;">도형구조<input value="${escapeHtml(f.geometry)}" onchange="setProblemFilter('geometry',this.value)" placeholder="예: 같은 도형" style="width:100%;margin-top:4px;"></label>
+    <label style="flex:1;min-width:120px;font-size:11px;">묻는 것<input value="${escapeHtml(f.ask)}" onchange="setProblemFilter('ask',this.value)" placeholder="각도·길이·넓이" style="width:100%;margin-top:4px;"></label>
+    <label style="flex:1;min-width:130px;font-size:11px;">풀이기술<input value="${escapeHtml(f.skill)}" onchange="setProblemFilter('skill',this.value)" placeholder="예: 합동" style="width:100%;margin-top:4px;"></label>
+    ${problemSearchFields(f)}
+    <button class="btn outline" onclick="loadProblemPage(true)">검색·새로고침</button>${reviewed?'':'<button class="btn" onclick="createProblemManually()">+ 문제 등록</button>'}
     ${problemStore.queryToken?`<span class="badge gray" title="Firestore 서버 검색 인덱스">서버검색 ${escapeHtml(problemStore.queryToken)}</span>`:''}
   </div></div>
-  ${selected?`<div class="card" style="position:sticky;top:8px;z-index:8;border-color:var(--gold);"><div class="row between"><b>${selected}문항 선택</b><div class="row"><button class="btn sm outline" onclick="clearProblemSelection()">선택 해제</button><button class="btn sm gold" onclick="assignSelectedProblems()">선택 문제 배정</button></div></div></div>`:''}
-  <div class="card">${problemStore.loading&&!problemStore.loaded?'<div class="empty">문제 불러오는 중…</div>':rows.length?rows.map((p,i)=>`<div style="padding:12px 0;border-bottom:1px solid var(--line);"><div class="row" style="align-items:flex-start;"><input type="checkbox" ${problemStore.selected.has(p.id)?'checked':''} onchange="toggleProblemSelect('${p.id}')" style="margin-top:4px;"><div style="flex:1;"><div class="row" style="gap:5px;flex-wrap:wrap;"><b>${escapeHtml(p.problemNo||p.no||p.sourceProblemNo||(p.id?`저장문제 ${String(p.id).slice(0,6)}`:'저장문제'))}</b><span class="badge gray">${escapeHtml(problemTypeLabel(p.type))}</span>${problemMetaLabel(p)?`<span class="badge">${escapeHtml(problemMetaLabel(p))}</span>`:''}${(p.pastExam||p.isPastExam)?'<span class="badge">기출</span>':''}${(p.majorQuestion||p.isKeyProblem)?'<span class="badge yellow">주요문항</span>':''}${p.isFrequent?'<span class="badge" style="background:#f1e8ff;color:#60408a;">빈출</span>':''}${p.sourceName||p.bookName?`<span style="font-size:11px;color:#8a8674;">${escapeHtml(p.sourceName||p.bookName)}</span>`:''}${p.dedupMode?`<span style="font-size:9px;color:#aaa;">중복판정:${escapeHtml(p.dedupMode)}</span>`:''}</div><div style="margin-top:7px;white-space:pre-wrap;line-height:1.55;">${escapeHtml(problemText(p)||'(문제 본문/이미지 메타데이터 등록 대기)')}</div>${p.imageUrl?`<img src="${escapeHtml(p.imageUrl)}" style="max-width:220px;max-height:180px;margin-top:8px;border-radius:8px;" loading="lazy">`:''}</div></div></div>`).join(''):'<div class="empty">현재 불러온 범위에 조건과 맞는 문제가 없어요.</div>'}
+  ${!reviewed&&selected?`<div class="card" style="position:sticky;top:8px;z-index:8;border-color:var(--gold);"><div class="row between"><b>${selected}문항 선택</b><div class="row"><button class="btn sm outline" onclick="clearProblemSelection()">선택 해제</button><button class="btn sm gold" onclick="assignSelectedProblems()">선택 문제 배정</button></div></div></div>`:''}
+  <div class="card">${problemStore.loading&&!problemStore.loaded?'<div class="empty">문제 불러오는 중…</div>':rows.length?rows.map(p=>reviewed?renderReviewedProblemCard(p):`<div style="padding:12px 0;border-bottom:1px solid var(--line);"><div class="row" style="align-items:flex-start;"><input type="checkbox" ${problemStore.selected.has(p.id)?'checked':''} onchange="toggleProblemSelect('${p.id}')" style="margin-top:4px;"><div style="flex:1;"><div class="row" style="gap:5px;flex-wrap:wrap;"><b>${escapeHtml(p.problemNo||p.no||p.sourceProblemNo||(p.id?`저장문제 ${String(p.id).slice(0,6)}`:'저장문제'))}</b><span class="badge gray">${escapeHtml(problemTypeLabel(p.type))}</span>${problemMetaLabel(p)?`<span class="badge">${escapeHtml(problemMetaLabel(p))}</span>`:''}${(p.pastExam||p.isPastExam)?'<span class="badge">기출</span>':''}${(p.majorQuestion||p.isKeyProblem)?'<span class="badge yellow">주요문항</span>':''}${p.isFrequent?'<span class="badge" style="background:#f1e8ff;color:#60408a;">빈출</span>':''}${p.sourceName||p.bookName?`<span style="font-size:11px;color:#8a8674;">${escapeHtml([p.sourceName||p.bookName,problemSourcePage(p)?problemSourcePage(p)+'쪽':''].filter(Boolean).join(' · '))}</span>`:''}${p.dedupMode?`<span style="font-size:9px;color:#aaa;">중복판정:${escapeHtml(p.dedupMode)}</span>`:''}</div><div style="margin-top:7px;white-space:pre-wrap;line-height:1.55;">${escapeHtml(problemText(p)||'(문제 본문/이미지 메타데이터 등록 대기)')}</div>${problemDraftCropSrc(p)?`<img src="${escapeHtml(problemDraftCropSrc(p))}" alt="문항 원본" style="max-width:220px;max-height:180px;margin-top:8px;border-radius:8px;" loading="lazy">`:''}</div></div></div>`).join(''):'<div class="empty">현재 불러온 범위에 조건과 맞는 문제가 없어요.</div>'}
     ${problemStore.hasMore?'<button class="btn outline" style="width:100%;margin-top:12px;" onclick="loadProblemPage(false)">다음 60개 더 불러오기</button>':''}
   </div>`;
 }
@@ -11718,6 +11828,7 @@ async function createProblemManually(){
   }
 }
 async function assignSelectedProblems(){
+  if(session?.mode!=='director'||problemStore.tab!=='library') return;
   const picked=problemStore.items.filter(p=>problemStore.selected.has(p.id)); if(!picked.length)return;
   const activeClasses=db.classes.filter(c=>(c.studentIds||[]).some(id=>studentById(id)?.status!=='withdrawn'));
   if(!activeClasses.length){alert('배정할 반이 없어요.');return;}
@@ -12406,7 +12517,8 @@ function renderMonthlyReports(){
 /* ---------------- INIT ---------------- */
 initFirebase();
 </script>
-<script src="pdf-background-import.js?v=2026-11-23-download"></script>
+<script src="problem-draft-review.js"></script>
+<script src="pdf-background-import.js?v=2026-11-29-review"></script>
 <script src="book-tracker.js?v=20261126-6"></script>
 </body>
 </html>

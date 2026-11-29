@@ -137,25 +137,27 @@ async function importPdfBackgroundResult(id){
   if(pdfBackgroundState.importing.has(id))return;pdfBackgroundState.importing.add(id);
   try{
     let data=await pdfBackgroundApi('/'+id+'/result');const sourceId='pdfjob_'+id,srcRef=fsdb.collection('problemSources').doc(sourceId),now=new Date().toISOString(),answers=new Map(data.answerMap||[]),meta=data.sourceMeta||{};
-    const source={title:data.job.fileName.replace(/\.pdf$/i,''),fileName:data.job.fileName,sourceType:'pdf',pageCount:data.job.pageCount,problemCount:data.job.problemCount,...meta,ingestMethod:'server-background-v1',backgroundJobId:id,backgroundImportState:'writing',createdAt:now};
+    const source={title:data.job.fileName.replace(/\.pdf$/i,''),fileName:data.job.fileName,fileHash:data.job.fileHash||'',sourceType:'pdf',pageCount:data.job.pageCount,problemCount:data.job.problemCount,unsegmentedPages:data.job.unsegmentedPages||[],...meta,ingestMethod:'server-background-v1',backgroundJobId:id,backgroundImportState:'writing',createdAt:now};
+    // Count repeated printed numbers across the entire PDF before suggesting answers.
+    const problems=[...data.problems];
+    while(data.nextPage){data=await pdfBackgroundApi('/'+id+'/result?from='+data.nextPage);problems.push(...data.problems);}
+    const answerCounts=problemPdfAnswerKeyCounts(problems);
+    source.unmatchedAnswerKeys=[...answers.keys()].filter(key=>answerCounts.get(key)!==1).slice(0,100);
     await fsdb.runTransaction(async tx=>{const snap=await tx.get(srcRef);if(!snap.exists)tx.set(srcRef,source);});
     // Deterministic IDs and read-before-create preserve existing review edits on refresh/crash.
-    while(true){
-    for(let offset=0;offset<data.problems.length;offset+=40){
-      const rows=data.problems.slice(offset,offset+40);
+    for(let offset=0;offset<problems.length;offset+=40){
+      const rows=problems.slice(offset,offset+40);
       await fsdb.runTransaction(async tx=>{
         const refs=rows.map(p=>fsdb.collection('problemDrafts').doc(`${sourceId}_${p.page}_${p.ordinal}`));
         const snapshots=await Promise.all(refs.map(ref=>tx.get(ref)));
         for(let i=0;i<rows.length;i++){
           if(snapshots[i].exists)continue;const p=rows[i];
-          const basis=p.representative?(p.idSource==='printed-type-number'?p.problemNo:''):p.printedProblemNo;
-          const answer=basis?answers.get(basis):null;
-          let draft={...p,...meta,sourceId,sourceName:source.title,backgroundJobId:id,rawTextDecoded:true,type:problemPdfInferType(p.rawText,answer),status:'review',createdAt:now,workshopClassificationRequired:true,pastExam:meta.materialKind==='exam',isPastExam:meta.materialKind==='exam',answer:answer?.answer||'',answerConfidence:answer?.confidence||0,answerMethod:answer?.method||'needs-review',answerSourcePage:answer?.answerPage||null,answerLinkBasis:answer?.basis||'',answerSourceFile:answer?.sourceFile||data.job.fileName,reviewReason:p.reviewReason||(p.representative&&!basis?'type-number-missing':'')};
+          const basis=problemPdfRegionAnswerKey(p), repeated=answerCounts.get(basis)>1;
+          const answer=basis&&!repeated?answers.get(basis):null;
+          let draft={...p,...meta,sourceId,sourceName:source.title,backgroundJobId:id,rawTextDecoded:true,type:problemPdfInferType(p.rawText,answer),status:'review',createdAt:now,workshopClassificationRequired:true,pastExam:meta.materialKind==='exam',isPastExam:meta.materialKind==='exam',answer:answer?.answer||'',answerConfidence:answer?.confidence||0,answerMethod:answer?.method||'needs-review',answerSourcePage:answer?.answerPage||null,answerLinkBasis:answer?.basis||'',answerSourceFile:answer?(answer.sourceFile||source.fileName):'',reviewReason:p.reviewReason||(repeated?'printed-number-duplicate':p.representative&&!basis?'type-number-missing':'')};
           draft=mergeProblemRuleAnalysis(draft);draft.confidence=problemDraftConfidence(draft);draft.status=problemDraftStatus(draft);tx.set(refs[i],draft);
         }
       });
-    }
-    if(!data.nextPage)break;data=await pdfBackgroundApi('/'+id+'/result?from='+data.nextPage);
     }
     await srcRef.set({backgroundImportState:'complete',backgroundImportedAt:now},{merge:true});
     await pdfBackgroundPost('/'+id+'/imported');

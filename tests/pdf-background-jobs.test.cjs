@@ -58,6 +58,11 @@ test('scheduler lease prevents concurrent workers; authorization isolates jobs a
  const req=new Request('https://example.test/pdf-imports/'+id);const other=await r.c.api(req,r.env,new URL(req.url),{role:'director',uid:'other'});assert.equal(other.status,404);
  const anon=await r.c.worker.fetch(new Request('https://example.test/pdf-imports'),r.env);assert.equal(anon.status,401);
  const privatePhoto=await r.c.worker.fetch(new Request('https://example.test/photo?key=_pdf-import/scheduler.json'),r.env);assert.equal(privatePhoto.status,400);
+ const sourceKey=[...bucket.data.keys()].find(key=>key.endsWith('/source.pdf'));
+ for(const key of [sourceKey,sourceKey.replace('source.pdf','pages/1.png')]){
+   const raw=await r.c.worker.fetch(new Request('https://example.test/photo?key='+encodeURIComponent(key)),r.env);
+   assert.equal(raw.status,400);
+ }
 });
 test('20MB PDF uploads as resumable 8MB parts, reconstructs one exact original, survives completion acknowledgment loss',async()=>{
  const bucket=new Bucket();let r=runtime(bucket);
@@ -94,4 +99,23 @@ test('stored page result survives exhausted attempts; partial audit does not mar
  const final=(await call(r,'/'+id)).data.job;assert.equal(final.status,'ready');assert.deepEqual(final.donePages,[1,2]);assert.deepEqual(final.failedPages,[]);assert.equal(final.problemCount,2);
  assert.equal((await call(r,'/'+id+'/audit?from=0')).status,400);
  const req=new Request('https://example.test/pdf-imports/'+id+'/audit');assert.equal((await r.c.api(req,r.env,new URL(req.url),{role:'director',uid:'other'})).status,404);
+});
+
+test('deduplicates overlapping boxes, keeps distinct same-number crops and reports unsegmented pages',async()=>{
+ const bucket=new Bucket(),r=runtime(bucket),id=await stage(r,3),image=png(r.c);
+ const uploadPage=async(page,meta)=>{
+   const form=new FormData();form.append('file',new Blob([image.bytes],{type:'image/png'}),'page.png');
+   form.append('meta',JSON.stringify({width:8,height:8,...meta}));
+   assert.equal((await call(r,`/${id}/pages/${page}`,form,true)).status,200);
+ };
+ const box={problemNo:'01',printedProblemNo:'01',left:0,top:0,right:.5,bottom:.5};
+ await uploadPage(1,{regions:[box,{...box,right:.51},{...box,left:.5,right:1}]});
+ await uploadPage(2,{regions:[]});
+ await uploadPage(3,{answerPage:true,regions:[]});
+ await r.c.tick(r.env);assert.equal((await call(r,'/'+id+'/start',{})).status,202);await r.c.tick(r.env);
+ const result=(await call(r,'/'+id+'/result')).data;
+ assert.deepEqual(result.job.unsegmentedPages,[2]);
+ assert.equal(result.problems.length,2);
+ assert.deepEqual(result.problems.map(x=>x.originalRegion.left),[0,.5]);
+ assert.deepEqual(result.problems.map(x=>x.printedProblemNo),['01','01']);
 });

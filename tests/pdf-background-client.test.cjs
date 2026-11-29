@@ -16,15 +16,20 @@ test('returning to the page imports persisted results once and preserves reviewe
  const ctx=vm.createContext({Response,Request,Headers,URL,Blob,File,FormData,console,window:{addEventListener(){}},document:{getElementById:()=>null,addEventListener(){}},setInterval(){},session:{mode:'director'},PHOTO_API_BASE:'https://test',photoApiToken:async()=>'test',readMnmJsonResponse:r=>r.json(),fsdb,problemStore:{ingest:{}},problemPdfInferType:()=> 'mc',mergeProblemRuleAnalysis:d=>d,problemDraftConfidence:()=>.5,problemDraftStatus:()=> 'review',loadProblemIngestQueue:async()=>{loads++;},escapeHtml:s=>String(s),fetch:async url=>{
    if(url.endsWith('/imported')){if(failAck){failAck=false;throw new Error('connection closed');}return Response.json({ok:true});}
    const second=url.includes('from=11');
-   return Response.json({ok:true,job:{id,fileName:'exam.pdf',pageCount:11,problemCount:2},sourceMeta:{materialKind:'exam'},answerMap:[],problems:[{problemNo:second?'2':'1',page:second?11:1,ordinal:1,printedProblemNo:second?'2':'1',rawText:'test',cropKey:'test',cropHash:'test',media:[]}],nextPage:second?null:11});
+   return Response.json({ok:true,job:{id,fileName:'exam.pdf',fileHash:'b'.repeat(64),pageCount:11,problemCount:2,unsegmentedPages:[2]},sourceMeta:{materialKind:'exam'},answerMap:[['01',{answer:'3'}]],problems:[{problemNo:'01',page:second?11:1,ordinal:1,printedProblemNo:'01',rawText:'test',cropKey:'test',cropHash:'test',media:[]}],nextPage:second?null:11});
  }});
- vm.runInContext(fs.readFileSync(path.join(__dirname,'../pdf-background-import.js'),'utf8')+';globalThis.importResult=importPdfBackgroundResult;',ctx);
+ const html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8');
+ const answerKeys=html.slice(html.indexOf('function problemPdfAnswerNoKey('),html.indexOf('// NFKC 는 전각 숫자'));
+ vm.runInContext(answerKeys+fs.readFileSync(path.join(__dirname,'../pdf-background-import.js'),'utf8')+';globalThis.importResult=importPdfBackgroundResult;',ctx);
  await assert.rejects(()=>ctx.importResult(id),/connection closed/);
  assert.equal(store.get('problemDrafts/'+sourceId+'_1_1').answer,'teacher edited');
  assert.equal(store.get('problemDrafts/'+sourceId+'_11_1').pastExam,true);
+ assert.equal(store.get('problemDrafts/'+sourceId+'_11_1').answer,'');
+ assert.equal(store.get('problemDrafts/'+sourceId+'_11_1').reviewReason,'printed-number-duplicate');
  await ctx.importResult(id);
  assert.equal([...store.keys()].filter(k=>k.startsWith('problemDrafts/')).length,2);
  assert.equal(store.get('problemSources/'+sourceId).backgroundImportState,'complete');
+ assert.deepEqual([...store.get('problemSources/'+sourceId).unsegmentedPages],[2]);
  assert.equal(store.get('problemSources/'+sourceId).problemCount,2);assert.equal(loads,1);
 });
 test('large PDF fingerprint hashes bounded slices and uploader resumes acknowledged parts after a network interruption',async()=>{

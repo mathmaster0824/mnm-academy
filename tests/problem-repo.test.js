@@ -9,6 +9,17 @@ const STUB = `(function(){
   window.__store = store;
   const clone = (o)=>JSON.parse(JSON.stringify(o));
   const col = (c)=> (store[c] = store[c] || {});
+  const merge = (old, patch) => {
+    const next = {...old};
+    for (const [field, value] of Object.entries(patch)) {
+      if (value && value.__union) {
+        const values = [...(old[field] || [])];
+        for (const item of value.__union) if (!values.some(x => JSON.stringify(x) === JSON.stringify(item))) values.push(item);
+        next[field] = clone(values);
+      } else next[field] = clone(value);
+    }
+    return next;
+  };
   const snapOf = (c,id)=>{ const d=col(c)[id]; return {id, exists:d!==undefined, data:()=>d===undefined?undefined:clone(d), ref:{set:async(data,opts)=>{ const cur=col(c)[id]; col(c)[id]=(opts&&opts.merge&&cur)?{...cur,...clone(data)}:clone(data); }}}; };
   let seq = 0;
   function query(c, filters=[], order=null, lim=null, after=null){
@@ -36,7 +47,7 @@ const STUB = `(function(){
     collection:(c)=>Object.assign(query(c),{
       doc:(id)=>({
         get:async()=>snapOf(c,id),
-        set:async(data,opts)=>{ const cur=col(c)[id]; col(c)[id]=(opts&&opts.merge&&cur)?{...cur,...clone(data)}:clone(data); },
+        set:async(data,opts)=>{ const cur=col(c)[id]; col(c)[id]=opts?.merge?merge(cur||{},data):clone(data); },
         update:async(data)=>{ if(col(c)[id]===undefined) throw Object.assign(new Error('not-found'),{code:'not-found'}); col(c)[id]={...col(c)[id],...clone(data)}; },
         delete:async()=>{ delete col(c)[id]; },
         onSnapshot:()=>()=>{},
@@ -44,6 +55,7 @@ const STUB = `(function(){
       add:async(data)=>{ const id='auto'+(++seq); col(c)[id]=clone(data); return {id}; },
     }),
     batch:()=>{ const ops=[]; return { set:(ref,data,opts)=>{ ops.push(()=>ref.set(data,opts)); }, commit:async()=>{ for(const f of ops) await f(); } }; },
+    runTransaction:async action=>{const writes=[];const result=await action({get:ref=>ref.get(),set:(ref,data,opts)=>writes.push(()=>ref.set(data,opts))});for(const write of writes)await write();return result;},
     enablePersistence:()=>Promise.resolve(), settings:()=>{},
   };
   window.firebase={initializeApp:()=>{},auth:()=>({onAuthStateChanged:()=>{},signInAnonymously:()=>Promise.resolve({}),currentUser:null}),
@@ -63,6 +75,7 @@ const check = (name, ok, detail) => { results.push(ok); console.log(`PROBLEM-REP
   await page.route(/^https?:\/\/(?!file)/, (r) => { if (/gstatic\.com\/firebasejs/.test(r.request().url())) return r.fallback(); r.abort(); });
   const fs = require('fs');
   const worker = { uploads: [], segment: 0, deletes: 0 };
+  const testPixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XvHsAAAAASUVORK5CYII=', 'base64');
   let pdfDir = process.env.PDFJS_DIST_DIR || '';
   if (!pdfDir) { try { const pj = require.resolve('pdfjs-dist/package.json'); if (require(pj).version === '4.10.38') pdfDir = path.join(path.dirname(pj), 'build'); } catch (e) { /* 미설치 */ } }
   if (pdfDir) {
@@ -83,8 +96,36 @@ const check = (name, ok, detail) => { results.push(ok); console.log(`PROBLEM-REP
       const u = new URL(r.request().url()), cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
       if (r.request().method() === 'OPTIONS') return r.fulfill({ status: 204, headers: cors });
       if (worker.fail) return r.fulfill({ status: 404, headers: cors, contentType: 'application/json', body: '{"error":"not found"}' });
+      if (worker.background && (u.pathname==='/health'||u.pathname.startsWith('/pdf-imports'))){
+        const job=worker.background;
+        const reply=data=>r.fulfill({headers:cors,contentType:'application/json',body:JSON.stringify({ok:true,...data})});
+        if(u.pathname==='/health') return reply({pdfBackgroundSupported:true,pdfMultipartSupported:true});
+        const action=u.pathname.split('/').slice(3);
+        if(!action.length&&r.request().method()==='GET') return reply({jobs:[job.job].filter(Boolean),schedulerReady:true});
+        if(!job.job){
+          const {fileHash,fileName,pageCount,answerMap}=r.request().postDataJSON();
+          job.job={id:'a'.repeat(64),fileName,fileHash,pageCount,status:'uploading',uploadedPages:[],donePages:[],failedPages:[],problemCount:0,sourceParts:[]};
+          job.answers=answerMap;
+        }
+        if(action[0]==='source-part') job.job.sourceParts.push(Number(action[1]));
+        if(action[0]==='source-complete') job.job.sourceUploaded=true;
+        if(action[0]==='source'&&r.request().method()==='GET') return r.fulfill({headers:cors,contentType:'application/pdf',body:job.original});
+        if(action[0]==='pages'){
+          const form=await new Response(r.request().postDataBuffer(),{headers:{'content-type':r.request().headers()['content-type']}}).formData();
+          const page=Number(action[1]), meta=JSON.parse(form.get('meta'));
+          job.job.uploadedPages.push(page);
+          for(const [i,region] of (meta.regions||[]).entries()) job.problems.push({...region,page,ordinal:i+1,cropKey:'problem-crop/background-'+page+'-'+(i+1),originalRegion:{left:region.left,top:region.top,right:region.right,bottom:region.bottom}});
+        }
+        if(action[0]==='start'){job.job.status='ready';job.job.donePages=job.job.uploadedPages;job.job.problemCount=job.problems.length;}
+        if(action[0]==='result') return reply({job:job.job,answerMap:job.answers,problems:job.problems});
+        if(action[0]==='imported') job.job.status='imported';
+        return reply({job:job.job});
+      }
       if (u.pathname === '/upload') { worker.uploads.push(1); return r.fulfill({ status: 200, headers: cors, contentType: 'application/json', body: JSON.stringify({ storageKey: 'problem-crop/test-' + worker.uploads.length + '.jpg', contentType: 'image/jpeg' }) }); }
-      if (u.pathname === '/photo') { if (r.request().method() === 'DELETE') worker.deletes++; return r.fulfill({ status: 200, headers: cors, contentType: 'application/json', body: '{}' }); }
+      if (u.pathname === '/photo') {
+        if(r.request().method()==='DELETE'){worker.deletes++;return r.fulfill({headers:cors,contentType:'application/json',body:'{}'});}
+        return r.fulfill({headers:cors,contentType:'image/png',body:testPixel});
+      }
       if (u.pathname === '/segment-problem-page' && worker.segByPage) { worker.segment++; const pg = JSON.parse(r.request().postData() || '{}').page; const nos = worker.segByPage[pg] || []; return r.fulfill({ status: 200, headers: cors, contentType: 'application/json', body: JSON.stringify({ segments: nos.map((no, i) => ({ problemNo: String(no), left: .05, top: .08 + i * .22, right: .95, bottom: .28 + i * .22 })) }) }); }
       if (u.pathname === '/segment-problem-page') { worker.segment++; return r.fulfill({ status: 200, headers: cors, contentType: 'application/json', body: JSON.stringify({ segments: [{ problemNo: '1', left: .05, top: .08, right: .95, bottom: .30 }, { problemNo: '2', left: .05, top: .30, right: .95, bottom: .50 }, { problemNo: '3', left: .05, top: .50, right: .95, bottom: .70 }] }) }); }
       r.fulfill({ status: 404, headers: cors, contentType: 'application/json', body: '{"error":"not found"}' });
@@ -329,6 +370,10 @@ const check = (name, ok, detail) => { results.push(ok); console.log(`PROBLEM-REP
     console.log('PROBLEM-REPO INFO 스캔 PDF: ' + JSON.stringify(r14));
     check('스캔 PDF: AI 페이지 분리 요청 1회, 문항 3개 초안 저장', r14.segCalls === 1 && r14.n === 3 && r14.crops === 3, JSON.stringify(r14));
     check('스캔 PDF: 임시 페이지 이미지 1장 + 문항 이미지 3장 업로드, 임시 이미지 삭제 요청 1회', r14.uploads === 4 && r14.deletes === 1, JSON.stringify(r14));
+    worker.segByPage={1:[1,1]};
+    const repeatedScan=await ingestFile('sample-scan.pdf','scan-repeated.pdf');
+    worker.segByPage=null;
+    check('스캔 분석이 같은 번호를 서로 다른 위치에서 읽으면 두 후보를 검토용으로 보존하고 정답을 추측하지 않음',repeatedScan.n===2&&new Set(repeatedScan.answers.map(x=>x.no)).size===2&&repeatedScan.answers.every(x=>!x.a&&x.rr==='printed-number-duplicate'),JSON.stringify(repeatedScan.answers));
 
     // 14-2) 실제 PDF.js 를 거치는지: 앱이 받아 간 PDF.js 모듈·워커 요청 횟수와 버전(가짜 파싱 결과가 아니라 PDF 바이트를 PDF.js 가 읽는다)
     const pj = await page.evaluate(async () => { const m = await loadMnmPdfJs(); return { version: m.version, hasGetDocument: typeof m.getDocument === 'function' }; });
@@ -352,13 +397,19 @@ const check = (name, ok, detail) => { results.push(ok); console.log(`PROBLEM-REP
     // 14-5) 실제 파일 선택 입력(<input id=problemPdfAutoInput>)의 onchange 연결로 수집: 함수 직접 호출이 아니라 화면 요소를 통과
     const rInput = await (async () => {
       await page.evaluate(() => { session = { mode: 'director' }; problemStore.tab = 'ingest'; currentView = 'problemRepo'; document.getElementById('loginScreen').style.display = 'none'; document.getElementById('appShell').style.display = 'block'; render(); });
-      const w0 = { up: worker.uploads.length };
+      worker.background = {problems:[],original:fs.readFileSync(path.join(__dirname,'fixtures','sample-cid-ko.pdf'))};
       const d0 = await page.evaluate(() => Object.keys(window.__store.problemDrafts || {}).length);
       await page.setInputFiles('#problemPdfAutoInput', path.join(__dirname, 'fixtures', 'sample-cid-ko.pdf'));
       await page.waitForFunction((d0) => Object.keys(window.__store.problemDrafts || {}).length >= d0 + 3, d0, { timeout: 60000 }); // 수집이 끝나면 화면이 다시 그려져 상태 문구가 지워지므로 저장된 초안 수로 판단
+      await page.waitForFunction(()=>pdfBackgroundState.jobs.some(j=>j.status==='imported'));
       return page.evaluate((d0) => ({ status: 'input-onchange', added: Object.keys(window.__store.problemDrafts || {}).length - d0, inputReset: document.getElementById('problemPdfAutoInput').value === '' }), d0);
     })();
     check('파일 선택 입력(onchange)으로 수집: 문항 3개 저장, 입력칸은 초기화(같은 파일을 다시 고를 수 있음)', rInput.added === 3 && rInput.inputReset, JSON.stringify(rInput));
+    check('백그라운드 업로드 경로: PDF 전체 쪽 전송, 결과 반영, 영역 좌표 보존', worker.background.job.status==='imported' && worker.background.job.uploadedPages.length===3 && worker.background.problems.every(p=>p.originalRegion.bottom>p.originalRegion.top), JSON.stringify(worker.background.job));
+    worker.background.snapshot=await page.evaluate(sourceId=>({
+      source:window.__store.problemSources[sourceId],
+      drafts:Object.fromEntries(Object.entries(window.__store.problemDrafts).filter(([,d])=>d.sourceId===sourceId))
+    }),'pdfjob_'+worker.background.job.id);
 
     // 14-6) 같은 파일을 다시 수집: 이전 초안은 superseded, 이미 저장(status:saved)된 초안은 건드리지 않음
     const rRe = await page.evaluate(async (b64) => {
@@ -778,6 +829,132 @@ const check = (name, ok, detail) => { results.push(ok); console.log(`PROBLEM-REP
     return { ids: matches.map(x => x.id), htmlExact: html.includes('sol_exact'), htmlExcludesNear: !html.includes('sol_wrong_page') && !html.includes('sol_wrong_no'), directorOnly: html.includes('원장 화면에만 표시') };
   });
   check('학습보관함 자료는 교재·쪽·문항이 정확히 일치하는 질문에만 연결 후보로 나옴', r14.ids.join() === 'sol_exact' && r14.htmlExact && r14.htmlExcludesNear && r14.directorOnly, JSON.stringify(r14));
+
+  const bounds=await page.evaluate(()=>{
+    const width=600,height=800;
+    const item=(str,y,x=48)=>({str,width:90,transform:[10,0,0,10,x,height-y]});
+    const items=[item('001',120),item('본문 하나',120,120),item('002',150),item('본문 둘',150,120),item('유형 03 해설 제목',320),item('003',410),item('본문 셋',410,120)];
+    const plan={width,height,pageNo:1,items,candidates:problemPdfDetectNumberItems(items,{width,height})};
+    const [first,second,last]=problemPdfBuildRegions([plan]).regions;
+    return {first:first.y1,next:second.y0,text:problemPdfRegionText(items,second,height),last:last.y1};
+  });
+  check('촘촘한 문항끼리 영역이 겹치지 않음',bounds.first<=bounds.next,JSON.stringify(bounds));
+  check('다음 유형 제목은 앞 문항 본문·영역에 포함하지 않고 마지막 문항은 페이지 아래쪽까지 보존',bounds.text==='본문 둘'&&bounds.last===800,JSON.stringify(bounds));
+
+  if(pdfDir){
+    const sourceId='pdfjob_'+'a'.repeat(64);
+    const draftId=await page.evaluate(async ({sourceId,snapshot})=>{
+      session={mode:'director'};currentView='problemWorkshop';currentSubState={};
+      window.__store.problemSources[sourceId]=snapshot.source;
+      Object.assign(window.__store.problemDrafts,snapshot.drafts);
+      const ing=problemStore.ingest;Object.assign(ing,{sourceFilter:sourceId,statusFilter:'',search:{}});
+      await loadProblemIngestQueue();
+      const d=ing.drafts.find(x=>x.sourceId===sourceId);
+      const record=window.__store.problemDrafts[d.id];
+      record.explanationPhotos=[{storageKey:'handwritten/keep.jpg'}];
+      record.origins=[{type:'student-question',id:'q_keep'}];
+      (window.__store.questions||={}).q_keep={studentId:'fixture-only',problemDraftId:d.id};
+      await loadProblemIngestQueue();
+      return d.id;
+    },{sourceId,snapshot:worker.background.snapshot});
+    const row=()=>page.locator('[data-problem-draft]').filter({has:page.locator(`[data-draft="${draftId}"]`)});
+    await page.waitForFunction(id=>document.querySelector(`[data-draft="${id}"]`)?.closest('[data-problem-draft]')?.querySelector('img')?.naturalWidth>0,draftId);
+    await row().getByRole('button',{name:'이미지·출처 확인',exact:true}).click();
+    await page.waitForFunction(id=>window.__store.problemDrafts[id].imageSourceVerified===true,draftId);
+    const pre=await page.evaluate(async id=>{
+      const d=window.__store.problemDrafts[id];
+      const blocked=await saveProblemDraft(id,{silent:true});
+      return {verified:d.imageSourceVerified,answer:d.answer||'',blocked:blocked.status,official:Object.values(window.__store.problems).some(p=>p.occurrenceId===id)};
+    },draftId);
+    check('정답 자동 후보·TYPE/SKILL 미완성 초안은 이미지 확인 가능, 정식 DB 등록 차단',pre.verified&&pre.answer&&pre.blocked==='not-ready'&&!pre.official,JSON.stringify(pre));
+
+    await page.getByRole('button',{name:'원장 검토 문항 보기'}).click();
+    await page.locator('article').filter({hasText:'sample-cid-ko'}).waitFor();
+    const preview=page.locator('article').filter({hasText:'sample-cid-ko'});
+    check('원장 검토 문항에서 출처·이미지를 보며 학생 배정 없이 활용 가능',await preview.getByRole('button',{name:'문항 이미지 인쇄'}).count()===1 && await page.getByRole('button',{name:'선택 문제 배정'}).count()===0);
+    await page.context().route(/mnm-photo-api\.jihagondu\.workers\.dev\/photo\?/,r=>r.fulfill({contentType:'image/png',body:testPixel}));
+    const [printPage]=await Promise.all([page.waitForEvent('popup'),preview.getByRole('button',{name:'문항 이미지 인쇄'}).click()]);
+    await printPage.waitForLoadState();
+    await printPage.waitForFunction(()=>document.querySelector('img')?.naturalWidth>0);
+    const printText=await printPage.locator('body').innerText();
+    check('인쇄 원본에는 정답 후보와 자필 풀이 경로가 포함되지 않음',/원장 검토 문항/.test(printText)&&await printPage.locator('img').count()===1&&!/정답|handwritten/.test(printText),printText);
+    await printPage.close();
+
+    await page.getByRole('button',{name:'문제공작소 열기'}).click();
+    await row().getByRole('button',{name:'분리 영역 수정'}).click();
+    const editor=page.getByRole('dialog');
+    await editor.getByRole('button',{name:'보관된 원본 열기'}).click();
+    await editor.locator('canvas').waitFor({state:'visible'});
+    const canvas=editor.locator('canvas');
+    await canvas.scrollIntoViewIfNeeded();
+    const rect=await canvas.boundingBox();
+    await page.mouse.move(rect.x+rect.width*.06,rect.y+rect.height*.11);
+    await page.mouse.down();await page.mouse.move(rect.x+rect.width*.8,rect.y+rect.height*.24,{steps:4});await page.mouse.up();
+    await editor.getByLabel('아래 (%)').fill('36');
+    await editor.getByRole('button',{name:'수정한 영역 저장'}).click();
+    await editor.waitFor({state:'detached'});
+    const edit=await page.evaluate(id=>window.__store.problemDrafts[id],draftId);
+    check('원본 PDF 크롭 수정 후 초안·출처·질문 연결·자필 풀이 유지, 정답과 이미지 재검토',edit.sourceId===sourceId&&edit.originalRegion.bottom===.36&&edit.origins[0].id==='q_keep'&&edit.explanationPhotos[0].storageKey==='handwritten/keep.jpg'&&edit.answerNeedsRecheck&&!edit.imageSourceVerified&&edit.cropHash.length===64,JSON.stringify({region:edit.originalRegion,status:edit.status}));
+
+    await page.getByRole('button',{name:'누락 문항 추가'}).click();
+    await editor.getByRole('button',{name:'보관된 원본 열기'}).click();
+    await editor.locator('canvas').waitFor({state:'visible'});
+    await editor.getByLabel('문항 번호').fill('01');
+    for(const [edge,val] of [['left','7'],['top','20'],['right','75'],['bottom','35']]) await editor.locator(`[data-edge="${edge}"]`).fill(val);
+    await editor.getByRole('button',{name:'누락 문항 저장'}).click();
+    await editor.getByRole('status').getByText('같은 원본·쪽·문항 번호가 이미 있습니다.',{exact:false}).waitFor();
+    check('같은 교재·쪽·번호의 누락 문항 추가는 중복 차단',await editor.getByRole('status').textContent().then(t=>t.includes('이미 있습니다')));
+    await editor.getByLabel('문항 번호').fill('99');
+    await editor.getByRole('button',{name:'누락 문항 저장'}).click();
+    await editor.waitFor({state:'detached'});
+    const manualId=await page.evaluate(sourceId=>Object.keys(window.__store.problemDrafts).find(id=>id.startsWith('manual-pdf_'+sourceId)),sourceId);
+    check('누락 문항은 같은 교재에 별도 초안으로 추가',!!manualId);
+    const manualRow=page.locator('[data-problem-draft]').filter({has:page.locator(`[data-draft="${manualId}"]`)});
+    await manualRow.getByRole('button',{name:'검토에서 제외'}).click();
+    await page.waitForFunction(id=>window.__store.problemDrafts[id].status==='excluded',manualId);
+    await manualRow.getByRole('button',{name:'검토 목록으로 복원'}).click();
+    await page.waitForFunction(id=>window.__store.problemDrafts[id].status==='review',manualId);
+    check('잘못 잡힌 문항은 삭제 없이 검토에서 제외·복원',true);
+
+    const search=await page.evaluate(async()=>{
+      currentView='problemRepo';problemStore.tab='library';
+      for(let i=0;i<65;i++)window.__store.problems['filler-'+i]={problemText:'무관한 문항',sourceName:'다른교재',sourcePage:10,sourceProblemNo:'07'};
+      window.__store.problems.legacy_book={problemText:'대상의 도형',bookName:'수학 교재 A',provenance:{page:'10',problemNo:'007'}};
+      window.__store.problems.legacy_wrong_page={problemText:'같은 번호 다른 쪽',bookName:'수학 교재 A',sourcePage:11,sourceProblemNo:'007'};
+      Object.assign(problemStore.filter,{source:'수학 교재 A',pageFrom:'10',pageTo:'10',noFrom:'7',noTo:'8',q:'7'});
+      await loadProblemPage(true);
+      const ids=problemFilteredItems().map(p=>p.id);
+      session={mode:'student',studentId:'stu_a'};problemStore.tab='reviewed';
+      return {ids,student:renderProblemRepository()};
+    });
+    check('교재 검색과 쪽·문항번호 범위 결합, 60건 이후의 구형 출처도 찾음',search.ids.join()==='legacy_book',JSON.stringify(search.ids));
+    check('학생 세션은 원장 검토 문항 화면을 열 수 없음',search.student==='');
+
+    await page.evaluate(async()=>{session={mode:'director'};currentView='problemWorkshop';await loadProblemIngestQueue();});
+    await page.waitForFunction(id=>document.querySelector(`[data-draft="${id}"]`)?.closest('[data-problem-draft]')?.querySelector('img')?.naturalWidth>0,draftId);
+    await row().getByRole('button',{name:'이미지·출처 확인',exact:true}).click();
+    await page.waitForFunction(id=>window.__store.problemDrafts[id].imageSourceVerified===true,draftId);
+    await row().getByRole('textbox',{name:'검토 정답'}).fill('6');
+    await row().getByRole('button',{name:'정답 확인 저장'}).click();
+    await page.waitForFunction(id=>window.__store.problemDrafts[id].answerMethod==='director-review',draftId);
+    const classification={grade:'중2',semester:'1학기',majorUnit:'정수',middleUnit:'약수',curriculumId:'M2-1',primaryUnitId:'M2-1-U01',primaryTypeId:'M2-1-U01-T01',problemTypeName:'최대공약수 구하기',solutionSkills:'소인수분해'};
+    for(const [field,value] of Object.entries(classification)) await page.locator(`#pw_${draftId}_${field}`).fill(value);
+    await page.locator(`#pw_${draftId}_difficulty`).selectOption('2');
+    await row().getByRole('button',{name:'분류 저장'}).click();
+    await page.waitForFunction(id=>window.__store.problemDrafts[id].status==='ready',draftId);
+    await row().getByRole('button',{name:'문제저장소에 저장'}).click();
+    await page.waitForFunction(id=>window.__store.problemDrafts[id].status==='saved',draftId);
+
+    const saved=await page.evaluate(async id=>{
+      const d=window.__store.problemDrafts[id];
+      window.__store.problemDrafts.reviewDuplicate={...d,status:'ready',canonicalProblemId:'',sourceName:'다른 출처',sourceId:'other-source',page:12,problemNo:'42',printedProblemNo:'42',problemText:'OCR 차이',origins:[],explanationPhotos:[]};
+      problemStore.ingest.drafts.push({id:'reviewDuplicate',...window.__store.problemDrafts.reviewDuplicate});
+      const second=await saveProblemDraft('reviewDuplicate',{silent:true});
+      const problemId=d.canonicalProblemId, pub=window.__store.problems[problemId], key=window.__store.problemKeys[problemId];
+      return {problemId,second,key:key?.answer,hasPublicAnswer:Object.hasOwn(pub||{},'answer'),sources:pub?.sourceOccurrences?.length,asset:key?.teacherExplanationPhotos?.[0]?.storageKey,question:window.__store.questions.q_keep.problemId};
+    },draftId);
+    check('정답·분류까지 검수 후 정식 등록, 동일 문항은 같은 ID에 새 출처만 연결하고 기존 질문 및 자필 풀이 보존',saved.problemId&&saved.second.status==='duplicate'&&saved.problemId===saved.second.problemId&&saved.key==='6'&&!saved.hasPublicAnswer&&saved.sources===2&&saved.asset==='handwritten/keep.jpg'&&saved.question===saved.problemId,JSON.stringify(saved));
+  }
 
   check('페이지 오류 없음', errs.length === 0, errs.slice(0, 3).join(' | '));
   await browser.close();

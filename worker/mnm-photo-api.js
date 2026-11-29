@@ -214,16 +214,31 @@ function normalizeSegments(v) {
   const rows = Array.isArray(v?.segments) ? v.segments : Array.isArray(v) ? v : [];
   return rows.map((x, i) => {
     const box = x?.box || x?.bbox || {};
-    const n = Number(String(x?.problemNo ?? x?.no ?? i + 1).replace(/[^0-9]/g, ""));
+    const printed = String(x?.problemNo ?? x?.no ?? '').trim();
+    const n = Number(printed.match(/^(?:문제\s*)?0*([1-9]\d{0,3})[.)번]?$/)?.[1]||0);
     const clamp = z => Math.max(0, Math.min(1, Number(z) || 0));
     const left = clamp(box.left ?? box.x0 ?? x?.left);
     const top = clamp(box.top ?? box.y0 ?? x?.top);
     const right = clamp(box.right ?? box.x1 ?? x?.right);
     const bottom = clamp(box.bottom ?? box.y1 ?? x?.bottom);
-    return { problemNo: n ? String(n).padStart(2, "0") : "", left, top, right, bottom };
-  }).filter(x => x.problemNo && x.right > x.left + .05 && x.bottom > x.top + .03).slice(0, 30);
+    const problemNo = String(n || i + 1).padStart(2, '0');
+    return {problemNo,printedProblemNo:n?problemNo:'',idSource:n?'ai-read':'app-generated',left,top,right,bottom};
+  }).filter(x => x.right > x.left + .05 && x.bottom > x.top + .03).slice(0, 30);
 }
 
+function distinctPdfRegions(regions){
+  const kept=[];
+  const area=r=>(r.right-r.left)*(r.bottom-r.top);
+  for(const r of regions){
+    const duplicate=kept.some(k=>{
+      if((r.printedProblemNo||r.problemNo)!==(k.printedProblemNo||k.problemNo)) return false;
+      const overlap=Math.max(0,Math.min(k.right,r.right)-Math.max(k.left,r.left))*Math.max(0,Math.min(k.bottom,r.bottom)-Math.max(k.top,r.top));
+      return overlap/(area(k)+area(r)-overlap)>=.92;
+    });
+    if(!duplicate) kept.push(r);
+  }
+  return kept;
+}
 function segmentationPrompt(payload) {
   return `이 이미지는 한국 수학 교재/PDF의 한 페이지다. 문제은행 수집을 위해 이 페이지에 실제로 존재하는 독립 문항의 경계를 찾아라.
 문항번호가 보이면 그대로 숫자로 읽고, 각 문항 전체(문제문장, 보기, 도형, 표)를 빠짐없이 포함하는 사각형을 이미지 전체 기준 0~1 좌표로 반환한다.
@@ -403,7 +418,10 @@ export default {
     if (request.method === "GET" && url.pathname === "/photo") {
       try {
         const key = safeKey(url.searchParams.get("key") || "");
-        if (!key || key.startsWith("_pdf-import/")) return json({ ok: false, error: "key is required" }, 400, corsHeaders);
+        if (!key || key.startsWith('_pdf-import/') ||
+          (key.startsWith('mnm/director/pdf-import/')&&!/^mnm\/director\/pdf-import\/[^/]+\/crops\/\d+-\d+\.png$/.test(key))) {
+          return json({ ok: false, error: 'key is required' }, 400, corsHeaders);
+        }
 
         const object = await env.PHOTOS.get(key);
         if (!object) return json({ ok: false, error: "Photo not found" }, 404, corsHeaders);
@@ -476,7 +494,7 @@ export default {
           page:Number(payload.page||0)||null,
           cropKey:key,
           model:ANALYSIS_MODEL,
-          segments:normalizeSegments(parsed)
+          segments:distinctPdfRegions(normalizeSegments(parsed))
         },200,corsHeaders);
 
       } catch(err) {
@@ -573,9 +591,9 @@ const PDF_TICK_KEY = '_pdf-import/scheduler.json';
 const PDF_LOCK_KEY = '_pdf-import/lease.json';
 const pdfJsonOptions = {httpMetadata:{contentType:'application/json'}};
 const pdfJobKey = (uid,id) => `${PDF_JOB_ROOT}${uid}/${id}.json`;
-const pdfPublicJob = j => ({id:j.id,fileName:j.fileName,pageCount:j.pageCount,status:j.status,
+const pdfPublicJob = j => ({id:j.id,fileName:j.fileName,fileHash:j.fileHash,pageCount:j.pageCount,status:j.status,
   uploadedPages:j.uploadedPages,donePages:j.donePages,failedPages:j.failedPages,problemCount:j.problemCount,currentPage:j.currentPage||null,
-  error:j.error||'',createdAt:j.createdAt,updatedAt:j.updatedAt,sourceUploaded:!!j.sourceUploaded,
+  unsegmentedPages:j.unsegmentedPages||[],error:j.error||'',createdAt:j.createdAt,updatedAt:j.updatedAt,sourceUploaded:!!j.sourceUploaded,
   sourceParts:Object.keys(j.sourceUpload?.parts||{}).map(Number),sourcePartSize:PDF_SOURCE_PART_BYTES});
 async function pdfRead(bucket,key){const o=await bucket.get(key);return o?{value:await o.json(),etag:o.etag}:null;}
 async function pdfWrite(bucket,key,value,etag){return bucket.put(key,JSON.stringify(value),{...pdfJsonOptions,...(etag?{onlyIf:{etagMatches:etag}}:{})});}
@@ -722,7 +740,7 @@ async function pdfImportTick(env){
           // it BEFORE the attempt limit so successful AI work is never discarded.
           const stored=await pdfRead(bucket,`${job.mediaPrefix}/results/${n}.json`);
           if(stored&&Array.isArray(stored.value.problems)){
-            job.donePages=[...new Set([...job.donePages,n])];job.problemCount+=stored.value.problems.length;
+            pdfRecordPage(job,n,stored.value);
             job.error='';job.currentPage=null;job.updatedAt=new Date().toISOString();
             if(!await pdfWrite(bucket,entry.key,job,r.etag))break;
             r=await pdfRead(bucket,entry.key);job=r.value;continue;
@@ -740,7 +758,7 @@ async function pdfImportTick(env){
             const existing=await pdfRead(bucket,`${job.mediaPrefix}/results/${n}.json`);
             const result=existing?.value||await pdfProcessPage(env,job,n);
             if(!existing)await pdfWrite(bucket,`${job.mediaPrefix}/results/${n}.json`,result);
-            job.donePages=[...new Set([...job.donePages,n])];job.problemCount+=result.problems.length;job.error='';
+            pdfRecordPage(job,n,result);job.error='';
           }catch(e){
             job.error=`${n}쪽: ${cleanString(e?.message||e,500)}`;
             if(job.pageAttempts[n]>=2)job.failedPages=[...new Set([...job.failedPages,n])];
@@ -760,6 +778,10 @@ async function pdfImportTick(env){
     const lock=await pdfRead(bucket,PDF_LOCK_KEY);if(lock?.value.owner===owner)await pdfWrite(bucket,PDF_LOCK_KEY,{owner,until:0},lock.etag);
   }
 }
+function pdfRecordPage(job,n,result){
+  job.donePages=[...new Set([...job.donePages,n])];job.problemCount+=result.problems.length;
+  if(result.answerPage===false&&!result.problems.length) job.unsegmentedPages=[...new Set([...(job.unsegmentedPages||[]),n])];
+}
 async function pdfReadBoundedBody(request,maxBytes){
   const declared=Number(request.headers.get('content-length')||0);if(declared>maxBytes)throw new Error('전송 조각 용량 초과');
   if(!request.body)throw new Error('전송 데이터가 없습니다.');
@@ -770,13 +792,14 @@ async function pdfReadBoundedBody(request,maxBytes){
 }
 async function pdfProcessPage(env,job,n){
   const m=await pdfRead(env.PHOTOS,`${job.mediaPrefix}/pages/${n}.json`);if(!m)throw new Error('업로드된 페이지 정보가 없습니다.');
-  if(m.value.answerPage)return {problems:[]};
+  if(m.value.answerPage)return {answerPage:true,problems:[]};
   const object=await env.PHOTOS.get(`${job.mediaPrefix}/pages/${n}.png`);if(!object)throw new Error('페이지 이미지가 없습니다.');
   const bytes=new Uint8Array(await object.arrayBuffer());
   let segments=m.value.regions;
   if(!segments){const parsed=await segmentProblemPageWithRetry(env,bytesToDataUrl(bytes,'image/png'),{page:n,fileName:job.fileName});
     if(!Array.isArray(parsed?.segments))throw new Error('AI 응답에 문항 목록이 없습니다.');
     segments=normalizeSegments(parsed);if(!segments.length)throw new Error('문항 경계를 찾지 못했습니다. 확인 후 이 페이지만 재시도해주세요.');}
+  segments=distinctPdfRegions(segments);
   const image=await pdfDecodePng(bytes);
   if(image.width!==m.value.width||image.height!==m.value.height)throw new Error('페이지 크기가 업로드 정보와 다릅니다.');
   const problems=[];
@@ -785,9 +808,9 @@ async function pdfProcessPage(env,job,n){
     if(![left,top,right,bottom].every(Number.isFinite)||left<0||top<0||right>1||bottom>1||right<=left||bottom<=top)throw new Error('문항 경계 좌표가 올바르지 않습니다.');
     const crop=await pdfCropPng(image,{left,top,right,bottom}),cropKey=`${job.mediaPrefix}/crops/${n}-${i+1}.png`,cropHash=await pdfHash(crop);
     await env.PHOTOS.put(cropKey,crop,{httpMetadata:{contentType:'image/png'}});
-    problems.push({problemNo:cleanString(s.problemNo||i+1,60),printedProblemNo:cleanString(s.printedProblemNo||s.problemNo||i+1,60),page:n,ordinal:i+1,rawText:cleanString(s.rawText||'',10000),cropKey,cropHash,media:[{key:cropKey}],segmentationMethod:m.value.regions?'text-rail-sequence':'ai-page-vision',segmentationQuality:m.value.regions?1:0,representative:!!s.representative,idSource:cleanString(s.idSource||'printed-number',60),typeNo:cleanString(s.typeNo||'',60),reviewReason:cleanString(s.reviewReason||'',120)});
+    problems.push({problemNo:cleanString(s.problemNo||i+1,60),printedProblemNo:cleanString(s.printedProblemNo??s.problemNo??'',60),page:n,ordinal:i+1,rawText:cleanString(s.rawText||'',10000),cropKey,cropHash,media:[{key:cropKey}],originalRegion:{left,top,right,bottom},segmentationMethod:m.value.regions?'text-rail-sequence':'ai-page-vision',segmentationQuality:m.value.regions?1:0,representative:!!s.representative,idSource:cleanString(s.idSource||'printed-number',60),typeNo:cleanString(s.typeNo||'',60),reviewReason:cleanString(s.reviewReason||'',120)});
   }
-  return {problems};
+  return {answerPage:false,problems};
 }
 
 // Browser canvas PNGs: 8-bit RGB/RGBA, non-interlaced. Bound decompression before decoding.
