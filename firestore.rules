@@ -105,7 +105,8 @@ service cloud.firestore {
     }
     // 답지 과제: 학생은 자기에게 낸 과제만 읽는다.
     match /assignments/{d} {
-      allow read: if isDirector() || (isStudent() && me() in resource.data.studentIds);
+      allow read: if isDirector() || (isStudent() && me() in resource.data.studentIds
+        && resource.data.source in ['problem-repository', 'manual-private-v1']);
       allow write: if isDirector();
     }
 
@@ -129,9 +130,24 @@ service cloud.firestore {
       allow delete: if isDirector();
     }
     match /answerSubmissions/{d} {
+      function validNewAnswerSubmission() {
+        let data = request.resource.data;
+        let assignment = get(docPath('assignments', data.assignmentId)).data;
+        return data.keys().hasOnly(['assignmentId', 'studentId', 'originalAnswers', 'wrongReasons', 'submittedAt', 'gradingSchema'])
+          && data.gradingSchema == 'private-v1' && data.assignmentId is string && data.studentId == me()
+          && d == data.assignmentId + '_' + data.studentId && data.submittedAt is string
+          && me() in assignment.studentIds && assignment.status == 'open'
+          && assignment.source in ['problem-repository', 'manual-private-v1']
+          && data.originalAnswers is list && data.originalAnswers.size() <= 200
+          && data.originalAnswers.size() == assignment.problems.size()
+          && data.wrongReasons is map && data.wrongReasons.size() == 0;
+      }
       allow get: if isDirector() || (isStudent() && ownsExisting());
       allow list: if isDirector() || (isStudent() && resource.data.studentId == me());
-      allow create, update: if isDirector() || (isStudent() && ownsExisting() && ownsNew());
+      allow create: if isDirector() || (isStudent() && validNewAnswerSubmission());
+      allow update: if isDirector() || (isStudent() && ownsExisting() && ownsNew()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['wrongReasons', 'learningCompletedAt'])
+        && request.resource.data.get('wrongReasons', {}) is map);
       allow delete: if isDirector();
     }
     match /questions/{d} {

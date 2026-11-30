@@ -23,7 +23,8 @@ function problemReviewNumber(value){
   return problemPdfAnswerNoKey(label) || normalizeProblemNo(label).replace(/\s+/g,'').toLowerCase();
 }
 function problemSourceOccurrence(d){
-  return {sourceId:d.sourceId,sourceName:d.sourceName||'',sourcePage:problemSourcePage(d),sourceProblemNo:problemSourceNumber(d),...(d.labelOrigin?{labelOrigin:d.labelOrigin}:{})};
+  return {sourceId:d.sourceId,sourceName:d.sourceName||'',sourcePage:problemSourcePage(d),sourceProblemNo:problemSourceNumber(d),
+    ...(d.textbookId?{textbookId:d.textbookId}:{}),...(d.numberingSection?{numberingSection:d.numberingSection}:{}),...(d.labelOrigin?{labelOrigin:d.labelOrigin}:{})};
 }
 async function saveVerifiedPdfDraft(d,publicData){
   const problems=fsdb.collection('problems'), drafts=fsdb.collection('problemDrafts');
@@ -55,7 +56,9 @@ async function saveVerifiedPdfDraft(d,publicData){
     const keyData=key.data()||{}, keyPatch={};
     if(d.type!=='constructed'&&!String(keyData.answer||'').trim()&&!keyData.acceptedAnswers?.length){
       const answer=String(d.answer).trim();
-      Object.assign(keyPatch,{answer,acceptedAnswers:d.acceptedAnswers?.length?d.acceptedAnswers:[answer],explanation:d.explanation||'',sourceDraftId:d.id,answerSourceFile:d.answerSourceFile||'',answerSourcePage:d.answerSourcePage||null,answerLinkBasis:d.answerLinkBasis||'',...(d.answerSourceId?{answerSourceId:d.answerSourceId}:{})});
+      Object.assign(keyPatch,{answer,acceptedAnswers:d.acceptedAnswers?.length?d.acceptedAnswers:[answer],verification:'director-confirmed-v1',verifiedAt:now,
+        explanation:d.explanation||'',sourceDraftId:d.id,answerSourceFile:d.answerSourceFile||'',answerSourcePage:d.answerSourcePage||null,answerLinkBasis:d.answerLinkBasis||'',
+        ...(d.answerSourceId?{answerSourceId:d.answerSourceId,answerEvidence:d.answerEvidence||null}:{})});
     }
     const material=current.verifiedMaterialExplanation;
     if(!keyData.teacherExplanation){

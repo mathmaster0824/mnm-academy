@@ -45,7 +45,8 @@ const STUB = `(function(){
   }
   const fsdb = {
     collection:(c)=>Object.assign(query(c),{
-      doc:(id)=>({
+      doc:(id='auto'+(++seq))=>({
+        id,collection:sub=>fsdb.collection(c+'/'+id+'/'+sub),
         get:async()=>snapOf(c,id),
         set:async(data,opts)=>{ const cur=col(c)[id]; col(c)[id]=opts?.merge?merge(cur||{},data):clone(data); },
         update:async(data)=>{ if(col(c)[id]===undefined) throw Object.assign(new Error('not-found'),{code:'not-found'}); col(c)[id]={...col(c)[id],...clone(data)}; },
@@ -55,7 +56,7 @@ const STUB = `(function(){
       add:async(data)=>{ const id='auto'+(++seq); col(c)[id]=clone(data); return {id}; },
     }),
     batch:()=>{ const ops=[]; return { set:(ref,data,opts)=>{ ops.push(()=>ref.set(data,opts)); }, commit:async()=>{ for(const f of ops) await f(); } }; },
-    runTransaction:async action=>{const writes=[];const result=await action({get:ref=>ref.get(),set:(ref,data,opts)=>writes.push(()=>ref.set(data,opts))});for(const write of writes)await write();return result;},
+    runTransaction:async action=>{const writes=[];const result=await action({get:ref=>ref.get(),set:(ref,data,opts)=>writes.push(()=>ref.set(data,opts)),update:(ref,data)=>writes.push(()=>ref.update(data))});for(const write of writes)await write();return result;},
     enablePersistence:()=>Promise.resolve(), settings:()=>{},
   };
   window.firebase={initializeApp:()=>{},auth:()=>({onAuthStateChanged:()=>{},signInAnonymously:()=>Promise.resolve({}),currentUser:null}),
@@ -67,7 +68,7 @@ const results = [];
 const check = (name, ok, detail) => { results.push(ok); console.log(`PROBLEM-REPO ${ok ? '✔' : '✖'} ${name}${ok ? '' : '  ← ' + (detail || '')}`); };
 
 (async () => {
-  const browser = await chromium.launch({ args: ['--no-sandbox'] });
+  const browser = await chromium.launch({ args: ['--no-sandbox'], ...(process.env.MNM_CHROMIUM?{executablePath:process.env.MNM_CHROMIUM}:{}) });
   const page = await browser.newPage();
   const errs = []; page.on('pageerror', (e) => errs.push(e.message));
   page.on('dialog', (d) => d.accept());
@@ -131,7 +132,14 @@ const check = (name, ok, detail) => { results.push(ok); console.log(`PROBLEM-REP
       r.fulfill({ status: 404, headers: cors, contentType: 'application/json', body: '{"error":"not found"}' });
     });
   }
-  await page.goto('file://' + path.join(__dirname, '..', 'index.html'));
+  const localApp='http://localhost:19896';
+  await page.route(localApp+'/**',route=>{
+    const name=path.basename(new URL(route.request().url()).pathname);
+    const file=path.join(__dirname,'..',name);
+    if(!/^[\w.-]+\.(?:js|html)$/.test(name)||!fs.existsSync(file))return route.abort();
+    return route.fulfill({path:file,contentType:name.endsWith('.html')?'text/html':'application/javascript'});
+  });
+  await page.goto(localApp+'/index.html');
   await page.waitForTimeout(800);
 
   // 1) 문제 등록(수동) → problems(정답 없음) + problemKeys(정답)
@@ -177,19 +185,21 @@ const check = (name, ok, detail) => { results.push(ok); console.log(`PROBLEM-REP
     ps.forEach((p, i) => { const el = document.getElementById(`ans_${aid}_${i}`); el.value = p.type === 'mc' ? '3' : '17'; });
     await submitAnswerSheet(aid, 'stu_a');
     const sub = window.__store.answerSubmissions[`${aid}_stu_a`];
-    return { aid, states: sub.autoResults.map((r) => r.state), studentHtmlHasKey: html.includes('17') && false };
+    return { aid, states: answerMarks(db.assignments[aid],sub).map((r) => r.state), studentSetGrade:Object.hasOwn(sub,'autoResults') };
   });
-  check('학생 답지 제출 → 채점 대기(grading) 상태로 저장', r4.states.every((s) => s === 'grading'), JSON.stringify(r4.states));
+  check('학생 답지 제출 → 채점 대기를 표시하고 학생이 결과를 쓰지 않음', r4.states.every((s) => s === 'grading')&&!r4.studentSetGrade, JSON.stringify(r4));
 
   // 5) 원장 채점: 정답키(problemKeys)로 채점되어야 한다
   const r5 = await page.evaluate(async ([aid]) => {
     session = { mode: 'director' };
     db.answerSubmissions = { [`${aid}_stu_a`]: { id: `${aid}_stu_a`, ...window.__store.answerSubmissions[`${aid}_stu_a`] } };
     await directorGradeAnswerSubmission(aid, 'stu_a');
-    return window.__store.answerSubmissions[`${aid}_stu_a`].autoResults.map((r) => ({ s: r.state, p: r.earnedPoints }));
+    const sub=window.__store.answerSubmissions[`${aid}_stu_a`];
+    const privateGrade=window.__store[`answerSubmissions/${aid}_stu_a/gradingEvents`][sub.gradeEventId];
+    return privateGrade.results.map((r,i) => ({ s:sub.autoResults[i].state, p:r.earnedPoints, scoreExposed:'earnedPoints' in sub.autoResults[i] }));
   }, [r4.aid]);
   check('원장 자동 채점: 정답을 입력했으므로 전 문항 정답(correct)', r5.every((r) => r.s === 'correct'), JSON.stringify(r5));
-  check('원장 자동 채점 점수 = 배점 합', r5.reduce((n, r) => n + (r.p || 0), 0) === 5, JSON.stringify(r5));
+  check('원장 자동 채점 점수 합계와 학생용 점수 비공개', r5.reduce((n, r) => n + (r.p || 0), 0) === 5 && r5.every(r=>!r.scoreExposed), JSON.stringify(r5));
 
   // 6) 오답은 오답, 정답키가 없으면 단정하지 않고 확인중, 정답이 배정 문서에 있는 테스트 세트는 기존 방식 그대로
   const r6 = await page.evaluate(async ([aid]) => {
@@ -276,7 +286,8 @@ const check = (name, ok, detail) => { results.push(ok); console.log(`PROBLEM-REP
     out.directorView = dir.includes('1번') && dir.includes('2번');
     await finalizeAnswerReview(aid, 'stu_a');
     const rv = window.__store.answerSubmissions[key].review;
-    out.review = rv ? { e: rv.earnedPoints, m: rv.maxPoints } : null;
+    const saved=rv&&window.__store[`answerSubmissions/${aid}_stu_a/gradingEvents`][rv.eventId];
+    out.review = saved ? { e:saved.results.reduce((n,r)=>n+r.earnedPoints,0),m:saved.results.reduce((n,r)=>n+r.maxPoints,0) } : null;
     return out;
   }, [r4.aid]);
   check('채점 후 학생 화면에 ○ 표시, 정답키·배정 문서 정답 노출 없음', r9.studentSeesMarks >= 2 && !r9.keysInStudentHtml && !r9.assignmentHasKey, JSON.stringify(r9));

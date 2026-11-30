@@ -11,6 +11,7 @@ const { chromium } = require('playwright');
 const { Miniflare } = require('miniflare');
 const { initializeTestEnvironment, assertFails } = require('@firebase/rules-unit-testing');
 const { createMockUserToken } = require('@firebase/util');
+const { gradeInitialAnswerSubmission } = require('../functions/answerGradingCore');
 
 const projectId = 'demo-mnm-textbooks';
 const firestore = '127.0.0.1:' + (process.env.MNM_FIRESTORE_PORT || '18181');
@@ -166,6 +167,59 @@ function pdfAnswerTable() {
     await page.getByRole('button',{name:/합성 교재/}).waitFor();
     const books = await owner.collection('textbooks').get(), bookId=books.docs[0]?.id;
     check('브라우저 교재 등록을 Firestore에서 읽음', books.size===1 && books.docs[0].data().stages[1].dailyPages===4&&books.docs[0].data().curriculum==='2022 개정');
+    if(process.env.MNM_GRADING_TEST==='1'){
+      const assignmentId='private-set',studentId='synthetic-student';
+      const assignments=owner.collection('assignments'),submissions=owner.collection('answerSubmissions');
+      const problems=[{problemId:'choice',type:'mc',points:2},{problemId:'power',type:'short'},
+        {problemId:'candidate',type:'short'},{problemId:'missing',type:'short'},{type:'constructed'},{problemId:'fraction',type:'short'},{problemId:'compound',type:'short'}];
+      const assignment={source:'problem-repository',status:'open',studentIds:[studentId],problems};
+      await assignments.doc(assignmentId).set(assignment);
+      await assignments.doc('other-set').set({...assignment,studentIds:['different-student']});
+      await assignments.doc('legacy-set').set({...assignment,source:'manual-test',problems:[{type:'short',answer:'16'}]});
+      for(const [id,answer,verified] of [['choice','③',true],['power','x²',true],['candidate','2',false],['fraction','−3/2',true],['compound','ᄀ, ᄃ',true]]){
+        await owner.doc('problemKeys/'+id).set({answer,...(verified?{verification:'director-confirmed-v1'}:{})});
+      }
+      const studentSets=kid.collection('assignments');
+      const visible=await studentSets.where('studentIds','array-contains',studentId).where('source','in',['problem-repository','manual-private-v1']).limit(20).get();
+      check('학생 목록에는 본인 배정의 공개 필드만 제공',visible.size===1&&!visible.docs[0].data().problems.some(problem=>problem.answer));
+      await assertFails(studentSets.doc('legacy-set').get());await assertFails(kid.doc('problemKeys/choice').get());
+      check('공개 배정에 포함된 레거시 테스트 정답과 원장 정답키 접근 거부',true);
+      const subId=assignmentId+'_'+studentId,studentSub=kid.doc('answerSubmissions/'+subId),ref=submissions.doc(subId);
+      const original={assignmentId,studentId,gradingSchema:'private-v1',originalAnswers:['3','x2','2','4','','-3/2','ㄱ,ㄷ'],wrongReasons:{},submittedAt:'2026-11-30T00:00:00Z'};
+      await assertFails(studentSub.set({...original,autoResults:[{state:'correct'}]}));
+      await assertFails(kid.doc('answerSubmissions/other-set_'+studentId).set({...original,assignmentId:'other-set'}));
+      await studentSub.set(original);
+      check('학생은 자기 배정에 최초 답안만 제출 가능',true);
+      const attempts=await Promise.all([gradeInitialAnswerSubmission(owner,ref),gradeInitialAnswerSubmission(owner,ref)]);
+      check('같은 제출 이벤트를 재실행해도 최초 채점 기록 1건',attempts.filter(Boolean).length===1&&(await ref.collection('gradingEvents').get()).size===1);
+      const studentResult=(await studentSub.get()).data().autoResults;
+      check('검증한 키만 서버 채점하고 결과는 OX·확인중 상태만 전송',studentResult.map(x=>x.state).join()==='correct,wrong,pending,pending,pending,correct,correct'&&
+        studentResult.every(r=>Object.keys(r).join()==='state'));
+      await assertFails(studentSub.update({autoResults:[{state:'correct'}]}));
+      await assertFails(studentSub.update({originalAnswers:['3']}));
+      await assertFails(kid.doc('answerSubmissions/'+subId+'/gradingEvents/initial').get());
+      await studentSub.update({wrongReasons:{1:'계산실수'}});
+      check('학생의 결과·최초 답안 수정은 금지하고 오답 사유 입력은 유지',true);
+      await page.evaluate(async ({subId,original})=>{
+        const sub={...original};
+        const results=original.originalAnswers.map(()=>({state:'correct',earnedPoints:1,maxPoints:1}));
+        await saveDirectorAnswerGrade(subId,sub,results,true);
+        results[0]={state:'wrong',earnedPoints:.5,maxPoints:1};
+        await saveDirectorAnswerGrade(subId,sub,results,true);
+      },{subId,original});
+      const history=(await ref.collection('gradingEvents').get()).docs.map(doc=>doc.data());
+      check('원장 수동 채점과 재채점은 최초 채점과 별개 이력으로 저장',history.some(row=>row.kind==='auto-initial')&&
+        history.some(row=>row.kind==='manual-review')&&history.some(row=>row.kind==='manual-regrade')&&
+        (await studentSub.get()).data().review.finalResults[0].state==='wrong');
+      const legacyId='legacy-set_'+studentId;
+      await submissions.doc(legacyId).set({assignmentId:'legacy-set',studentId,originalAnswers:['16'],wrongReasons:{}});
+      await page.evaluate(async()=>{window.confirm=()=>true;await privatizeLegacyAnswerAssignment('legacy-set');});
+      const migrated=(await studentSets.doc('legacy-set').get()).data();
+      await assertFails(studentSets.doc('legacy-set').collection('privateKeys').doc('1').get());
+      check('레거시 테스트의 세트·제출 ID 유지 및 이전 키 미검증 상태 보존',!migrated.problems[0].answer&&
+        (await kid.doc('answerSubmissions/'+legacyId).get()).exists&&!(await assignments.doc('legacy-set').collection('privateKeys').doc('1').get()).data().verification);
+      return;
+    }
     if(archiveOnly){
       const real=process.env.MNM_ARCHIVE_REAL_PDF;
       const teacher=await fs.readFile(real||fixture('sample-teacher-annotations.pdf'));
@@ -565,7 +619,9 @@ function pdfAnswerTable() {
     const keyRef=owner.doc('problemKeys/'+canonical),publicProblem=(await owner.doc('problems/'+canonical).get()).data(),privateKey=(await keyRef.get()).data();
     check('검수 완료 후 확정한 해설과 출처만 원장 전용 정답키에 저장',privateKey.answer==='x=3'&&privateKey.teacherExplanation==='가상 풀이 과정'&&
       privateKey.teacherExplanationSource.sourceId===teacherId&&privateKey.teacherExplanationSource.page===3&&
-      !Object.hasOwn(publicProblem,'teacherExplanation')&&!Object.hasOwn(publicProblem,'answerSuggestion')&&!Object.hasOwn(publicProblem,'verifiedMaterialExplanation')&&!Object.hasOwn(publicProblem,'answer'));
+      privateKey.verification==='director-confirmed-v1'&&privateKey.answerEvidence.page===privateKey.answerSourcePage&&
+      !Object.hasOwn(publicProblem,'teacherExplanation')&&!Object.hasOwn(publicProblem,'answerSuggestion')&&!Object.hasOwn(publicProblem,'verifiedMaterialExplanation')&&
+      !Object.hasOwn(publicProblem,'answer')&&!Object.hasOwn(publicProblem,'answerEvidence'));
     await assertFails(kid.doc(keyRef.path).get());
     await page.evaluate(()=>goto('textbookShelf'));
     const colorFixture='sample-teacher-annotations.pdf';

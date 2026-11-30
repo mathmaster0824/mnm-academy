@@ -1064,6 +1064,7 @@ async function logout(){
   roleUnsubscribers = [];
   unsubscribers.forEach(u=>{ try{ u(); }catch(e){} });
   unsubscribers = [];
+  directorGradeDetails.clear();
   clearViewListeners();
   loadedViewData.clear();
   const wasStudent = session && session.mode==='student';
@@ -11942,7 +11943,7 @@ async function createProblemManually(){
   const id=await fsAdd('problems',data);
   if(id){
     if(type!=='constructed'){
-      const keyOk=await fsSet('problemKeys',id,{problemId:id,answer,acceptedAnswers:answer?[answer]:[],updatedAt:now});
+      const keyOk=await fsSet('problemKeys',id,{problemId:id,answer,acceptedAnswers:answer?[answer]:[],verification:'director-confirmed-v1',verifiedAt:now,updatedAt:now});
       if(!keyOk){ await fsDelete('problems',id); alert('정답키 저장에 실패해 문제 등록을 취소했어요.'); return; }
     }
     problemStore.items.unshift({id,...data}); render();
@@ -11963,10 +11964,12 @@ async function assignSelectedProblems(){
 }
 
 const ANSWER_WRONG_REASONS = ['개념부족','문제해석','풀이방법을 떠올리지 못함','계산실수','조건누락','마킹실수','기타'];
+const directorGradeDetails=new Map();
 // 답 비교용 정규화: 공백 제거 + 동그라미 숫자(①~⑩)·전각 숫자를 일반 숫자로. PDF 정답표는 ③ 로 오고 학생 답지는 1~5 로 입력되므로 같은 답으로 봐야 한다.
 // (NFKC 전체를 쓰지 않는다 — x² 와 x2 처럼 서로 다른 답이 같아지는 것을 막기 위해)
 function normalizeAnswerValue(v){
-  return String(v??'').trim().replace(/\s+/g,'')
+  return String(v??'').trim().replace(/\s+/g,'').replace(/[−–]/g,'-')
+    .replace(/[ㄱ-ㅎ]/g,c=>c.normalize('NFKC'))
     .replace(/[\u2460-\u2469]/g,c=>String(c.charCodeAt(0)-0x2460+1))
     .replace(/[\uFF10-\uFF19]/g,c=>String(c.charCodeAt(0)-0xFF10));
 }
@@ -11987,10 +11990,19 @@ function localGradeProblem(problem, answer){
 function answerSubmissionId(assignmentId,studentId){ return `${assignmentId}_${studentId}`; }
 async function loadAnswerAssignmentsForStudent(stuId){
   try{
-    const snap=await fsdb.collection('assignments').where('studentIds','array-contains',stuId).limit(20).get();
+    const snap=await fsdb.collection('assignments').where('studentIds','array-contains',stuId).where('source','in',['problem-repository','manual-private-v1']).limit(20).get();
+    if(session?.mode!=='student'||session.studentId!==stuId)return;
     const m={}; snap.docs.forEach(d=>m[d.id]={id:d.id,...d.data()}); db.assignments={...db.assignments,...m};
     const ids=Object.keys(m);
-    for(const id of ids){ const subId=answerSubmissionId(id,stuId); const doc=await fsdb.collection('answerSubmissions').doc(subId).get(); if(doc.exists) db.answerSubmissions[subId]={id:subId,...doc.data()}; }
+    for(const id of ids){
+      const subId=answerSubmissionId(id,stuId);
+      unsubscribers.push(fsdb.collection('answerSubmissions').doc(subId).onSnapshot(doc=>{
+        if(session?.mode!=='student'||session.studentId!==stuId)return;
+        if(doc.exists)db.answerSubmissions[subId]={id:subId,...doc.data()};
+        else delete db.answerSubmissions[subId];
+        scheduleRender();
+      },roleListenerError('answerSubmissions')));
+    }
     render();
   }catch(e){ console.error('답지 과제 조회 실패',e); }
 }
@@ -12001,6 +12013,9 @@ function ensureStudentAnswerAssignmentsLoaded(stuId){
   setTimeout(()=>loadAnswerAssignmentsForStudent(stuId),0);
 }
 function studentAssignments(stuId){ return Object.values(db.assignments||{}).filter(a=>(a.studentIds||[]).includes(stuId)&&a.status!=='closed').sort((a,b)=>String(b.assignedAt||'').localeCompare(String(a.assignedAt||''))); }
+function answerMarks(a,sub){
+  return sub?.review?.finalResults||sub?.autoResults||(a?.problems||[]).map(p=>({state:p.type==='constructed'?'pending':'grading'}));
+}
 function renderStudentAnswerSheets(stuId){
   ensureStudentAnswerAssignmentsLoaded(stuId);
   const rows=studentAssignments(stuId);
@@ -12015,18 +12030,13 @@ function renderOneStudentAnswerSheet(a,stuId){
       <div style="margin-top:10px;">${problems.map((p,i)=>`<div class="row" style="padding:7px 0;border-bottom:1px solid var(--line);"><b style="width:42px;">${p.no||i+1}번</b>${p.type==='mc'?`<select id="ans_${a.id}_${i}"><option value="">선택</option>${[1,2,3,4,5].map(n=>`<option value="${n}">${n}</option>`).join('')}</select>`:`<input id="ans_${a.id}_${i}" placeholder="${p.type==='constructed'?'서술형 — 종이에 풀이':'답 입력'}" ${p.type==='constructed'?'readonly':''}>`}<span style="font-size:11px;color:#8a8674;">${p.points||1}점</span></div>`).join('')}</div>
       <button class="btn gold" style="width:100%;margin-top:12px;" onclick="submitAnswerSheet('${a.id}','${stuId}')">답지 제출하기</button></div>`;
   }
-  const results=(sub.review&&sub.review.finalResults)||sub.autoResults||[];
+  const results=answerMarks(a,sub);
   const wrongIndexes=results.map((r,i)=>r&&r.state==='wrong'?i:-1).filter(i=>i>=0);
   const gradingPending=results.some(r=>r&&r.state==='grading');
   const allReasons=!gradingPending && wrongIndexes.every(i=>sub.wrongReasons&&sub.wrongReasons[i]);
   return `<div class="card"><div class="row between"><div><b>${escapeHtml(a.title||'문제세트')}</b><div style="font-size:11px;color:#8a8674;">${sub.review?.finalizedAt?'원장 최종확인 완료':gradingPending?'채점 결과 대기':'제출 완료'}</div></div>${sub.learningCompletedAt?'<span class="badge green">학습 완료</span>':gradingPending?'<span class="badge gray">채점중</span>':'<span class="badge yellow">오답 확인중</span>'}</div>
     <div style="margin-top:10px;">${problems.map((p,i)=>{const r=results[i]||{state:p.type==='constructed'?'pending':'pending'};const mark=r.state==='correct'?'○':r.state==='wrong'?'×':'확인중';const markColor=r.state==='correct'?'var(--green)':r.state==='wrong'?'var(--red)':'var(--gold)';return `<div style="padding:8px 0;border-bottom:1px solid var(--line);"><div class="row"><b style="width:42px;">${p.no||i+1}번</b><span style="min-width:90px;">${escapeHtml((sub.originalAnswers||[])[i]||'(서술형)')}</span><b style="color:${markColor};font-size:17px;">${mark}</b></div>${r.state==='wrong'?`<select style="margin:6px 0 0 42px;" onchange="saveWrongReason('${a.id}','${stuId}',${i},this.value)"><option value="">틀린 이유 선택</option>${ANSWER_WRONG_REASONS.map(x=>`<option value="${x}" ${(sub.wrongReasons||{})[i]===x?'selected':''}>${x}</option>`).join('')}</select>`:''}</div>`;}).join('')}</div>
     ${!sub.learningCompletedAt?`<button class="btn gold" style="width:100%;margin-top:12px;" ${allReasons?'':'disabled'} onclick="completeAnswerLearning('${a.id}','${stuId}')">학습 완료</button>${gradingPending?'<div style="font-size:11px;color:#8a8674;margin-top:5px;">채점 결과를 기다리고 있어요.</div>':(!allReasons&&wrongIndexes.length?'<div style="font-size:11px;color:#a83b32;margin-top:5px;">×인 문제의 틀린 이유를 모두 선택하면 완료할 수 있어요.</div>':'')}`:''}</div>`;
-}
-async function requestServerGrade(assignmentId,studentId,answers){
-  // v87 연결 지점: Firebase Function/보안 API가 준비되면 이 함수만 실제 endpoint 호출로 교체한다.
-  // 절대 assignment의 answer/acceptedAnswers를 학생 브라우저에서 읽어 채점하지 않는다.
-  return null;
 }
 async function submitAnswerSheet(assignmentId,stuId){
   const a=db.assignments[assignmentId]; if(!a) return;
@@ -12035,13 +12045,10 @@ async function submitAnswerSheet(assignmentId,stuId){
   const id=answerSubmissionId(assignmentId,stuId);
   const exists=await fsdb.collection('answerSubmissions').doc(id).get();
   if(exists.exists){ alert('최초 제출 답지는 이미 저장되어 있어요.'); return; }
-  // 학생에게 정답키를 노출하지 않기 위해 여기서는 객관/단답을 서버채점대기 상태로 저장한다.
-  const autoResults=problems.map(p=>({state:p.type==='constructed'?'pending':'grading',earnedPoints:null}));
-  const payload={assignmentId,studentId:stuId,originalAnswers:answers,autoResults,wrongReasons:{},submittedAt:new Date().toISOString(),learningCompletedAt:null,review:null};
+  if(answers.length>200||answers.some(answer=>answer.length>200)){alert('최대 200문항, 답안당 200자까지 입력할 수 있어요.');return;}
+  const payload={assignmentId,studentId:stuId,originalAnswers:answers,gradingSchema:'private-v1',wrongReasons:{},submittedAt:new Date().toISOString()};
   const ok=await fsSet('answerSubmissions',id,payload,false); if(ok){
     db.answerSubmissions[id]={id,...payload};
-    const serverResults=await requestServerGrade(assignmentId,stuId,answers);
-    if(Array.isArray(serverResults)){ await fsUpdate('answerSubmissions',id,{autoResults:serverResults}); db.answerSubmissions[id].autoResults=serverResults; }
     render();
   }
 }
@@ -12052,48 +12059,68 @@ async function saveWrongReason(assignmentId,stuId,idx,value){
 }
 async function completeAnswerLearning(assignmentId,stuId){
   const id=answerSubmissionId(assignmentId,stuId), sub=db.answerSubmissions[id]; if(!sub)return;
-  const results=(sub.review&&sub.review.finalResults)||sub.autoResults||[];
+  const results=answerMarks(db.assignments[assignmentId],sub);
+  if(results.some(r=>r.state==='grading'))return;
   const wrong=results.map((r,i)=>r&&r.state==='wrong'?i:-1).filter(i=>i>=0);
   if(!wrong.every(i=>sub.wrongReasons&&sub.wrongReasons[i])){alert('틀린 문제의 이유를 모두 선택해주세요.');return;}
   const at=new Date().toISOString(); const ok=await fsUpdate('answerSubmissions',id,{learningCompletedAt:at}); if(ok){sub.learningCompletedAt=at;render();}
 }
 // 문제저장소에서 배정한 문항은 정답키가 배정 문서에 없다(학생에게 내려가는 문서와 분리). 원장 채점 때만 problemKeys 에서 읽는다.
 // 테스트 세트(정답이 배정 문서에 들어 있는 경우)는 그대로 사용한다.
-async function problemWithGradingKey(problem){
+async function problemWithGradingKey(problem,assignment,index){
   if(!problem || problem.type==='constructed') return problem;
-  if(problem.answer!==undefined || (problem.acceptedAnswers&&problem.acceptedAnswers.length)) return problem;
-  if(!problem.problemId) return problem;
+  if(assignment.source==='manual-test'&&(problem.answer!==undefined||problem.acceptedAnswers?.length))return problem;
   try{
-    const doc=await fsdb.collection('problemKeys').doc(problem.problemId).get();
-    if(doc.exists){ const k=doc.data()||{}; return {...problem, answer:k.answer, acceptedAnswers:k.acceptedAnswers}; }
+    const ref=assignment.source==='manual-private-v1'?fsdb.collection('assignments').doc(assignment.id).collection('privateKeys').doc(String(index+1)):
+      problem.problemId?fsdb.collection('problemKeys').doc(problem.problemId):null;
+    const doc=ref&&await ref.get();
+    if(doc?.exists){ const k=doc.data()||{}; return {...problem, answer:k.answer, acceptedAnswers:k.acceptedAnswers,verification:k.verification}; }
   }catch(e){ console.error('정답키 조회 실패',problem.problemId,e); }
   return problem;
+}
+async function saveDirectorAnswerGrade(id,sub,results,final=false){
+  if(session?.mode!=='director')return false;
+  const ref=fsdb.collection('answerSubmissions').doc(id),record=ref.collection('gradingEvents').doc(),gradedAt=new Date().toISOString();
+  const marks=results.map(({state})=>({state}));
+  const patch=final?{review:{finalResults:marks,finalizedAt:gradedAt,eventId:record.id}}:{autoResults:marks,gradeEventId:record.id};
+  try{
+    await fsdb.runTransaction(async tx=>{
+      const current=(await tx.get(ref)).data();
+      if(!current||current.gradingSchema!=='private-v1'||current.submittedAt!==sub.submittedAt||(!final&&current.review?.finalizedAt))throw new Error('채점 상태가 변경되었습니다. 다시 조회해주세요.');
+      const kind=final?(current.review?'manual-regrade':'manual-review'):(current.autoResults?'director-regrade':'director-initial');
+      tx.set(record,{kind,gradedAt,results});
+      tx.update(ref,patch);
+    });
+    directorGradeDetails.set(id,results);Object.assign(sub,patch);return true;
+  }catch(error){alert(problemErrorText(error));return false;}
 }
 // 채점 공통부: 이미 정답키를 합친 문항(graded)으로 한 학생의 제출을 채점해 저장한다.
 async function gradeSubmissionWithKeys(assignmentId,stuId,graded){
   const id=answerSubmissionId(assignmentId,stuId), sub=db.answerSubmissions[id]; if(!sub) return null;
-  const results=graded.map((p,i)=>localGradeProblem(p,(sub.originalAnswers||[])[i]));
+  const results=graded.map((p,i)=>localGradeProblem(sub.gradingSchema==='private-v1'&&p.verification!=='director-confirmed-v1'?
+    {...p,answer:undefined,acceptedAnswers:[]}:p,(sub.originalAnswers||[])[i]));
   const missing=results.filter(r=>r.keyMissing).length;
+  if(sub.gradingSchema==='private-v1')return {ok:await saveDirectorAnswerGrade(id,sub,results),missing};
   const ok=await fsUpdate('answerSubmissions',id,{autoResults:results}); if(ok){sub.autoResults=results;}
   return {ok:!!ok,missing};
 }
 async function directorGradeAnswerSubmission(assignmentId,stuId){
   const a=db.assignments[assignmentId], id=answerSubmissionId(assignmentId,stuId), sub=db.answerSubmissions[id]; if(!a||!sub)return;
-  const graded=await Promise.all((a.problems||[]).map(p=>problemWithGradingKey(p)));
+  const graded=await Promise.all((a.problems||[]).map((p,i)=>problemWithGradingKey(p,a,i)));
   const r=await gradeSubmissionWithKeys(assignmentId,stuId,graded); if(!r)return;
   if(r.missing) alert(`정답키를 찾지 못한 문항이 ${r.missing}개 있어요. 해당 문항은 '확인중'으로 두었으니 직접 채점해주세요.`);
   if(r.ok) render();
 }
 // 채점 대기('grading') 상태인 제출만 한꺼번에 채점한다. 최종확인·수동 수정이 끝난 제출과 서술형은 건드리지 않는다.
 function pendingGradingStudentIds(a){
-  return (a?.studentIds||[]).filter(stuId=>{const sub=db.answerSubmissions[answerSubmissionId(a.id,stuId)];return sub&&!sub.review?.finalizedAt&&(sub.autoResults||[]).some(r=>r&&r.state==='grading');});
+  return (a?.studentIds||[]).filter(stuId=>{const sub=db.answerSubmissions[answerSubmissionId(a.id,stuId)];return sub&&!sub.review?.finalizedAt&&answerMarks(a,sub).some(r=>r?.state==='grading');});
 }
 async function directorGradeAllPending(assignmentId){
   const a=db.assignments[assignmentId]; if(!a)return;
   const targets=pendingGradingStudentIds(a);
   if(!targets.length){alert('채점 대기 중인 제출이 없어요.');return;}
   if(!confirm(`채점 대기 ${targets.length}명을 정답키로 ○/× 채점할까요?\n서술형과 이미 최종확인한 제출은 건드리지 않아요.`))return;
-  const graded=await Promise.all((a.problems||[]).map(p=>problemWithGradingKey(p))); // 정답키는 문항마다 한 번만 읽는다
+  const graded=await Promise.all((a.problems||[]).map((p,i)=>problemWithGradingKey(p,a,i))); // 정답키는 문항마다 한 번만 읽는다
   let done=0,failed=0,missing=0;
   for(const stuId of targets){ const r=await gradeSubmissionWithKeys(assignmentId,stuId,graded); if(r&&r.ok){done++;missing+=r.missing;}else failed++; }
   alert(`채점 완료 ${done}명`+(failed?` · 저장 실패 ${failed}명(다시 눌러주세요)`:'')+(missing?`\n정답키를 찾지 못한 문항이 있어 '확인중'으로 남았어요(합계 ${missing}건).`:''));
@@ -12101,33 +12128,83 @@ async function directorGradeAllPending(assignmentId){
 }
 function renderDirectorAnswerReview(a,stuId){
   const id=answerSubmissionId(a.id,stuId), sub=db.answerSubmissions[id]; if(!sub)return '<div class="empty">아직 답지를 제출하지 않았어요.</div>';
-  const results=(sub.review&&sub.review.finalResults)||sub.autoResults||[];
-  return `<div style="margin-top:8px;">${(a.problems||[]).map((p,i)=>{const r=results[i]||{};return `<div class="row" style="padding:6px 0;border-bottom:1px solid var(--line);"><b style="width:40px;">${p.no||i+1}번</b><span style="min-width:90px;">${escapeHtml((sub.originalAnswers||[])[i]||'(서술형)')}</span><span class="badge ${r.state==='correct'?'green':r.state==='wrong'?'red':'yellow'}">${r.state==='correct'?'○':r.state==='wrong'?'×':'확인중'}</span><input type="number" min="0" max="${p.points||1}" step="0.5" id="reviewPts_${id}_${i}" value="${r.earnedPoints??''}" placeholder="점수" style="width:70px;"></div>`;}).join('')}<button class="btn sm gold" style="margin-top:8px;" onclick="finalizeAnswerReview('${a.id}','${stuId}')">최종 채점 저장</button></div>`;
+  const results=directorGradeDetails.get(id)||answerMarks(a,sub);
+  return `<div style="margin-top:8px;">${(a.problems||[]).map((p,i)=>{const r=results[i]||{};return `<div class="row" style="padding:6px 0;border-bottom:1px solid var(--line);"><b style="width:40px;">${p.no||i+1}번</b><span style="min-width:90px;">${escapeHtml((sub.originalAnswers||[])[i]||'(서술형)')}</span><span class="badge ${r.state==='correct'?'green':r.state==='wrong'?'red':'yellow'}">${r.state==='correct'?'○':r.state==='wrong'?'×':'확인중'}</span><input type="number" min="0" max="${p.points||1}" step="0.5" id="reviewPts_${id}_${i}" value="${r.earnedPoints??(r.state==='correct'?p.points||1:r.state==='wrong'?0:'')}" placeholder="점수" style="width:70px;"></div>`;}).join('')}<button class="btn sm gold" style="margin-top:8px;" onclick="finalizeAnswerReview('${a.id}','${stuId}')">최종 채점 저장</button></div>`;
 }
 async function finalizeAnswerReview(assignmentId,stuId){
   const a=db.assignments[assignmentId], id=answerSubmissionId(assignmentId,stuId), sub=db.answerSubmissions[id]; if(!a||!sub)return;
+  if(sub.gradingSchema==='private-v1'){
+    const results=(a.problems||[]).map((p,i)=>{
+      const raw=document.getElementById(`reviewPts_${id}_${i}`)?.value,maxPoints=Number(p.points||1);
+      const earnedPoints=raw===''||raw==null?null:Math.max(0,Math.min(maxPoints,Number(raw)));
+      return {state:earnedPoints===null?'pending':earnedPoints===maxPoints?'correct':'wrong',earnedPoints,maxPoints};
+    });
+    if(await saveDirectorAnswerGrade(id,sub,results,true))render();
+    return;
+  }
   const finalResults=(a.problems||[]).map((p,i)=>{const raw=document.getElementById(`reviewPts_${id}_${i}`)?.value;const max=Number(p.points||1);const earned=raw===''?(sub.autoResults?.[i]?.earnedPoints??0):Math.max(0,Math.min(max,Number(raw)));return {state:earned>=max?'correct':'wrong',earnedPoints:earned,maxPoints:max};});
   const earned=finalResults.reduce((n,r)=>n+Number(r.earnedPoints||0),0), max=finalResults.reduce((n,r)=>n+Number(r.maxPoints||0),0);
   const review={finalResults,earnedPoints:earned,maxPoints:max,finalizedAt:new Date().toISOString()};
   const ok=await fsUpdate('answerSubmissions',id,{review}); if(ok){sub.review=review;render();}
 }
 async function createTestAnswerAssignment(clsId){
-  const cls=classById(clsId); if(!cls)return;
+  const cls=classById(clsId); if(session?.mode!=='director'||!cls)return;
   const title=prompt('테스트 문제세트 이름','답지 테스트'); if(!title)return;
   const raw=prompt('문항을 줄바꿈으로 입력하세요. 형식: 유형,정답,배점\n유형은 객관식=mc / 단답=short / 서술=constructed\n예) mc,3,2\nshort,12,3\nconstructed,,5','mc,3,2\nshort,12,3\nconstructed,,5'); if(raw===null)return;
   const problems=raw.split(/\n+/).map((line,i)=>{const [type0,answer='',pts='1']=line.split(',').map(x=>x.trim());const type=['mc','short','constructed'].includes(type0)?type0:'short';return {no:i+1,type,answer,acceptedAnswers:answer?[answer]:[],points:Number(pts)||1};}).filter(Boolean);
-  if(!problems.length)return;
-  const data={title,classId:cls.id,studentIds:(cls.studentIds||[]).filter(id=>studentById(id)?.status!=='withdrawn'),problems,status:'open',assignedAt:new Date().toISOString(),source:'manual-test'};
-  const id=await fsAdd('assignments',data); if(id){db.assignments[id]={id,...data};alert('테스트 답지 세트를 배정했어요.');render();}
+  if(!problems.length||problems.length>200)return;
+  const ref=fsdb.collection('assignments').doc(), batch=fsdb.batch(), now=new Date().toISOString();
+  const data={title,classId:cls.id,studentIds:(cls.studentIds||[]).filter(id=>studentById(id)?.status!=='withdrawn'),
+    problems:problems.map(({no,type,points})=>({no,type,points})),status:'open',assignedAt:now,source:'manual-private-v1'};
+  batch.set(ref,data);
+  problems.forEach(({type,answer,acceptedAnswers},i)=>{
+    if(type!=='constructed'&&answer)batch.set(ref.collection('privateKeys').doc(String(i+1)),{answer,acceptedAnswers,verification:'director-confirmed-v1',verifiedAt:now});
+  });
+  try{await batch.commit();db.assignments[ref.id]={id:ref.id,...data};alert('테스트 답지 세트를 배정했어요.');render();}
+  catch(error){alert(problemErrorText(error));}
+}
+async function privatizeLegacyAnswerAssignment(id){
+  if(session?.mode!=='director'||!confirm('기존 테스트 세트의 정답을 원장 전용으로 옮길까요? 세트와 제출 ID는 유지됩니다.'))return;
+  const ref=fsdb.collection('assignments').doc(id);
+  try{
+    const result=await fsdb.runTransaction(async tx=>{
+      const assignment=(await tx.get(ref)).data();
+      if(assignment?.source!=='manual-test')return null;
+      const problems=(assignment.problems||[]).map(({answer,acceptedAnswers,explanation,...problem},index)=>{
+        if(answer||acceptedAnswers?.length||explanation)tx.set(ref.collection('privateKeys').doc(String(index+1)),{
+          answer:answer||'',acceptedAnswers:acceptedAnswers||[],explanation:explanation||'',migratedFrom:'manual-test'});
+        return problem;
+      });
+      const updated={problems,source:'manual-private-v1'};
+      tx.update(ref,updated);
+      return {...assignment,...updated,id};
+    });
+    if(result){db.assignments[id]=result;render();}
+  }catch(error){alert(problemErrorText(error));}
 }
 async function loadClassAnswerAssignments(clsId){
-  try{const snap=await fsdb.collection('assignments').where('classId','==',clsId).limit(20).get();snap.docs.forEach(d=>db.assignments[d.id]={id:d.id,...d.data()});for(const a of snap.docs.map(d=>({id:d.id,...d.data()}))){for(const stuId of a.studentIds||[]){const id=answerSubmissionId(a.id,stuId),doc=await fsdb.collection('answerSubmissions').doc(id).get();if(doc.exists)db.answerSubmissions[id]={id,...doc.data()};}}render();}catch(e){console.error(e);}
+  try{
+    const snap=await fsdb.collection('assignments').where('classId','==',clsId).limit(20).get();
+    for(const doc of snap.docs){
+      const a={id:doc.id,...doc.data()};db.assignments[doc.id]=a;
+      for(const stuId of a.studentIds||[]){
+        const id=answerSubmissionId(a.id,stuId),ref=fsdb.collection('answerSubmissions').doc(id),sub=await ref.get();
+        if(!sub.exists)continue;
+        const data=sub.data();db.answerSubmissions[id]={id,...data};
+        if(data.gradingSchema==='private-v1'){
+          const eventId=data.review?.eventId||data.gradeEventId||(data.gradedAt?'initial':'');
+          if(eventId){const record=await ref.collection('gradingEvents').doc(eventId).get();if(record.exists)directorGradeDetails.set(id,record.data().results);}
+        }
+      }
+    }
+    render();
+  }catch(e){console.error(e);}
 }
 function ensureClassAnswerAssignmentsLoaded(clsId){const k=`classans_${clsId}`;if(currentSubState[k])return;currentSubState[k]=true;setTimeout(()=>loadClassAnswerAssignments(clsId),0);}
 function renderClassAnswerSheetAdmin(cls){
   ensureClassAnswerAssignmentsLoaded(cls.id);
   const rows=Object.values(db.assignments||{}).filter(a=>a.classId===cls.id).sort((a,b)=>String(b.assignedAt||'').localeCompare(String(a.assignedAt||'')));
-  return `<div class="card"><div class="row between"><div><h3 style="margin:0;">📝 답지 제출 · 원장 확인</h3><div style="font-size:11px;color:#8a8674;margin-top:3px;">문제은행 연결 전 테스트용 최소 세트 생성기 · 객관식/단답은 ○/× 채점 후 필요한 문항만 수정</div></div><button class="btn sm outline" onclick="createTestAnswerAssignment('${cls.id}')">+ 테스트 세트</button></div>${rows.length?rows.map(a=>`<div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line);"><b>${escapeHtml(a.title)}</b> <span class="badge gray">${(a.problems||[]).length}문항</span>${(()=>{const n=pendingGradingStudentIds(a).length;return n?` <span class="badge yellow">채점 대기 ${n}명</span> <button class="btn sm gold" onclick="directorGradeAllPending('${a.id}')">대기 일괄 채점</button>`:'';})()}${(a.studentIds||[]).map(stuId=>{const s=studentById(stuId),sub=db.answerSubmissions[answerSubmissionId(a.id,stuId)];return `<div style="padding:7px 0;"><div class="row between"><span>${s?escapeHtml(s.name):stuId}</span>${sub?`<div class="row"><span class="badge ${sub.review?.finalizedAt?'green':'yellow'}">${sub.review?.finalizedAt?'최종확인':'제출완료'}</span>${!sub.autoResults?.some(r=>r.state==='grading')?'':`<button class="btn sm outline" onclick="directorGradeAnswerSubmission('${a.id}','${stuId}')">○/× 채점</button>`}</div>`:'<span class="badge gray">미제출</span>'}</div>${sub?renderDirectorAnswerReview(a,stuId):''}</div>`;}).join('')}</div>`).join(''):'<div class="empty">배정된 답지 세트가 없어요.</div>'}</div>`;
+  return `<div class="card"><div class="row between"><div><h3 style="margin:0;">📝 답지 제출 · 원장 확인</h3><div style="font-size:11px;color:#8a8674;margin-top:3px;">문제은행 연결 전 테스트용 최소 세트 생성기 · 객관식/단답은 ○/× 채점 후 필요한 문항만 수정</div></div><button class="btn sm outline" onclick="createTestAnswerAssignment('${cls.id}')">+ 테스트 세트</button></div>${rows.length?rows.map(a=>`<div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line);"><b>${escapeHtml(a.title)}</b> <span class="badge gray">${(a.problems||[]).length}문항</span>${a.source==='manual-test'?` <button class="btn sm outline" onclick="privatizeLegacyAnswerAssignment('${a.id}')">정답 비공개로 옮기기</button>`:''}${(()=>{const n=pendingGradingStudentIds(a).length;return n?` <span class="badge yellow">채점 대기 ${n}명</span> <button class="btn sm gold" onclick="directorGradeAllPending('${a.id}')">대기 일괄 채점</button>`:'';})()}${(a.studentIds||[]).map(stuId=>{const s=studentById(stuId),sub=db.answerSubmissions[answerSubmissionId(a.id,stuId)];return `<div style="padding:7px 0;"><div class="row between"><span>${s?escapeHtml(s.name):stuId}</span>${sub?`<div class="row"><span class="badge ${sub.review?.finalizedAt?'green':'yellow'}">${sub.review?.finalizedAt?'최종확인':'제출완료'}</span>${!answerMarks(a,sub).some(r=>r.state==='grading')?'':`<button class="btn sm outline" onclick="directorGradeAnswerSubmission('${a.id}','${stuId}')">○/× 채점</button>`}</div>`:'<span class="badge gray">미제출</span>'}</div>${sub?renderDirectorAnswerReview(a,stuId):''}</div>`;}).join('')}</div>`).join(''):'<div class="empty">배정된 답지 세트가 없어요.</div>'}</div>`;
 }
 
 // 학생 두 번째 페이지: 기존 숙제계획/영상과 기존 숙제인증/Q&A 기능을 한 화면에 재배치한다.
