@@ -10920,7 +10920,7 @@ function problemPdfAnswerKeyCounts(regions){
   return counts;
 }
 // NFKC 는 전각 숫자·공백 정리에는 좋지만 ²→2, ½→1⁄2, ③→3 처럼 정답의 뜻을 바꾸는 글자도 일반 글자로 바꾼다. 그런 글자는 그대로 둔다.
-const PROBLEM_PDF_KEEP_FORM_CHARS='\u00B2\u00B3\u00B9\u00BC-\u00BE\u2070-\u209F\u2150-\u215F\u2460-\u2473\u2776-\u2793';
+const PROBLEM_PDF_KEEP_FORM_CHARS='\u00B2\u00B3\u00B9\u00BC-\u00BE\u2070-\u209F\u2150-\u215F\u2460-\u2473\u2776-\u2793\u3131-\u314E';
 function problemPdfNfkcKeepMath(v){
   return String(v||'').replace(new RegExp('[^'+PROBLEM_PDF_KEEP_FORM_CHARS+']+','g'),seg=>seg.normalize('NFKC'));
 }
@@ -11491,9 +11491,9 @@ async function updateProblemDraftAnswer(id,value){
   const patch={answer,answerMethod:'director-review',answerConfidence:answer?1:0,answerNeedsRecheck:false,updatedAt:new Date().toISOString()};
   const suggestion=d.answerSuggestion;
   if(answer&&answer===suggestion?.value){
-    Object.assign(patch,{answerSourceFile:suggestion.fileName,answerSourcePage:suggestion.answerPage,answerLinkBasis:suggestion.basis,answerSourceId:suggestion.sourceId});
+    Object.assign(patch,{answerSourceFile:suggestion.fileName,answerSourcePage:suggestion.answerPage,answerLinkBasis:suggestion.basis,answerSourceId:suggestion.sourceId,answerEvidence:suggestion.answerEvidence||null});
   }else if(d.answerSourceId&&answer!==String(d.answer||'').trim()){
-    Object.assign(patch,{answerSourceFile:'',answerSourcePage:null,answerLinkBasis:'',answerSourceId:''});
+    Object.assign(patch,{answerSourceFile:'',answerSourcePage:null,answerLinkBasis:'',answerSourceId:'',answerEvidence:null});
   }
   if(answer!==String(d.answer||'').trim()||(problemIsPdfDraft(d)&&!problemAnswerVerified(d))) patch.acceptedAnswers=answer?[answer]:[];
   const next={...d,...patch}; patch.confidence=problemDraftConfidence(next); patch.status=problemDraftStatus(next);

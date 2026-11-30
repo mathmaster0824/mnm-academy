@@ -1,11 +1,11 @@
 const textbookShelf={books:[],sources:[],selected:'',loaded:false,loading:false,busy:false,error:'',notice:'',
-  filters:{grade:'',semester:'',publisher:'',edition:''},editing:false,sourceId:'',page:1,pageInfo:null,pageRequest:0,
-  covers:new Map(),coverRequests:new Set(),generation:0,answerPreview:null,legacySearch:null,autoAudit:null};
+  filters:{grade:'',semester:'',publisher:'',curriculum:'',edition:''},editing:false,sourceId:'',page:1,pageInfo:null,pageRequest:0,
+  covers:new Map(),coverRequests:new Set(),generation:0,answerPreview:null,legacySearch:null,autoAudit:null,batchFailures:[]};
 
 function clearTextbookShelf(){
   for(const cover of textbookShelf.covers.values())URL.revokeObjectURL(cover.url);
   textbookShelf.covers.clear();textbookShelf.coverRequests.clear();textbookShelf.generation++;
-  Object.assign(textbookShelf,{books:[],sources:[],selected:'',loaded:false,loading:false,busy:false,editing:false,sourceId:'',page:1,pageInfo:null,answerPreview:null,legacySearch:null,autoAudit:null,error:'',notice:''});
+  Object.assign(textbookShelf,{books:[],sources:[],selected:'',loaded:false,loading:false,busy:false,editing:false,sourceId:'',page:1,pageInfo:null,answerPreview:null,legacySearch:null,autoAudit:null,batchFailures:[],error:'',notice:''});
 }
 function textbookRow(snap){return {...snap.data(),id:snap.id};}
 function textbookSelected(){return textbookShelf.books.find(book=>book.id===textbookShelf.selected);}
@@ -49,10 +49,35 @@ async function textbookAction(action){
   finally{if(generation===textbookShelf.generation){textbookShelf.busy=false;render();loadTextbookCovers();}}
 }
 function editTextbook(id){if(!textbookShelf.busy){textbookShelf.editing=id;render();}}
+async function registerTextbook(book,editId='new'){
+  const catalogKey=textbookIdentity(book),books=fsdb.collection('textbooks'),now=new Date().toISOString();
+  const duplicates=await books.where('catalogKey','==',catalogKey).get();
+  const duplicate=duplicates.docs.find(doc=>doc.id!==editId);
+  if(duplicate){
+    if(editId!=='new')throw new Error('같은 교재·판본이 이미 등록되었습니다.');
+    return textbookRow(duplicate);
+  }
+  if(editId!=='new'){
+    await books.doc(editId).update({...book,catalogKey,updatedAt:now});
+    return {...book,id:editId};
+  }
+  for(let attempt=0;;attempt++){
+    // A renamed book keeps its ID and links, even if its original title is registered again.
+    const id='book_'+await sha256BlobHex(new Blob([attempt?JSON.stringify([catalogKey,attempt]):catalogKey]));
+    const ref=books.doc(id);
+    const stored=await fsdb.runTransaction(async tx=>{
+      const existing=await tx.get(ref);
+      if(existing.exists)return existing.data().catalogKey===catalogKey?textbookRow(existing):null;
+      tx.set(ref,{...book,catalogKey,updatedAt:now,createdAt:now});
+      return {...book,id};
+    });
+    if(stored)return stored;
+  }
+}
 async function saveTextbook(form){
   const data=new FormData(form), editId=textbookShelf.editing;
   await textbookAction(async()=>{
-    const book=Object.fromEntries(['title','grade','semester','publisher','series','edition','courseId'].map(key=>[key,textbookFormValue(data,key)]));
+    const book=Object.fromEntries(['title','grade','semester','publisher','series','curriculum','edition','courseId'].map(key=>[key,textbookFormValue(data,key)]));
     if(!book.title)throw new Error('교재명을 입력해주세요.');
     book.dailyPages=Number(data.get('dailyPages'));
     if(!Number.isInteger(book.dailyPages)||book.dailyPages<1||book.dailyPages>30)throw new Error('기본 분량은 1~30쪽으로 입력해주세요.');
@@ -64,32 +89,7 @@ async function saveTextbook(form){
       return {name:name.trim(),dailyPages:count};
     });
     if(book.stages.length>20||new Set(book.stages.map(stage=>stage.name)).size!==book.stages.length)throw new Error('단계는 이름이 겹치지 않게 20개까지 입력할 수 있습니다.');
-    const catalogKey=textbookIdentity(book);
-    const books=fsdb.collection('textbooks'), now=new Date().toISOString();
-    const duplicates=await books.where('catalogKey','==',catalogKey).get();
-    const duplicate=duplicates.docs.find(doc=>doc.id!==editId);
-    if(duplicate){
-      if(editId!=='new')throw new Error('같은 교재·판본이 이미 등록되었습니다.');
-      textbookShelf.selected=duplicate.id;
-    }else if(editId==='new'){
-      // A renamed book keeps its ID and links. Use the next stable ID if it still owns the first one.
-      let attempt=0, storedId='';
-      while(!storedId){
-        const id='book_'+await sha256BlobHex(new Blob([attempt?JSON.stringify([catalogKey,attempt]):catalogKey]));
-        const ref=books.doc(id);
-        storedId=await fsdb.runTransaction(async tx=>{
-          const existing=await tx.get(ref);
-          if(existing.exists)return existing.data().catalogKey===catalogKey?id:'';
-          tx.set(ref,{...book,catalogKey,updatedAt:now,createdAt:now});
-          return id;
-        });
-        attempt++;
-      }
-      textbookShelf.selected=storedId;
-    }else{
-      await books.doc(editId).update({...book,catalogKey,updatedAt:now});
-      textbookShelf.selected=editId;
-    }
+    textbookShelf.selected=(await registerTextbook(book,editId)).id;
     textbookShelf.editing=false;textbookShelf.sourceId='';textbookShelf.pageInfo=null;
     await loadTextbookShelf();
   });
@@ -237,11 +237,7 @@ async function uploadTextbookPdfs(input,assetKind){
     for(const [index,file] of files.entries()){
       pdfBackgroundMessage(`PDF ${index+1}/${files.length} · ${file.name}`);
       try{
-        if(file.size>PDF_BROWSER_MAX_BYTES)throw new Error('PDF 한 파일당 512MB까지 지원합니다.');
-        if(assetKind!=='teacher'&&problemPdfPairedRole(file.name)==='teacher')throw new Error('교사용 PDF 일괄 등록에서 선택해주세요.');
-        const fileHash=await pdfSourceFingerprint(file);
-        const linked=assetKind==='problems'&&await linkExistingTextbookPdf(book,fileHash);
-        if(!linked)await backgroundIngestProblemPdf(file,{textbookId:book.id,assetKind,fileHash,sourceMeta:{grade:book.grade,semester:book.semester,materialKind:'textbook'}});
+        await storeTextbookPdf(book,file,assetKind);
         completed++;
       }catch(error){failures.push(`${file.name} · ${problemErrorText(error)}`);}
     }
@@ -250,17 +246,117 @@ async function uploadTextbookPdfs(input,assetKind){
     if(failures.length)textbookShelf.error=failures.join('\n');
   });
 }
+async function storeTextbookPdf(book,file,assetKind){
+  if(file.size>PDF_BROWSER_MAX_BYTES)throw new Error('PDF 한 파일당 512MB까지 지원합니다.');
+  const filenameRole=problemPdfPairedRole(file.name);
+  if(assetKind==='problems'&&filenameRole==='teacher')throw new Error('교사용 자료는 정답 PDF에서 등록해주세요.');
+  if(assetKind!=='problems'&&filenameRole==='student')throw new Error('학생용 자료는 문제 PDF에서 등록해주세요.');
+  const fileHash=await pdfSourceFingerprint(file);
+  const prior=textbookSources(book.id).find(row=>row.fileHash===fileHash&&row.assetKind);
+  if(prior&&(prior.assetKind==='problems')!==(assetKind==='problems'))throw new Error('같은 파일이 이 교재의 다른 역할로 이미 등록됐습니다.');
+  if(assetKind==='problems'&&await linkExistingTextbookPdf(book,fileHash))return;
+  await backgroundIngestProblemPdf(file,{textbookId:book.id,assetKind,fileHash,sourceMeta:{grade:book.grade,semester:book.semester,
+    curriculum:book.curriculum||'',edition:book.edition||'',materialKind:'textbook'}});
+}
+function addTextbookBatchRow(list){
+  if(list.children.length>=10)return;
+  const row=document.createElement('fieldset');
+  row.className='textbook-fields';
+  row.innerHTML='<legend>교재 '+(list.children.length+1)+'</legend>'+[['title','교재명'],['publisher','출판사'],['grade','학년'],
+    ['semester','학기'],['curriculum','교육과정'],['edition','판본']].map(([key,label])=>`<label>${label}<input name="${key}" maxlength="120" ${key==='title'?'required':''}></label>`).join('')+
+    '<label>문제 PDF<input name="problems" type="file" multiple accept="application/pdf,.pdf"></label>'+
+    '<label>정답 PDF<input name="answers" type="file" multiple accept="application/pdf,.pdf"></label>'+textbookAnswerKindPicker('answerKind');
+  list.append(row);
+}
+function textbookAnswerKindPicker(name){
+  return `<label>정답 자료 형태<select name="${name}" aria-label="정답 자료 형태"><option value="answers">일반 정답지·정답해설지</option><option value="teacher">교사용 전체 교재</option></select></label>`;
+}
+function submitTextbookBatch(form){
+  const entries=[...form.querySelectorAll('fieldset')].map(row=>{
+    const fields=new FormData();
+    for(const input of row.querySelectorAll('input:not([type=file])'))fields.set(input.name,input.value);
+    const book=Object.fromEntries(['title','publisher','grade','semester','curriculum','edition'].map(key=>[key,textbookFormValue(fields,key)]));
+    return {book:{...book,dailyPages:5,stages:[]},files:[...row.querySelectorAll('input[type=file]')].flatMap(input=>
+      [...input.files].map(file=>({file,kind:input.name==='problems'?'problems':row.querySelector('select').value})))};
+  });
+  return runTextbookBatch(entries);
+}
+async function runTextbookBatch(entries){
+  await textbookAction(async()=>{
+    const pending=[],errors=[];
+    let processed=0,filesSaved=0;
+    for(const entry of entries){
+      let book=entry.book;
+      pdfBackgroundMessage(`교재 ${++processed}/${entries.length} · ${book.title}`);
+      try{if(!book.id)book=await registerTextbook(book);}
+      catch(error){pending.push(entry);errors.push(`${book.title} · ${problemErrorText(error)}`);continue;}
+      textbookShelf.selected=book.id;
+      const failed=[];
+      for(const {file,kind} of entry.files){
+        try{await storeTextbookPdf(book,file,kind);filesSaved++;}
+        catch(error){failed.push({file,kind});errors.push(`${book.title} · ${file.name} · ${problemErrorText(error)}`);}
+      }
+      if(failed.length)pending.push({book,files:failed});
+    }
+    textbookShelf.batchFailures=pending;textbookShelf.editing=false;
+    await loadTextbookShelf();
+    textbookShelf.notice=`교재 ${entries.length-pending.length}/${entries.length}건 처리 완료 · PDF ${filesSaved}개 보관 또는 연결`;
+    textbookShelf.error=errors.join('\n');
+  });
+}
+async function readTextbookOriginal(source){
+  const path='/'+encodeURIComponent(source.backgroundJobId);
+  const [{job},blob]=await Promise.all([pdfBackgroundApi(path),pdfBackgroundApi(path+'/source',{binary:true})]);
+  if(job.sourceFingerprintVerified&&await pdfSourceFingerprint(blob)!==job.fileHash)throw new Error('보관 원본과 받은 파일의 지문이 다릅니다.');
+  return blob;
+}
 async function downloadTextbookPdf(id){
   const selected=textbookSelected();
   const source=textbookSources(selected?.id).find(row=>row.id===id);
   if(!source?.backgroundJobId||!source.sourceUploaded)return;
   await textbookAction(async()=>{
-    const path='/'+encodeURIComponent(source.backgroundJobId);
-    const [{job},blob]=await Promise.all([pdfBackgroundApi(path),pdfBackgroundApi(path+'/source',{binary:true})]);
-    if(job.sourceFingerprintVerified&&await pdfSourceFingerprint(blob)!==job.fileHash)throw new Error('보관 원본과 내려받은 파일의 지문이 다릅니다. 파일을 저장하지 않았습니다.');
+    const blob=await readTextbookOriginal(source);
     const url=URL.createObjectURL(blob),link=document.createElement('a');
     link.href=url;link.download=source.fileName||'원본.pdf';link.click();setTimeout(()=>URL.revokeObjectURL(url),10000);
   });
+}
+async function openTextbookOriginal(id,startPage=1,region=null){
+  const source=textbookSources(textbookSelected()?.id).find(row=>row.id===id);
+  if(session?.mode!=='director'||!source?.backgroundJobId||!source.sourceUploaded||document.getElementById('textbookOriginal'))return;
+  if(region&&(![region.left,region.top,region.right,region.bottom].every(value=>Number.isFinite(value)&&value>=0&&value<=1)||
+    region.left>=region.right||region.top>=region.bottom))region=null;
+  const dialog=document.createElement('dialog');
+  dialog.id='textbookOriginal';dialog.setAttribute('aria-label','교재 PDF 원본');
+  dialog.style.cssText='width:min(92vw,900px);max-height:90vh;padding:16px;margin:auto;';
+  dialog.innerHTML=`<div class="row between"><b>${escapeHtml(source.fileName)}</b><form method="dialog"><button class="btn outline">닫기</button></form></div>
+    <label>PDF 쪽 <input type="number" min="1" value="${Number(startPage)||1}" style="width:85px" disabled></label><p role="status">원본 확인 중…</p><div data-original-page></div>`;
+  const input=dialog.querySelector('input'),status=dialog.querySelector('[role=status]'),content=dialog.querySelector('[data-original-page]');
+  document.body.append(dialog);dialog.showModal();
+  let pdf,request=0;
+  dialog.addEventListener('close',()=>{request++;dialog.remove();if(pdf)void pdf.destroy().catch(()=>{});},{once:true});
+  async function viewPage(){
+    const n=input.valueAsNumber,run=++request;
+    if(!Number.isInteger(n)||n<1||n>pdf.numPages){status.textContent='PDF 쪽 번호를 확인해주세요.';return;}
+    status.textContent='원본 쪽을 여는 중…';
+    try{
+      const {blob}=await pdfBackgroundPagePng(await pdf.getPage(n),{maxDimension:1300});
+      const image=await createImageBitmap(blob);
+      if(run!==request||session?.mode!=='director'){image.close();return;}
+      const crop=region&&n===startPage?region:{left:0,top:0,right:1,bottom:1};
+      const left=Math.floor(crop.left*image.width),top=Math.floor(crop.top*image.height);
+      const canvas=document.createElement('canvas');
+      canvas.width=Math.ceil(crop.right*image.width)-left;canvas.height=Math.ceil(crop.bottom*image.height)-top;
+      canvas.style.cssText='display:block;max-width:100%;margin:auto;';
+      canvas.getContext('2d').drawImage(image,left,top,canvas.width,canvas.height,0,0,canvas.width,canvas.height);
+      image.close();content.replaceChildren(canvas);status.textContent=`${n}/${pdf.numPages}쪽${region&&n===startPage?' · 정답 원본 영역':''}`;
+    }catch(error){if(run===request)status.textContent=problemErrorText(error);}
+  }
+  try{
+    pdf=await openBackgroundPdf(await readTextbookOriginal(source));
+    if(!dialog.isConnected){await pdf.destroy();return;}
+    input.max=String(pdf.numPages);input.disabled=false;input.onchange=viewPage;
+    await viewPage();
+  }catch(error){if(dialog.isConnected)status.textContent=problemErrorText(error);}
 }
 function reviewTextbookPdf(id){
   const source=textbookSources(textbookSelected()?.id).find(row=>row.id===id);
@@ -270,15 +366,16 @@ function reviewTextbookPdf(id){
 function textbookPageDoc(id,page){return fsdb.collection('problemSources').doc(id).collection('pages').doc(String(page));}
 async function openTextbookPage(sourceId,page=1){
   if(session?.mode!=='director'||textbookShelf.busy)return;
-  const source=textbookSources(textbookSelected()?.id).find(row=>row.id===sourceId&&row.assetKind==='problems');
+  const source=textbookSources(textbookSelected()?.id).find(row=>row.id===sourceId);
   if(!source||!Number.isInteger(page)||page<1||page>source.pageCount)return;
   const request=++textbookShelf.pageRequest,generation=textbookShelf.generation;
   Object.assign(textbookShelf,{sourceId,page,pageInfo:null});render();
   try{
     const drafts=fsdb.collection('problemDrafts').where('sourceId','==',sourceId);
-    const [meta,body,labels]=await Promise.all([textbookPageDoc(sourceId,page).get(),drafts.where('page','==',page).get(),drafts.where('labelOrigin.page','==',page).get()]);
+    const [meta,...results]=await Promise.all([textbookPageDoc(sourceId,page).get(),...(source.assetKind==='problems'?
+      [drafts.where('page','==',page).get(),drafts.where('labelOrigin.page','==',page).get()]:[])]);
     if(request!==textbookShelf.pageRequest||generation!==textbookShelf.generation)return;
-    const rows=[...new Map([...body.docs,...labels.docs].map(doc=>[doc.id,textbookRow(doc)])).values()]
+    const rows=[...new Map(results.flatMap(result=>result.docs).map(doc=>[doc.id,textbookRow(doc)])).values()]
       .filter(row=>Number(row.labelOrigin?.page||row.page)===page&&!['excluded','superseded'].includes(row.status));
     textbookShelf.pageInfo={meta:meta.data()||{},rows};render();
   }catch(error){if(request===textbookShelf.pageRequest&&generation===textbookShelf.generation){textbookShelf.error=problemErrorText(error);textbookShelf.sourceId='';render();}}
@@ -287,20 +384,33 @@ async function saveTextbookPage(form){
   const formData=new FormData(form),{sourceId,page,pageInfo}=textbookShelf,book=textbookSelected();
   if(!pageInfo||!book||!textbookSources(book.id).some(row=>row.id===sourceId))return;
   await textbookAction(async()=>{
-    const patch=Object.fromEntries(['printedPage','unit','subunit','stage'].map(key=>[key,textbookFormValue(formData,key)]));
+    const patch=Object.fromEntries(['printedPage','unit','subunit','stage','numberingSection'].map(key=>[key,textbookFormValue(formData,key)]));
+    const sources=textbookSources(book.id),current=sources.find(row=>row.id===sourceId);
+    patch.counterpartSourceId=textbookFormValue(formData,'counterpartSourceId');
+    patch.counterpartPage=Number(formData.get('counterpartPage'))||null;
+    if(patch.counterpartSourceId||patch.counterpartPage){
+      const other=sources.find(row=>row.id===patch.counterpartSourceId);
+      if(!other||(other.assetKind==='problems')===(current.assetKind==='problems')||!Number.isInteger(patch.counterpartPage)||patch.counterpartPage<1||patch.counterpartPage>other.pageCount){
+        throw new Error('같은 교재의 상대 PDF와 유효한 쪽 번호를 함께 선택해주세요.');
+      }
+    }
     if(patch.stage&&!book.stages?.some(stage=>stage.name===patch.stage)&&patch.stage!==pageInfo.meta.stage)throw new Error('교재에 등록된 학습 단계를 선택해주세요.');
     patch.pass=formData.has('pass');
     await textbookPageDoc(sourceId,page).set({textbookId:book.id,pdfPage:page,...patch,updatedAt:new Date().toISOString()},{merge:true});
-    textbookShelf.pageInfo.meta=patch;textbookShelf.notice='페이지 구조를 저장했습니다.';
+    textbookShelf.pageInfo.meta=patch;textbookShelf.answerPreview=null;textbookShelf.notice='페이지 구조를 저장했습니다.';
   });
 }
 
 function textbookAnswerFormat(answer){
-  const value=String(answer||'').normalize('NFKC').trim().replace(/[−–]/g,'-');
+  const raw=String(answer||'').trim();
+  const value=problemPdfNfkcKeepMath(raw).replace(/[−–]/g,'-');
   if(/^[①②③④⑤]$/.test(String(answer||'').trim()))return '선택 번호';
   if(/^\([^,()]+,[^,()]+\)$/.test(value))return '좌표';
+  if(/(?:또는|[;,])/.test(value))return '복수 정답';
   if(/(?:√|\\sqrt)/.test(value))return '근호';
-  if(/^[+-]?\d+\s*[\/⁄]\s*[+-]?\d+$/.test(value))return '분수';
+  if(/^(?:[+-]?\d+|\(.+\))\s*[\/⁄]\s*[+-]?\d+$/.test(value))return '분수';
+  if(/(?:\d\s*(?:cm|mm|kg|㎠|㎡|m[²³]?|도|초|원)(?:[²³]|[23])?$)/i.test(value))return '단위 포함';
+  if(/[²³¹⁰⁴-⁹]|\^/.test(value))return '지수식';
   if(/^[+-]?\d+\.\d+$/.test(value))return '소수';
   if(/^[+-]?\d+$/.test(value))return '정수';
   return '식·텍스트';
@@ -314,6 +424,7 @@ function textbookDraftMaterial(draft,suggestion){
 function textbookMaterialCandidate(item,asset){
   return {value:String(item.answer||'').slice(0,200),format:item.answer?textbookAnswerFormat(item.answer):'',
     explanation:item.explanation||'',problemPage:item.problemPage||null,answerPage:item.answerPage||null,explanationPage:item.explanationPage||null,
+    answerEvidence:item.answerPage?{page:item.answerPage,fileHash:asset.fileHash||'',region:item.answerRegion||null}:null,
     sourceId:asset.id,fileName:asset.fileName,assetKind:asset.assetKind,basis:item.basis||'인쇄 문항번호 대조'};
 }
 async function previewTextbookAnswers(form){
@@ -323,6 +434,7 @@ async function previewTextbookAnswers(form){
   const asset=sources.find(row=>row.id===data.get('answerSource')&&['answers','teacher'].includes(row.assetKind)&&row.backgroundImportState==='archived');
   if(!asset||(data.get('questionSource')&&!source))return;
   await textbookAction(async()=>{
+    if(source?.edition&&asset.edition&&source.edition!==asset.edition)throw new Error('문제 PDF와 정답 PDF의 등록 판본이 서로 다릅니다.');
     const teacher=asset.assetKind==='teacher';
     const readAt=performance.now(),pdf=await openStoredBackgroundPdf(asset.backgroundJobId);
     const start=performance.now();
@@ -331,9 +443,11 @@ async function previewTextbookAnswers(form){
     finally{await pdf.destroy();}
     let matches,eligible=0;
     if(source){
-      const raw=await fsdb.collection('problemDrafts').where('sourceId','==',source.id).get(),drafts=raw.docs.map(textbookRow);
+      const pageMap=async id=>new Map((await fsdb.collection('problemSources').doc(id).collection('pages').get()).docs.map(doc=>[Number(doc.id),doc.data()]));
+      const [raw,studentPages,answerPages]=await Promise.all([fsdb.collection('problemDrafts').where('sourceId','==',source.id).get(),pageMap(source.id),pageMap(asset.id)]);
+      const drafts=raw.docs.map(textbookRow),context={studentSourceId:source.id,answerSourceId:asset.id,studentPages,answerPages};
       eligible=drafts.filter(problemDraftIsOpen).length;
-      matches=matchTextbookAnswerMaterial(drafts,material,teacher).flatMap(({draft,key,item})=>{
+      matches=matchTextbookAnswerMaterial(drafts,material,teacher,context).flatMap(({draft,key,item})=>{
         const suggestion=textbookDraftMaterial(draft,textbookMaterialCandidate(item,asset));
         return suggestion?[{id:draft.id,number:problemSourceNumber(draft),key,updatedAt:draft.updatedAt||'',suggestion}]:[];
       });
@@ -404,17 +518,20 @@ function renderTextbookCards(){
     const ready=problems.filter(source=>source.backgroundImportState==='complete'),archived=answers.filter(source=>source.backgroundImportState==='archived');
     return `<button type="button" class="card textbook-card" data-id="${escapeHtml(book.id)}" onclick="selectTextbook(this.dataset.id)" aria-pressed="${book.id===shelf.selected}">
       <div class="textbook-cover${!book.coverUpdatedAt?' no-cover':''}">${book.coverUpdatedAt?`<img alt="${escapeHtml(book.title)} 표지" data-textbook-cover="${escapeHtml(book.id)}" data-cover-version="${escapeHtml(book.coverUpdatedAt)}">`:''}</div>
-      <span><strong>${escapeHtml(book.title)}</strong><small>${escapeHtml([book.grade,book.semester,book.publisher,book.edition].filter(Boolean).join(' · '))}</small>
-      <small>문제 PDF ${ready.length}/${problems.length} 처리 · 분리 문항 ${ready.reduce((sum,row)=>sum+Number(row.problemCount||0),0)} · 정답·교사용 PDF ${archived.length}/${answers.length} 보관</small></span></button>`;
+      <span><strong>${escapeHtml(book.title)}</strong><small>${escapeHtml([book.grade,book.semester,book.publisher,book.curriculum,book.edition].filter(Boolean).join(' · '))}</small>
+      <small>문제 원본 ${problems.filter(row=>row.sourceUploaded).length}개 · 문항 분리 ${ready.length}/${problems.length}건 · 정답 원본 ${archived.length}개</small></span></button>`;
   }).join('')||'<div class="empty">표시할 교재가 없습니다.</div>';
 }
 function renderTextbookEditor(){
   const shelf=textbookShelf,book=shelf.editing==='new'?{}:textbookSelected();
+  if(shelf.editing==='batch')return `<form id="textbookBatch" class="card textbook-form" onsubmit="event.preventDefault();submitTextbookBatch(this)"><h3>교재 일괄 등록</h3>
+    <div data-book-rows></div><button type="button" class="btn outline" onclick="addTextbookBatchRow(this.form.querySelector('[data-book-rows]'))">교재 항목 추가</button>
+    <button class="btn gold" ${shelf.busy?'disabled':''}>교재와 원본 등록</button> <button type="button" class="btn outline" onclick="editTextbook('')">취소</button></form>`;
   if(!shelf.editing||!book)return '';
   const field=(name,label)=>`<label>${label}<input name="${name}" maxlength="120" value="${escapeHtml(book[name]||'')}" ${name==='title'?'required':''}></label>`;
   const courses=typeof sortedCourses==='function'?sortedCourses():[];
   return `<form class="card textbook-form" onsubmit="event.preventDefault();saveTextbook(this)"><h3>${shelf.editing==='new'?'교재 등록':'교재 정보 수정'}</h3><div class="textbook-fields">
-    ${field('title','교재명')}${field('grade','학년')}${field('semester','학기')}${field('publisher','출판사')}${field('series','시리즈')}${field('edition','개정판')}
+    ${field('title','교재명')}${field('grade','학년')}${field('semester','학기')}${field('publisher','출판사')}${field('series','시리즈')}${field('curriculum','교육과정')}${field('edition','개정판')}
     <label>기존 과정<select name="courseId">${textbookOption('','연결 안 함',book.courseId)}${courses.map(course=>textbookOption(course.id,course.name,book.courseId)).join('')}</select></label>
     <label>하루 기본 분량(쪽)<input name="dailyPages" type="number" min="1" max="30" required value="${Number(book.dailyPages||5)}"></label>
     <label>단계별 기본 분량<textarea name="stages" rows="2" placeholder="A=5\nB=4">${escapeHtml((book.stages||[]).map(stage=>stage.name+'='+stage.dailyPages).join('\n'))}</textarea></label>
@@ -425,16 +542,18 @@ function renderTextbookFiles(book){
   const sources=textbookSources(book.id),problems=sources.filter(row=>row.assetKind==='problems'&&row.backgroundImportState==='complete'),answers=sources.filter(row=>['answers','teacher'].includes(row.assetKind)&&row.backgroundImportState==='archived');
   const analysisEnabled=pdfBackgroundState.archiveOnly===false;
   const kind={problems:'문제',answers:'정답·해설',teacher:'교사용'};
-  const list=sources.map(row=>`<li><b>${escapeHtml(row.fileName)}</b> · ${kind[row.assetKind]||'자료'} PDF · ${Number(row.pageCount)}쪽 · ${row.backgroundImportState==='complete'?`${Number(row.problemCount||0)}문항 분리`:row.backgroundImportState==='partial'?`${Number(row.problemCount||0)}문항 보존 · 일부 쪽 검수 필요`:row.backgroundImportState==='stored'?'원본 보관 · 분리 대기':row.backgroundImportState==='archived'?'원장 전용 원본 보관':'처리 대기'}
+  const renderRow=row=>`<li><b>${escapeHtml(row.fileName)}</b> · ${kind[row.assetKind]||'자료'} PDF · ${Number(row.pageCount)}쪽 · ${row.backgroundImportState==='complete'?`${Number(row.problemCount||0)}문항 분리`:row.backgroundImportState==='partial'?`${Number(row.problemCount||0)}문항 보존 · 일부 쪽 검수 필요`:row.backgroundImportState==='stored'?'원본 보관 · 분리 대기':row.backgroundImportState==='archived'?'원장 전용 원본 보관':'처리 대기'}
     ${row.unsegmentedPages?.length?`<small> 영역 검수 ${row.unsegmentedPages.map(Number).join(', ')}쪽</small>`:''}
-    ${row.sourceUploaded?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="downloadTextbookPdf(this.dataset.id)">비공개 원본 받기</button>`:''}
+    ${row.sourceUploaded?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTextbookOriginal(this.dataset.id)">원본 열람</button> <button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="downloadTextbookPdf(this.dataset.id)">비공개 원본 받기</button>`:''}
     ${row.assetKind==='problems'?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="reviewTextbookPdf(this.dataset.id)">공작소에서 검수</button> <button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTextbookPage(this.dataset.id)">페이지 구조</button>`:''}
+    ${analysisEnabled&&answers.includes(row)?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTextbookPage(this.dataset.id)">정답 페이지 구조</button>`:''}
     ${analysisEnabled&&textbookAutoAuditSource(row.id)?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTextbookAutoAudit(this.dataset.id)">자동 검수</button> <button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTextbookAutoAudit(this.dataset.id,true)">최근 검수 이력</button>`:''}
     ${row.assetKind==='problems'&&row.sourceUploaded&&!book.coverUpdatedAt?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="generateTextbookCover(this.dataset.id)">PDF 첫 쪽으로 표지 만들기</button>`:''}
-    ${analysisEnabled&&row.assetKind==='teacher'&&row.sourceUploaded&&row.backgroundImportState==='archived'?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTeacherAnnotationReview(this.dataset.id)">정답 제거 검수</button>`:''}
-    ${analysisEnabled&&answers.includes(row)?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="loadTextbookMaterialCandidates(this.dataset.id)">저장한 후보 보기</button>`:''}</li>`).join('');
+    ${analysisEnabled&&row.assetKind==='teacher'&&row.sourceUploaded&&row.backgroundImportState==='archived'?`<details><summary>이전 교사용 검수 도구</summary><button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTeacherAnnotationReview(this.dataset.id)">정답 제거 검수</button></details>`:''}
+    ${analysisEnabled&&answers.includes(row)?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="loadTextbookMaterialCandidates(this.dataset.id)">저장한 후보 보기</button>`:''}</li>`;
   const picker=(name,label,rows,required=false)=>`<label>${label} <select name="${name}" ${required?'required':''}>${textbookOption('',required?'선택':'연결 없이 검수','')}${rows.map(row=>textbookOption(row.id,row.fileName,'' )).join('')}</select></label>`;
-  return `<ul class="textbook-file-list">${list||'<li>등록된 PDF가 없습니다.</li>'}</ul>${analysisEnabled&&answers.length?`<form class="row textbook-fields" onsubmit="event.preventDefault();previewTextbookAnswers(this)">${picker('questionSource','학생용 문제 PDF',problems)}${picker('answerSource','정답·해설 자료',answers,true)}<button class="btn outline" ${textbookShelf.busy?'disabled':''}>정답·해설 후보 확인</button></form>`:''}`;
+  const fileList=(label,rows)=>`<h4>${label}</h4><ul class="textbook-file-list">${rows.map(renderRow).join('')||'<li>등록된 PDF가 없습니다.</li>'}</ul>`;
+  return `${fileList('문제 PDF · 학생용',sources.filter(row=>!['answers','teacher'].includes(row.assetKind)))}${fileList('정답 PDF · 원장 전용',sources.filter(row=>['answers','teacher'].includes(row.assetKind)))}${analysisEnabled&&answers.length?`<form class="row textbook-fields" onsubmit="event.preventDefault();previewTextbookAnswers(this)">${picker('questionSource','학생용 문제 PDF',problems)}${picker('answerSource','정답·해설 자료',answers,true)}<button class="btn outline" ${textbookShelf.busy?'disabled':''}>정답·해설 후보 확인</button></form>`:''}`;
 }
 function renderTextbookLegacyJobs(book){
   const state=textbookShelf.legacySearch;
@@ -462,9 +581,12 @@ function renderTextbookPage(){
   if(!source)return '';
   const field=(name,label)=>`<label>${label}<input name="${name}" maxlength="120" value="${escapeHtml(meta[name]||'')}"></label>`;
   const stages=[...new Set([...(book.stages||[]).map(stage=>stage.name),meta.stage].filter(Boolean))];
+  const others=textbookSources(book.id).filter(row=>row.sourceUploaded&&(row.assetKind==='problems')!==(source.assetKind==='problems'));
   return `<form class="card textbook-form" onsubmit="event.preventDefault();saveTextbookPage(this)"><h3>페이지 구조</h3><p>${escapeHtml(source.fileName)} · 인쇄 번호 위치 기준 ${rows.length}문항 ${rows.length?`· ${escapeHtml(rows.map(row=>problemSourceNumber(row)||row.problemNo).join(', '))}`:''}</p>
     <div class="textbook-fields"><label>PDF 쪽<input type="number" min="1" max="${Number(source.pageCount)}" value="${page}" onchange="openTextbookPage(textbookShelf.sourceId,this.valueAsNumber)"></label>
-    ${field('printedPage','인쇄 교재 쪽')}${field('unit','단원')}${field('subunit','소단원')}
+    ${field('printedPage','인쇄 교재 쪽')}${field('unit','단원')}${field('subunit','소단원')}${field('numberingSection','번호 재시작 구간')}
+    ${others.length?`<label>상대 PDF<select name="counterpartSourceId">${textbookOption('','대응 미지정',meta.counterpartSourceId)}${others.map(row=>textbookOption(row.id,row.fileName,meta.counterpartSourceId)).join('')}</select></label>
+    <label>상대 PDF 쪽<input name="counterpartPage" type="number" min="1" value="${Number(meta.counterpartPage)||''}"></label>`:''}
     <label>학습 단계<select name="stage">${textbookOption('','미지정',meta.stage)}${stages.map(stage=>textbookOption(stage,stage,meta.stage)).join('')}</select></label>
     <label class="textbook-check"><input type="checkbox" name="pass" ${meta.pass?'checked':''}> 숙제 범위에서 PASS</label></div><button class="btn gold" ${textbookShelf.busy?'disabled':''}>페이지 구조 저장</button></form>`;
 }
@@ -487,7 +609,8 @@ function renderTextbookAnswerPreview(){
   if(!preview)return '';
   const summary=preview.sourceId?`${preview.eligible}문항 중 ${preview.matches.length}건 매칭`:`원장 전용 후보 ${preview.matches.length}건`;
   return `<section class="card"><h3>정답·해설 후보 검토</h3><p>${summary}</p>${!preview.sourceId?'<p>학생용 문항을 연결하기 전에는 원본과 후보를 원장만 열람할 수 있습니다.</p>':''}
-    <ul>${preview.matches.slice(0,20).map(({number,suggestion})=>`<li>${escapeHtml(number)}${suggestion.problemPage?` · 발문 ${suggestion.problemPage}쪽`:''}${suggestion.value?` · ${escapeHtml(suggestion.value)} · ${escapeHtml(suggestion.format)}`:''}${suggestion.answerPage?` · 정답 ${suggestion.answerPage}쪽`:''}
+    <ul>${preview.matches.slice(0,20).map(({number,suggestion})=>`<li>${escapeHtml(number)}${suggestion.problemPage?` · 발문 ${suggestion.problemPage}쪽`:''}${suggestion.value?` · ${escapeHtml(suggestion.value)} · ${escapeHtml(suggestion.format)}`:''}${suggestion.answerPage?` · 정답 ${suggestion.answerPage}쪽
+      <button type="button" class="btn sm outline" data-id="${escapeHtml(suggestion.sourceId)}" data-page="${Number(suggestion.answerPage)}" data-region="${escapeHtml(JSON.stringify(suggestion.answerEvidence?.region||null))}" onclick="openTextbookOriginal(this.dataset.id,Number(this.dataset.page),JSON.parse(this.dataset.region))">정답 원본 보기</button>`:''}
       ${suggestion.explanation?`<details><summary>해설 후보 · ${suggestion.explanationPage}쪽</summary><p style="white-space:pre-wrap;">${escapeHtml(suggestion.explanation)}</p></details>`:''}</li>`).join('')}</ul>${preview.matches.length>20?`<p>전체 후보 중 첫 20건을 표시합니다.</p>`:''}
     ${preview.matches.length&&!preview.stored?'<button class="btn gold" onclick="saveTextbookAnswerSuggestions()">검수 후보로 저장</button>':''}
     <button class="btn outline" onclick="textbookShelf.answerPreview=null;render()">닫기</button></section>`;
@@ -497,18 +620,21 @@ function renderTextbookShelf(){
   const shelf=textbookShelf,book=textbookSelected();
   if(!shelf.loaded&&!shelf.loading&&!shelf.error)setTimeout(loadTextbookShelf,0);
   else if(shelf.loaded)setTimeout(loadTextbookCovers,0);
-  const fields=[['grade','학년'],['semester','학기'],['publisher','출판사'],['edition','개정판']];
+  if(shelf.editing==='batch')setTimeout(()=>{
+    const list=document.querySelector('#textbookBatch [data-book-rows]');
+    if(list&&!list.children.length)addTextbookBatchRow(list);
+  },0);
+  const fields=[['grade','학년'],['semester','학기'],['publisher','출판사'],['curriculum','교육과정'],['edition','개정판']];
   return `<style>
     .textbook-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(238px,1fr));gap:9px;margin:12px 0}.textbook-card{display:flex;min-width:0;text-align:left;align-items:center;gap:10px;width:100%;cursor:pointer;color:inherit}.textbook-card[aria-pressed=true]{border-color:var(--gold,#b48a35)}.textbook-card small{display:block;margin-top:4px}.textbook-cover{width:48px;height:66px;flex:none;border:1px solid var(--line);border-radius:4px;background:#eee8d8}.textbook-cover img{width:100%;height:100%;object-fit:cover}.textbook-cover.no-cover{background:#e7edde;border-left:6px solid #729482}.textbook-fields{display:flex;align-items:end;gap:8px;flex-wrap:wrap;margin:8px 0}.textbook-fields label{display:grid;gap:3px;min-width:110px}.textbook-fields .textbook-check{display:flex;align-items:center}.textbook-fields input,.textbook-fields select,.textbook-fields textarea{max-width:100%}.textbook-form h3{margin:0}.textbook-file-list{padding-inline-start:20px}.textbook-file-list li{margin-bottom:8px}</style>
     <h1 class="page-title">교재 서재</h1><div class="row textbook-fields">${fields.map(([key,label])=>`<label>${label}<select onchange="textbookShelf.filters['${key}']=this.value;render()">${textbookOption('','전체',shelf.filters[key])}${[...new Set(shelf.books.map(book=>book[key]).filter(Boolean))].sort().map(v=>textbookOption(v,v,shelf.filters[key])).join('')}</select></label>`).join('')}
-    <button class="btn gold" onclick="editTextbook('new')" ${shelf.busy?'disabled':''}>교재 등록</button><button class="btn outline" onclick="loadTextbookShelf()">새로고침</button></div>
+    <button class="btn gold" onclick="editTextbook('new')" ${shelf.busy?'disabled':''}>교재 등록</button><button class="btn outline" onclick="editTextbook('batch')" ${shelf.busy?'disabled':''}>교재 일괄 등록</button><button class="btn outline" onclick="loadTextbookShelf()">새로고침</button></div>
     <p id="textbookShelfStatus" role="status" style="white-space:pre-line;">${escapeHtml([shelf.notice,shelf.error].filter(Boolean).join('\n')||(shelf.loading?'교재 불러오는 중…':''))}</p>
-    ${renderTextbookEditor()}<div id="textbookShelfCards" class="textbook-grid">${renderTextbookCards()}</div>
+    ${shelf.batchFailures.length?`<button class="btn outline" ${shelf.busy?'disabled':''} onclick="runTextbookBatch(textbookShelf.batchFailures)">일괄 등록 실패 항목만 다시 시도</button>`:''}${renderTextbookEditor()}<div id="textbookShelfCards" class="textbook-grid">${renderTextbookCards()}</div>
     ${book?`<section class="card"><div class="row between"><h3>${escapeHtml(book.title)}</h3><button class="btn sm outline" data-id="${escapeHtml(book.id)}" onclick="editTextbook(this.dataset.id)">정보 수정</button></div>
       <div class="textbook-fields"><label>표지 이미지<input type="file" accept="image/png,image/jpeg,image/webp" onchange="uploadTextbookCover(this)"></label>
       <label>문제 PDF 일괄 등록<input type="file" multiple accept="application/pdf,.pdf" onchange="uploadTextbookPdfs(this,'problems')"></label>
-      <label>정답 PDF 일괄 등록<input type="file" multiple accept="application/pdf,.pdf" onchange="uploadTextbookPdfs(this,'answers')"></label>
-      <label>교사용 PDF 일괄 등록<input type="file" multiple accept="application/pdf,.pdf" onchange="uploadTextbookPdfs(this,'teacher')"></label></div>
+      ${textbookAnswerKindPicker('shelfAnswerKind')}<label>정답 PDF 일괄 등록<input type="file" multiple accept="application/pdf,.pdf" onchange="uploadTextbookPdfs(this,this.parentElement.parentElement.querySelector('[name=shelfAnswerKind]').value)"></label></div>
       ${book.coverSource==='pdf-first-page'?'<small>표지는 문제 PDF 첫 쪽으로 생성했습니다.</small>':''}
       <div id="problemPdfAutoStatus" role="status">${escapeHtml(pdfBackgroundState.message)}</div><div id="textbookShelfFiles">${renderTextbookFiles(book)}</div>
       ${renderTextbookLegacyJobs(book)}

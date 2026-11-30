@@ -366,6 +366,7 @@ export default {
         textbookShelfSupported: true,
         textbookArchiveSupported: true,
         textbookTeacherSupported: true,
+        textbookSeparatedRolesSupported: true,
         textbookArchiveOnly: env.TEXTBOOK_ARCHIVE_ONLY === '1',
         pdfMultipartSupported: true,
         pdfMaxSourceBytes: PDF_SOURCE_MAX_BYTES,
@@ -604,7 +605,7 @@ export default {
 
 
 // Appended to mnm-photo-api.js. R2 checkpoints + scheduled events survive browser closure.
-const PDF_JOB_VERSION = '2026-11-30-background-v6-archive';
+const PDF_JOB_VERSION = '2026-11-30-background-v7-textbook-roles';
 const PDF_SOURCE_MAX_BYTES = 512 * 1024 * 1024;
 const PDF_SOURCE_PART_BYTES = 8 * 1024 * 1024;
 const PDF_JOB_ROOT = '_pdf-import/jobs/';
@@ -675,14 +676,33 @@ async function pdfImportApi(request,env,url,auth){
     if(!/^[a-f0-9]{64}$/.test(body.fileHash||'')||!Number.isInteger(body.pageCount)||body.pageCount<1||body.pageCount>600)throw new Error('PDF 식별자 또는 페이지 수가 올바르지 않습니다(최대 600쪽).');
     const source={};for(const k of ['grade','semester','majorUnit','middleUnit','materialKind','school','examYear','examTerm','examType'])source[k]=cleanString(body.sourceMeta?.[k],180);
     source.materialKind=source.materialKind==='exam'?'exam':'textbook';source.examYear=Number(source.examYear)||null;
-    const answers=body.assetKind!=='teacher'&&Array.isArray(body.answerMap)?body.answerMap.slice(0,4000):[];
     const textbookId=body.textbookId||'';
-    if((textbookId||body.assetKind)&&(!/^[a-zA-Z0-9_-]{1,80}$/.test(textbookId)||!['problems','answers','teacher'].includes(body.assetKind)))return json({ok:false,error:'교재 PDF 종류를 확인해주세요.'},400,corsHeaders);
-    const identity=textbookId?JSON.stringify(['textbook',auth.uid,textbookId,body.assetKind,body.fileHash]):auth.uid+body.fileHash+JSON.stringify(source)+JSON.stringify(answers);
-    const jobId=await pdfHash(new TextEncoder().encode(identity));
+    const answers=!textbookId&&Array.isArray(body.answerMap)?body.answerMap.slice(0,4000):[];
+    let assetKind=body.assetKind,jobId;
+    const idFor=identity=>pdfHash(new TextEncoder().encode(identity));
+    if(textbookId||assetKind){
+      const kinds=['problems','answers','teacher'];
+      if(!/^[a-zA-Z0-9_-]{1,80}$/.test(textbookId)||!kinds.includes(assetKind))return json({ok:false,error:'교재 PDF 종류를 확인해주세요.'},400,corsHeaders);
+      const ids=await Promise.all(kinds.map(kind=>idFor(JSON.stringify(['textbook',auth.uid,textbookId,kind,body.fileHash]))));
+      const existing=await Promise.all(ids.map(id=>pdfRead(bucket,pdfJobKey(auth.uid,id))));
+      // Reuse pre-registry job IDs, including the two historical answer formats.
+      const exact=existing[kinds.indexOf(assetKind)];
+      if(exact)return json({ok:true,job:pdfPublicJob(exact.value)},200,corsHeaders);
+      const prior=existing.find(Boolean)?.value.assetKind;
+      const roleKey=`_pdf-import/textbook-roles/${auth.uid}/${textbookId}/${body.fileHash}.json`;
+      const claimed=await bucket.put(roleKey,JSON.stringify({assetKind:prior||assetKind}),{...pdfJsonOptions,onlyIf:{etagDoesNotMatch:'*'}});
+      const storedKind=claimed?(prior||assetKind):(await pdfRead(bucket,roleKey))?.value.assetKind;
+      if(!kinds.includes(storedKind)||(storedKind==='problems')!==(assetKind==='problems')){
+        return json({ok:false,error:'같은 파일이 이 교재의 다른 역할로 이미 등록됐습니다.'},409,corsHeaders);
+      }
+      assetKind=storedKind;
+      jobId=ids[kinds.indexOf(assetKind)];
+      source.curriculum=cleanString(body.sourceMeta?.curriculum,120);
+      source.edition=cleanString(body.sourceMeta?.edition,120);
+    }else jobId=await idFor(auth.uid+body.fileHash+JSON.stringify(source)+JSON.stringify(answers));
     const key=pdfJobKey(auth.uid,jobId),old=await pdfRead(bucket,key);if(old)return json({ok:true,job:pdfPublicJob(old.value)},200,corsHeaders);
     const now=new Date().toISOString(),job={id:jobId,uid:auth.uid,fileHash:body.fileHash,fileName:cleanString(body.fileName,180),pageCount:body.pageCount,sourceMeta:source,answerMap:answers,status:'uploading',uploadedPages:[],donePages:[],failedPages:[],problemCount:0,createdAt:now,updatedAt:now,mediaPrefix:`mnm/director/pdf-import/${crypto.randomUUID()}`};
-    if(textbookId)Object.assign(job,{textbookId,assetKind:body.assetKind,verifyOriginal:env.TEXTBOOK_ARCHIVE_ONLY==='1'||body.verifyOriginal===true});
+    if(textbookId)Object.assign(job,{textbookId,assetKind,verifyOriginal:env.TEXTBOOK_ARCHIVE_ONLY==='1'||body.verifyOriginal===true});
     if(body.allowVision===true&&!textbookId&&!body.localOnly)job.visionAuthorized=true;
     const made=await bucket.put(key,JSON.stringify(job),{...pdfJsonOptions,onlyIf:{etagDoesNotMatch:'*'}});
     return json({ok:true,job:pdfPublicJob(made?job:(await pdfRead(bucket,key)).value)},201,corsHeaders);
@@ -937,6 +957,7 @@ async function pdfProcessPage(env,job,n,measurement){
     await env.PHOTOS.put(cropKey,crop,{httpMetadata:{contentType:'image/png'}});
     problems.push({problemNo:cleanString(s.problemNo||i+1,60),printedProblemNo:cleanString(s.printedProblemNo??s.problemNo??'',60),page:n,ordinal:i+1,
       ...(s.originalPrintedLabel?{originalPrintedLabel:cleanString(s.originalPrintedLabel,60)}:{}),
+      ...(s.numberingSection?{numberingSection:cleanString(s.numberingSection,120)}:{}),
       ...(s.labelOrigin&&Number.isInteger(s.labelOrigin.page)&&s.labelOrigin.page>=1&&s.labelOrigin.page<=job.pageCount&&['L','R'].includes(s.labelOrigin.column)
         ?{labelOrigin:{page:s.labelOrigin.page,column:s.labelOrigin.column,printedLabel:cleanString(s.labelOrigin.printedLabel,60)}}:{}),
       rawText:cleanString(s.rawText||'',10000),cropKey,cropHash,media:[{key:cropKey}],originalRegion:{left,top,right,bottom},segmentationMethod:m.value.regions?'text-rail-sequence':'ai-page-vision',segmentationQuality:m.value.regions?1:0,representative:!!s.representative,idSource:cleanString(s.idSource||'printed-number',60),typeNo:cleanString(s.typeNo||'',60),reviewReason:cleanString(s.reviewReason||'',120)});

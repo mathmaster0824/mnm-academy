@@ -111,8 +111,11 @@ function textbookScopedQuickAnswers(plans){
         const answer=textbookFormulaCells(fragments,cell.y,cell.h);
         if(!answer)continue;
         const key=`PART ${heading.part} · ${cell.text}`,old=out.get(key);
+        const answerRegion={left:Math.max(0,cell.x-2)/plan.width,top:Math.max(0,plan.height-cell.y-distance-3)/plan.height,
+          right:Math.min(end,Math.max(...fragments.map(item=>item.x+item.w))+3)/plan.width,
+          bottom:Math.min(plan.height,plan.height-cell.y+distance)/plan.height};
         out.set(key,{answer,number,part:heading.part,explanation:'',answerPage:plan.pageNo,conflict:!!old,
-          basis:`빠른정답 PART ${heading.part} · ${cell.text}`});
+          answerRegion,basis:`빠른정답 PART ${heading.part} · ${cell.text}`});
       }
     });
   }
@@ -220,26 +223,41 @@ async function extractTextbookAnswerMaterial(pdf,teacher){
   }
   return out;
 }
-function matchTextbookAnswerMaterial(drafts,material,teacher){
+function textbookMatchingEvidence(draft,item,context){
+  const part=String(draft.numberingSection||'').match(/^PART\s+(\d+)$/i);
+  if(part&&item.part&&Number(part[1])!==item.part)return false;
+  if(!context)return true;
+  const studentPage=Number(draft.labelOrigin?.page||draft.page),teacherPage=Number(item.problemPage||item.answerPage||item.explanationPage);
+  const student=context.studentPages.get(studentPage),answer=context.answerPages.get(teacherPage);
+  if(student?.counterpartSourceId===context.answerSourceId&&student.counterpartPage!==teacherPage)return false;
+  if(answer?.counterpartSourceId===context.studentSourceId&&answer.counterpartPage!==studentPage)return false;
+  const comparable=value=>String(value||'').normalize('NFKC').replace(/\s/g,'').toLowerCase();
+  return ['unit','subunit','numberingSection'].every(field=>!student?.[field]||!answer?.[field]||
+    comparable(student[field])===comparable(answer[field]));
+}
+function matchTextbookAnswerMaterial(drafts,material,teacher,context){
   const live=drafts.filter(draft=>!['superseded','excluded'].includes(draft.status));
   const counts=problemPdfAnswerKeyCounts(live);
-  const scoped=new Map(),proofCounts=new Map();
+  const scoped=new Map();
   for(const item of material.values()){
     if(!item.number||!item.proof||item.conflict)continue;
     const id=JSON.stringify([item.number,item.proof]);
     const same=scoped.get(id)||[];same.push(item);scoped.set(id,same);
   }
-  const proofId=draft=>JSON.stringify([problemPdfRegionAnswerKey(draft),textbookQuestionProof(problemReadableProblemText(draft))]);
-  if(scoped.size)for(const draft of live){
-    const id=proofId(draft);proofCounts.set(id,(proofCounts.get(id)||0)+1);
+  if(scoped.size){
+    const uses=new Map();
+    const matches=live.flatMap(draft=>{
+      const key=problemPdfRegionAnswerKey(draft);
+      const id=JSON.stringify([key,textbookQuestionProof(problemReadableProblemText(draft))]);
+      const candidates=(scoped.get(id)||[]).filter(item=>textbookMatchingEvidence(draft,item,context));
+      for(const item of candidates)uses.set(item,(uses.get(item)||0)+1);
+      return candidates.length===1?[{draft,key,item:candidates[0]}]:[];
+    });
+    return matches.filter(({item})=>uses.get(item)===1);
   }
   return live.flatMap(draft=>{
     const key=problemPdfRegionAnswerKey(draft),item=material.get(key);
-    if(scoped.size){
-      const id=proofId(draft),candidates=scoped.get(id);
-      return candidates?.length===1&&proofCounts.get(id)===1?[{draft,key,item:candidates[0]}]:[];
-    }
-    if(counts.get(key)!==1||!item||item.conflict||(!item.answer&&!item.explanation))return [];
+    if(counts.get(key)!==1||!item||item.conflict||(!item.answer&&!item.explanation)||!textbookMatchingEvidence(draft,item,context))return [];
     if(teacher&&(!item.proof||textbookQuestionProof(problemReadableProblemText(draft))!==item.proof))return [];
     return [{draft,key,item}];
   });

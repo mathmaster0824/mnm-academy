@@ -134,6 +134,10 @@ function pdfAnswerTable() {
     return tab;
   }
   const waitUpload = tab => tab.waitForFunction(() => !textbookShelf.busy);
+  const uploadTeacher=async (tab,file)=>{
+    await tab.getByLabel('정답 자료 형태',{exact:true}).selectOption('teacher');
+    await tab.getByLabel('정답 PDF 일괄 등록').setInputFiles(file);
+  };
   try {
     await env.clearFirestore();
     await env.withSecurityRulesDisabled(async ctx => {
@@ -153,7 +157,7 @@ function pdfAnswerTable() {
     browser=await chromium.launch({args:['--no-sandbox','--no-proxy-server'],...(process.env.MNM_CHROMIUM?{executablePath:process.env.MNM_CHROMIUM}:{})});
     page=await openBrowser();
     await page.getByRole('button',{name:'교재 등록',exact:true}).click();
-    for(const [label,value] of Object.entries({교재명:'합성 교재',학년:'중2',학기:'1학기',출판사:'검증 출판',시리즈:'검증 시리즈',개정판:'2026', '단계별 기본 분량':'A=5\nB=4'})){
+    for(const [label,value] of Object.entries({교재명:'합성 교재',학년:'중2',학기:'1학기',출판사:'검증 출판',시리즈:'검증 시리즈',교육과정:'2022 개정',개정판:'2026', '단계별 기본 분량':'A=5\nB=4'})){
       await page.locator('form').getByLabel(label,{exact:true}).fill(value);
     }
     await page.getByRole('button',{name:'교재 정보 저장'}).click();
@@ -161,7 +165,7 @@ function pdfAnswerTable() {
     assert.equal(await page.evaluate(()=>textbookShelf.error),'');
     await page.getByRole('button',{name:/합성 교재/}).waitFor();
     const books = await owner.collection('textbooks').get(), bookId=books.docs[0]?.id;
-    check('브라우저 교재 등록을 Firestore에서 읽음', books.size===1 && books.docs[0].data().stages[1].dailyPages===4);
+    check('브라우저 교재 등록을 Firestore에서 읽음', books.size===1 && books.docs[0].data().stages[1].dailyPages===4&&books.docs[0].data().curriculum==='2022 개정');
     if(archiveOnly){
       const real=process.env.MNM_ARCHIVE_REAL_PDF;
       const teacher=await fs.readFile(real||fixture('sample-teacher-annotations.pdf'));
@@ -171,15 +175,19 @@ function pdfAnswerTable() {
         await page.getByLabel(label).setInputFiles(asset);
         await page.waitForFunction(()=>!textbookShelf.busy&&textbookShelf.notice.startsWith('1/1'));
       };
-      await upload('교사용 PDF 일괄 등록',file('private-teacher.pdf',teacher));
       await upload('문제 PDF 일괄 등록',file('problems.pdf',problems));
+      check('학생용 문제 원본만 먼저 보관', (await owner.collection('problemSources').get()).docs.every(doc=>doc.data().assetKind==='problems'));
       await upload('정답 PDF 일괄 등록',file('answers.pdf',Buffer.concat([problems,Buffer.from('\n% archive fixture\n')])));
-      await upload('교사용 PDF 일괄 등록',file('renamed-teacher.pdf',teacher));
+      await uploadTeacher(page,file('private-teacher.pdf',teacher));
+      await page.waitForFunction(()=>!textbookShelf.busy&&textbookShelf.notice.startsWith('1/1'));
+      await upload('정답 PDF 일괄 등록',file('renamed-teacher.pdf',teacher));
       const listing=async()=>(await (await request('/pdf-imports')).json());
       const before=await listing();
       check('세 종류 원본 보관 및 동일 파일명 변경 재등록 중복 방지',before.textbookArchiveOnly&&before.jobs.length===3&&
         before.jobs.every(j=>j.sourceFingerprintVerified&&j.sourceUploaded&&!j.uploadedPages.length));
       const teacherJob=before.jobs.find(job=>job.assetKind==='teacher'), problemJob=before.jobs.find(job=>job.assetKind==='problems');
+      const crossRole=await request('/pdf-imports',token,'POST',JSON.stringify({fileName:'same.pdf',fileHash:teacherJob.fileHash,pageCount:teacherJob.pageCount,textbookId:bookId,assetKind:'problems'}));
+      check('같은 원본의 문제·정답 역할 중복을 서버에서 거부',crossRole.status===409);
       const route='/pdf-imports/'+teacherJob.id, issue='/pdf-imports/'+problemJob.id;
       await tick();
       check('보관 모드는 분리 시작과 전처리 API를 차단하고 예약 실행 뒤에도 대기열 비어 있음',
@@ -198,6 +206,10 @@ function pdfAnswerTable() {
       check('공작소의 교사용 제거 검수도 원본 모드에서는 숨김',await workshopReview.count()===1&&await workshopReview.isHidden());
       await page.evaluate(()=>goto('textbookShelf'));
       const original=page.locator('#textbookShelfFiles li').filter({hasText:'private-teacher.pdf'});
+      await original.getByRole('button',{name:'원본 열람'}).click();
+      await page.locator('#textbookOriginal canvas').waitFor();
+      check('브라우저 안에서 원장 전용 정답 원본을 열람',await page.locator('#textbookOriginal canvas').isVisible());
+      await page.locator('#textbookOriginal').getByRole('button',{name:'닫기'}).click();
       const [download]=await Promise.all([page.waitForEvent('download'),original.getByRole('button',{name:'비공개 원본 받기'}).click()]);
       const downloaded=await fs.readFile(await download.path());
       check('재다운로드한 PDF의 전체 바이트와 SHA-256 일치',downloaded.equals(teacher)&&
@@ -226,6 +238,30 @@ function pdfAnswerTable() {
       const complete=await post(multiPath+'/source-complete',{});
       check('8 MiB 초과 조각 전송 이어받기와 순서별 SHA 검증',recorded.job.sourceParts.join()==='1'&&complete.job.sourceFingerprintVerified&&
         Buffer.from(await (await request(multiPath+'/source')).arrayBuffer()).equals(large));
+      await page.getByRole('button',{name:'교재 일괄 등록'}).click();
+      const batch=page.locator('#textbookBatch');
+      await batch.getByRole('button',{name:'교재 항목 추가'}).click();
+      await batch.getByRole('group',{name:'교재 1'}).getByLabel('교재명').fill('일괄 합성 A');
+      await batch.getByRole('group',{name:'교재 2'}).getByLabel('교재명').fill('일괄 합성 B');
+      await batch.getByRole('group',{name:'교재 1'}).getByLabel('문제 PDF',{exact:true}).setInputFiles(file('batch-problems.pdf',problems));
+      await batch.getByRole('group',{name:'교재 2'}).getByLabel('정답 PDF',{exact:true}).setInputFiles(file('batch-answers.pdf',problems));
+      let dropped=false;
+      await page.route(workerHost+'/pdf-imports',async route=>{
+        if(!dropped&&route.request().method()==='POST'&&route.request().postDataJSON().fileName==='batch-answers.pdf'){
+          dropped=true;
+          return route.fulfill({status:503,contentType:'application/json',body:'{"ok":false,"error":"synthetic upload interruption"}'});
+        }
+        return route.fallback();
+      });
+      await batch.getByRole('button',{name:'교재와 원본 등록'}).click();
+      await page.waitForFunction(()=>!textbookShelf.busy&&textbookShelf.notice.startsWith('교재 1/2'));
+      const firstJob=(await listing()).jobs.find(job=>job.fileName==='batch-problems.pdf');
+      await page.getByRole('button',{name:'일괄 등록 실패 항목만 다시 시도'}).click();
+      await page.waitForFunction(()=>!textbookShelf.busy&&textbookShelf.notice.startsWith('교재 1/1')&&!textbookShelf.batchFailures.length);
+      const added=(await owner.collection('textbooks').get()).docs.filter(doc=>doc.data().title.startsWith('일괄 합성'));
+      check('여러 교재와 역할별 PDF를 한 번에 등록',added.length===2&&(await listing()).jobs.some(job=>job.textbookId===added.find(doc=>doc.data().title.endsWith('A')).id&&job.assetKind==='problems')&&
+        (await listing()).jobs.some(job=>job.textbookId===added.find(doc=>doc.data().title.endsWith('B')).id&&job.assetKind==='answers'));
+      check('일괄 등록 중 실패한 파일만 재시도해 성공 파일의 ID 유지',dropped&&firstJob&&(await listing()).jobs.some(job=>job.id===firstJob.id));
       check('원본만 보관할 때 AI 호출 0건',aiCalls===0);
       return;
     }
@@ -422,7 +458,7 @@ function pdfAnswerTable() {
       (await (await request('/pdf-imports')).json()).jobs.length===jobCount);
     const priorDraftCount=(await owner.collection('problemDrafts').get()).size;
     const teacherName='sample-fullchapter-teacher-ko.pdf',studentName='sample-fullchapter-student-ko.pdf';
-    await page.getByLabel('교사용 PDF 일괄 등록').setInputFiles(fixture(teacherName));
+    await uploadTeacher(page,fixture(teacherName));
     await page.waitForFunction(() => !textbookShelf.busy && textbookShelf.sources.some(row=>row.assetKind==='teacher'));
     const teacherJob=(await (await request('/pdf-imports')).json()).jobs.find(job=>job.assetKind==='teacher');
     check('교사용 PDF 단독 등록은 원본만 원장 전용으로 보관',teacherJob.status==='archived'&&teacherJob.donePages.length===0&&teacherJob.problemCount===0&&(await owner.collection('problemDrafts').get()).size===priorDraftCount);
@@ -533,11 +569,12 @@ function pdfAnswerTable() {
     await assertFails(kid.doc(keyRef.path).get());
     await page.evaluate(()=>goto('textbookShelf'));
     const colorFixture='sample-teacher-annotations.pdf';
-    await page.getByLabel('교사용 PDF 일괄 등록').setInputFiles(fixture(colorFixture));
+    await uploadTeacher(page,fixture(colorFixture));
     await page.waitForFunction(name=>!textbookShelf.busy&&textbookShelf.sources.some(row=>row.fileName===name),colorFixture);
     const colorSource=await page.evaluate(name=>textbookShelf.sources.find(row=>row.fileName===name).id,colorFixture);
     const draftCountBeforeRules=(await owner.collection('problemDrafts').get()).size;
     const dialog=page.locator('#teacherAnnotationReview');
+    await page.locator('#textbookShelfFiles li').filter({hasText:colorFixture}).getByText('이전 교사용 검수 도구').click();
     await page.locator('#textbookShelfFiles li').filter({hasText:colorFixture}).getByRole('button',{name:'정답 제거 검수'}).click();
     await dialog.getByRole('button',{name:'제거 전후 검사'}).click();
     await dialog.getByText(/독립 픽셀 대조 완료/).waitFor();
@@ -571,8 +608,9 @@ function pdfAnswerTable() {
     await page.getByRole('button',{name:'교재 정보 저장'}).click();
     await page.waitForFunction(() => !textbookShelf.busy&&textbookSelected()?.title==='후속 합성 교재');
     const sequel=await fs.readFile(fixture(colorFixture));
-    await page.getByLabel('교사용 PDF 일괄 등록').setInputFiles({name:'synthetic-followup.pdf',mimeType:'application/pdf',
+    await uploadTeacher(page,{name:'synthetic-followup.pdf',mimeType:'application/pdf',
       buffer:Buffer.concat([sequel,Buffer.from('\n% synthetic follow-up\n')])});
+    await page.locator('#textbookShelfFiles li').filter({hasText:'synthetic-followup.pdf'}).getByText('이전 교사용 검수 도구').click();
     await page.locator('#textbookShelfFiles li').filter({hasText:'synthetic-followup.pdf'}).getByRole('button',{name:'정답 제거 검수'}).click();
     await dialog.getByText(/저장한 시리즈 규칙을 불러왔습니다/).waitFor();
     await dialog.getByRole('button',{name:'제거 전후 검사'}).click();

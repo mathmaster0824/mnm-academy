@@ -125,6 +125,35 @@ const {chromium}=require('playwright');
         return matched.map(row=>row.item.answer).join(',')==='2,3'&&ambiguous.length===1&&ambiguous[0].draft.id==='second';
       });
       check('단원 간 같은 번호를 발문으로 구분하고 발문 중복은 보류',scoped);
+      const sectioned=await page.evaluate(()=>{
+        const plan=(pageNo,part)=>{
+          const make=(str,x,y,width)=>({str,transform:[12,0,0,12,x,y],width,height:12});
+          const items=[make('PART '+part,50,710,70)];
+          for(const [index,y] of [640,530,420].entries()){
+            items.push(make(String(index+1).padStart(3,'0'),50,y,24),make('Find the value.',100,y,70));
+          }
+          return {pageNo,items,width:600,height:800,candidates:problemPdfDetectNumberItems(items,{width:600,height:800})};
+        };
+        const split=textbookBuildSectionedRegions([plan(1,1),plan(2,2)]);
+        return split?.regions.filter(region=>region.originalPrintedLabel==='001').map(region=>region.numberingSection).join();
+      });
+      check('학생용 PDF의 단원별 번호 초기화를 각각 분리',sectioned==='PART 1,PART 2');
+      const evidence=await page.evaluate(()=>{
+        const student={id:'draft',printedProblemNo:'001',page:2,rawText:'다음 식의 값을 구하시오.',numberingSection:'PART 1'};
+        const key=problemPdfAnswerNoKey('001'),item={number:key,part:1,answerPage:40,problemPage:6,answer:'7',proof:textbookQuestionProof(student.rawText)};
+        const known=new Map([['part1',item]]);
+        const context={studentSourceId:'student',answerSourceId:'teacher',studentPages:new Map([[2,{unit:'제곱근',counterpartSourceId:'teacher',counterpartPage:6}]]),
+          answerPages:new Map([[6,{unit:'제곱근'}]])};
+        const accepted=matchTextbookAnswerMaterial([student],known,true,context).length===1;
+        const repeated=new Map([...known,['part2',{...item,part:2,answer:'5'}]]);
+        const separated=matchTextbookAnswerMaterial([student,{...student,id:'second',numberingSection:'PART 2'}],repeated,true).length===2;
+        const wrongPart=matchTextbookAnswerMaterial([{...student,numberingSection:'PART 3'}],known,true,context).length===0;
+        context.studentPages.get(2).counterpartPage=7;
+        const wrongPage=matchTextbookAnswerMaterial([student],known,true,context).length===0;
+        context.studentPages.get(2).counterpartPage=6;context.answerPages.get(6).unit='다항식';
+        return accepted&&separated&&wrongPart&&wrongPage&&matchTextbookAnswerMaterial([student],known,true,context).length===0;
+      });
+      check('교재의 명시 단원과 상대 PDF 쪽이 충돌하면 정답 후보 연결 보류',evidence);
       const compound=await page.evaluate(()=>{
         const item=(text,x,y,w,h=7.4)=>({text,x,y,w,h});
         return textbookFormulaCells([item('x=',2,10,10,8.5),item('3 ±',14,13.5,14),item('√',29,13.9,7,7.9),

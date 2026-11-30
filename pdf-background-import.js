@@ -116,18 +116,51 @@ async function openBackgroundPdf(blob){
 async function openStoredBackgroundPdf(id){
   return openBackgroundPdf(await pdfBackgroundApi('/'+id+'/source',{binary:true}));
 }
+function textbookPdfHasAnswers(plans){
+  return plans.some(plan=>{
+    if(plan.isAnswerPage)return true;
+    const lines=problemPdfAnswerTextLines(plan.items.map(item=>({text:item.str,x:item.transform?.[4],y:item.transform?.[5],w:item.width,h:item.height})));
+    return lines.slice(0,8).some(line=>/(?:^|[|·\s])교사\s*용(?:$|[|·\s])/.test(line))||
+      lines.filter(line=>/^[→⇒]\s*정답\s*[^가-힣\s]/.test(line)).length>=2;
+  });
+}
+function textbookBuildSectionedRegions(plans){
+  const sections=[{part:null,plans:[]}],seen=new Set();
+  for(const plan of plans){
+    const headings=textbookPartHeads(plan).filter(head=>head.y>plan.height*.73);
+    if(headings.length===1){
+      const part=headings[0].part;
+      if(sections.at(-1).part!==part){
+        if(seen.has(part))return null;
+        seen.add(part);sections.push({part,plans:[]});
+      }
+    }
+    sections.at(-1).plans.push(plan);
+  }
+  if(seen.size<2)return null;
+  const regions=sections.flatMap(section=>{
+    const built=problemPdfBuildRegions(section.plans);
+    if(built.meta.quality<.65)return [];
+    return built.regions.map(region=>({...region,...(section.part?{numberingSection:`PART ${section.part}`}:{})}));
+  });
+  return regions.length?{regions,useText:true}:null;
+}
 async function stageBackgroundPdfPages(pdf,job,retry=false){
   if(pdf.numPages!==job.pageCount)throw new Error('보관 원본과 작업의 페이지 수가 다릅니다.');
   const uploaded=new Set(job.uploadedPages);
   const targets=retry?new Set(job.failedPages):new Set(Array.from({length:pdf.numPages},(_,i)=>i+1).filter(n=>!uploaded.has(n)));
   if(!targets.size)return;
   const {plans,pages}=await problemPdfPlanDocument(pdf,(n,total)=>pdfBackgroundMessage('분리 준비 '+n+'/'+total+'쪽'));
-  const {regions,useText}=await problemPdfSplitByText(pages,plans,targets);
+  const textbook=job.textbookId&&job.assetKind==='problems';
+  if(textbook&&textbookPdfHasAnswers(plans))throw new Error('문제 PDF에서 정답표 또는 교사용 표시가 확인됐습니다. 원본은 보관되었으니 학생용 PDF를 확인해주세요.');
+  const sectioned=textbook?textbookBuildSectionedRegions(plans):null;
+  if(sectioned)await problemPdfTrimTrailingRegions(pages,plans,sectioned.regions.filter(region=>targets.has(region.page)));
+  const {regions,useText}=sectioned||await problemPdfSplitByText(pages,plans,targets);
   let sent=0;
   for(const n of targets){
     pdfBackgroundMessage('분리 자료 전송 '+(++sent)+'/'+targets.size+' · PDF '+n+'쪽');
     const plan=plans[n-1],image=await pdfBackgroundPagePng(pages[n]);
-    const pageRegions=useText?regions.filter(r=>r.page===n).map(r=>({problemNo:r.problemNo,printedProblemNo:r.printedProblemNo||'',...problemPdfSourceLabelData(r),left:r.x0/plan.width,top:r.y0/plan.height,right:r.x1/plan.width,bottom:r.y1/plan.height,rawText:problemPdfRegionText(plan.items,r,plan.height),representative:!!r.representative,idSource:r.idSource||'printed-number',typeNo:r.typeNo||'',reviewReason:r.reviewReason||''})):[];
+    const pageRegions=useText?regions.filter(r=>r.page===n).map(r=>({problemNo:r.problemNo,printedProblemNo:r.printedProblemNo||'',...problemPdfSourceLabelData(r),numberingSection:r.numberingSection||'',left:r.x0/plan.width,top:r.y0/plan.height,right:r.x1/plan.width,bottom:r.y1/plan.height,rawText:problemPdfRegionText(plan.items,r,plan.height),representative:!!r.representative,idSource:r.idSource||'printed-number',typeNo:r.typeNo||'',reviewReason:r.reviewReason||''})):[];
     const form=new FormData();form.append('file',image.blob,'page-'+n+'.png');form.append('meta',JSON.stringify({width:image.width,height:image.height,answerPage:plan.isAnswerPage,regions:pageRegions}));
     await pdfBackgroundApi('/'+job.id+(retry?'/retry-pages/':'/pages/')+n,{method:'POST',body:form});
   }
@@ -140,7 +173,7 @@ async function backgroundIngestProblemPdf(file,options={}){
     const health=await fetch(PHOTO_API_BASE.replace(/\/$/,'')+'/health',{cache:'no-store'}).then(r=>r.json());
     if(!health.pdfBackgroundSupported||!health.pdfMultipartSupported)throw new Error('PDF 백그라운드 업로드 서버 업데이트가 필요합니다.');
     const textbookId=options.textbookId||'',assetKind=textbookId?(options.assetKind||'problems'):'';
-    if(textbookId&&!health.textbookArchiveSupported)throw new Error('교재 서재 원본 보관을 지원하는 서버가 필요합니다. PDF는 전송되지 않았습니다.');
+    if(textbookId&&(!health.textbookArchiveSupported||!health.textbookSeparatedRolesSupported))throw new Error('문제와 정답을 구분해 보관하는 교재 서재 서버가 필요합니다. PDF는 전송되지 않았습니다.');
     if(assetKind==='teacher'&&!health.textbookTeacherSupported)throw new Error('교사용 PDF 보관을 지원하는 서버가 필요합니다. PDF는 전송되지 않았습니다.');
     pdfBackgroundMessage('원본 확인 중…');
     const fileHash=options.fileHash||await pdfSourceFingerprint(file);
@@ -230,7 +263,7 @@ async function importPdfBackgroundResult(id,includePartial=false){
           if(snapshots[i].exists)continue;const p=rows[i];
           const basis=problemPdfRegionAnswerKey(p), repeated=answerCounts.get(basis)>1;
           const answer=basis&&!repeated?answers.get(basis):null;
-          let draft={...p,...meta,sourceId,sourceName:source.title,backgroundJobId:id,rawTextDecoded:true,type:problemPdfInferType(p.rawText,answer),status:'review',createdAt:now,workshopClassificationRequired:true,pastExam:meta.materialKind==='exam',isPastExam:meta.materialKind==='exam',answer:answer?.answer||'',answerConfidence:answer?.confidence||0,answerMethod:answer?.method||'needs-review',answerSourcePage:answer?.answerPage||null,answerLinkBasis:answer?.basis||'',answerSourceFile:answer?(answer.sourceFile||source.fileName):'',reviewReason:p.reviewReason||(repeated?'printed-number-duplicate':p.representative&&!basis?'type-number-missing':'')};
+          let draft={...p,...meta,sourceId,sourceName:source.title,backgroundJobId:id,...(source.textbookId?{textbookId:source.textbookId}:{}),rawTextDecoded:true,type:problemPdfInferType(p.rawText,answer),status:'review',createdAt:now,workshopClassificationRequired:true,pastExam:meta.materialKind==='exam',isPastExam:meta.materialKind==='exam',answer:answer?.answer||'',answerConfidence:answer?.confidence||0,answerMethod:answer?.method||'needs-review',answerSourcePage:answer?.answerPage||null,answerLinkBasis:answer?.basis||'',answerSourceFile:answer?(answer.sourceFile||source.fileName):'',reviewReason:p.reviewReason||(repeated?'printed-number-duplicate':p.representative&&!basis?'type-number-missing':'')};
           draft=mergeProblemRuleAnalysis(draft);draft.confidence=problemDraftConfidence(draft);draft.status=problemDraftStatus(draft);tx.set(refs[i],draft);
         }
       });
