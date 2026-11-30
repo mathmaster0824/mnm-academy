@@ -1,0 +1,142 @@
+import { execFile } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const repo = fileURLToPath(new URL('../', import.meta.url));
+const revision = 'c8112b7d6df42848b1d2d74bdd08c5cda359a31c';
+const productionProject = 'math-master-6a888';
+const productionWorker = 'mnm-photo-api';
+const productionBucket = 'mnm-private-photos';
+const storageName = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
+const webFields = ['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId', 'measurementId'];
+const run = promisify(execFile);
+
+async function source(file) {
+  const { stdout } = await run('git', ['show', `${revision}:${file}`], { cwd: repo, encoding: 'buffer' });
+  return stdout;
+}
+
+async function build(configPath, outputPath) {
+  const { firebase, directorUid, workerName, bucketName } = JSON.parse(readFileSync(configPath, 'utf8'));
+  const projectId = firebase?.projectId;
+  if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(projectId) || projectId === productionProject) {
+    throw new Error('Set a separate Firebase test project ID.');
+  }
+  if (typeof workerName !== 'string' || !storageName.test(workerName) || workerName === productionWorker ||
+      typeof bucketName !== 'string' || !storageName.test(bucketName) || bucketName === productionBucket) {
+    throw new Error('Set a separate Worker name and R2 bucket name.');
+  }
+  if (typeof directorUid !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(directorUid)) {
+    throw new Error('Set the Firebase test director UID.');
+  }
+
+  const [html, workerBuffer, rulesBuffer] = await Promise.all([
+    source('index.html'), source('worker/mnm-photo-api.js'), source('firestore.rules'),
+  ]);
+  const index = html.toString();
+  const productionWebPattern = /const firebaseConfig = \{[\s\S]*?\n\};/;
+  const productionWeb = index.match(productionWebPattern)?.[0];
+  const productionUid = index.match(/const DIRECTOR_UID = '([^']+)';/)?.[1];
+  const productionApi = index.match(/const PHOTO_API_BASE = '(https:\/\/[^']+)';/)?.[1];
+  if (!productionWeb || !productionUid || !productionApi || directorUid === productionUid) {
+    throw new Error('The preview needs its own director UID and the pinned application configuration.');
+  }
+  if (firebase.authDomain !== `${projectId}.firebaseapp.com` ||
+      !/^AIza[a-zA-Z0-9_-]{35}$/.test(firebase.apiKey) ||
+      !/^1:\d+:web:[a-f0-9]+$/.test(firebase.appId)) {
+    throw new Error('Use the Firebase test Web app configuration from Project settings.');
+  }
+  if (firebase.messagingSenderId && firebase.messagingSenderId !== firebase.appId.split(':')[1]) {
+    throw new Error('Firebase test app ID and sender ID must identify the same project number.');
+  }
+  if (firebase.storageBucket && ![`${projectId}.appspot.com`, `${projectId}.firebasestorage.app`].includes(firebase.storageBucket)) {
+    throw new Error('Omit the optional storageBucket or use the Firebase test project bucket.');
+  }
+  const webConfig = Object.fromEntries(webFields.filter(key => typeof firebase[key] === 'string').map(key => [key, firebase[key]]));
+  const productionValues = [...productionWeb.matchAll(/:\s*"([^"]+)"/g)].map(match => match[1]);
+  if (productionValues.includes(firebase.appId.split(':')[1]) ||
+      Object.values(webConfig).some(value => productionValues.includes(value))) {
+    throw new Error('The Firebase Web app settings contain a production value.');
+  }
+
+  const safeWebConfig = JSON.stringify(webConfig, null, 2).replaceAll('<', '\\u003c');
+  const app = index.replace(productionWebPattern, () => `const firebaseConfig = ${safeWebConfig};`)
+    .replace(`const DIRECTOR_UID = '${productionUid}';`, `const DIRECTOR_UID = '${directorUid}';`)
+    .replace(`const PHOTO_API_BASE = '${productionApi}';`, 'const PHOTO_API_BASE = window.location.origin;');
+  const workerSource = workerBuffer.toString();
+  const jobTextbook = "const textbookId=body.textbookId||'';";
+  if (!workerSource.includes(jobTextbook)) throw new Error('The pinned Worker textbook route is missing.');
+  const worker = workerSource
+    .replaceAll(productionUid, directorUid)
+    .replaceAll(productionProject, projectId)
+    .replace(`R2 버킷 ${productionBucket}, AI = Workers AI, (선택) FIREBASE_PROJECT_ID`, `테스트 R2 버킷 ${bucketName}, FIREBASE_PROJECT_ID`)
+    .replace(jobTextbook, `${jobTextbook}\n    if(!textbookId)return json({ok:false,error:'교재 서재에서 원본을 등록해주세요.'},400,corsHeaders);`);
+  const rules = rulesBuffer.toString().replaceAll(productionUid, directorUid);
+  const wrapper = `import archive from './mnm-photo-api.mjs';
+
+const expectedProject = ${JSON.stringify(projectId)};
+
+export default {
+  async fetch(request, env) {
+    if (env.FIREBASE_PROJECT_ID !== expectedProject || env.TEXTBOOK_ARCHIVE_ONLY !== '1' || !env.PHOTOS || env.AI) {
+      return Response.json({ ok: false, error: 'Invalid textbook preview bindings' }, { status: 503 });
+    }
+    const path = new URL(request.url).pathname;
+    if (path === '/health' && request.method === 'GET') return archive.fetch(request, env);
+    if (path === '/pdf-imports' || path.startsWith('/pdf-imports/')) {
+      if (request.method === 'POST' && /^\\/pdf-imports\\/[^/]+\\/(?:pages|start|retry-pages|retry|imported)(?:\\/|$)/.test(path)) {
+        return Response.json({ ok: false, code: 'textbook_archive_only' }, { status: 409 });
+      }
+      return archive.fetch(request, env);
+    }
+    if (request.method !== 'GET' && request.method !== 'HEAD') return new Response(null, { status: 404 });
+    return env.ASSETS.fetch(request);
+  },
+};
+`;
+
+  for (const content of [app, worker, rules, wrapper]) {
+    if ([...productionValues, productionUid, productionApi, productionBucket].some(value => content.includes(value))) {
+      throw new Error('A production connection remains in the preview bundle.');
+    }
+  }
+  const output = resolve(outputPath);
+  const files = {
+    'public/index.html': app,
+    'firebase/firestore.rules': rules,
+    'firebase/firebase.json': JSON.stringify({ firestore: { rules: 'firestore.rules' } }, null, 2) + '\n',
+    'firebase/.firebaserc': JSON.stringify({ projects: { default: projectId } }, null, 2) + '\n',
+    'mnm-photo-api.mjs': worker,
+    'preview-worker.mjs': wrapper,
+    'wrangler.json': JSON.stringify({
+      name: workerName,
+      main: 'preview-worker.mjs',
+      compatibility_date: '2026-01-01',
+      workers_dev: true,
+      preview_urls: false,
+      assets: { directory: './public', binding: 'ASSETS', run_worker_first: true },
+      r2_buckets: [{ binding: 'PHOTOS', bucket_name: bucketName }],
+      vars: { FIREBASE_PROJECT_ID: projectId, TEXTBOOK_ARCHIVE_ONLY: '1' },
+    }, null, 2) + '\n',
+  };
+  const assets = [...index.matchAll(/<script src="([\w.-]+\.js)(?:\?[^"\s]+)?"/g)].map(match => match[1]);
+  const assetFiles = await Promise.all([...new Set([...assets, 'thumb_base.png'])].map(async file => [`public/${file}`, await source(file)]));
+  mkdirSync(output);
+  mkdirSync(resolve(output, 'public'));
+  mkdirSync(resolve(output, 'firebase'));
+  for (const [file, content] of [...Object.entries(files), ...assetFiles]) writeFileSync(resolve(output, file), content, { flag: 'wx' });
+}
+
+const [configPath, outputPath, ...extra] = process.argv.slice(2);
+try {
+  if (!configPath || !outputPath || extra.length) {
+    throw new Error('Usage: node scripts/build-textbook-preview.mjs <test-config.json> <new-output-directory>');
+  }
+  await build(configPath, outputPath);
+  console.log(`Textbook archive preview candidate built at ${resolve(outputPath)}`);
+} catch (err) {
+  console.error(err.message);
+  process.exitCode = 1;
+}

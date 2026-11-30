@@ -14,10 +14,12 @@ const { createMockUserToken } = require('@firebase/util');
 const { gradeInitialAnswerSubmission } = require('../functions/answerGradingCore');
 
 const projectId = 'demo-mnm-textbooks';
+const preview = process.env.MNM_TEXTBOOK_PREVIEW_DIR && path.resolve(process.env.MNM_TEXTBOOK_PREVIEW_DIR);
+const publicDir = preview ? path.join(preview, 'public') : '.';
 const firestore = '127.0.0.1:' + (process.env.MNM_FIRESTORE_PORT || '18181');
 const fixture = name => path.join(__dirname, 'fixtures', name);
-const workerHost = 'https://mnm-photo-api.jihagondu.workers.dev';
 const appHost = 'http://' + firestore;
+const workerHost = preview ? appHost : 'https://mnm-photo-api.jihagondu.workers.dev';
 const pdfDir = process.env.PDFJS_DIST_DIR || path.join(path.dirname(require.resolve('pdfjs-dist/package.json')), 'build');
 const firebaseDir = path.dirname(require.resolve('firebase/package.json'));
 const archiveOnly = process.env.MNM_ARCHIVE_ONLY_TEST === '1';
@@ -47,7 +49,12 @@ function pdfAnswerTable() {
 }
 
 (async () => {
-  const rules = await fs.readFile('firestore.rules', 'utf8');
+  const config = preview && JSON.parse(await fs.readFile(path.join(preview, 'wrangler.json'), 'utf8'));
+  if (preview) {
+    assert.ok(archiveOnly && config.vars.FIREBASE_PROJECT_ID === projectId && config.vars.TEXTBOOK_ARCHIVE_ONLY === '1');
+    assert.equal(config.triggers, undefined);
+  }
+  const rules = await fs.readFile(preview ? path.join(preview, 'firebase/firestore.rules') : 'firestore.rules', 'utf8');
   const director = rules.match(/request\.auth\.uid == '([^']+)'/)[1];
   const student = 'test-student-uid';
   const [host, port] = firestore.split(':');
@@ -59,8 +66,10 @@ function pdfAnswerTable() {
   let worker, browser, page;
   let aiCalls = 0;
   const startWorker = () => new Miniflare({
-    modules:true, scriptPath:'worker/mnm-photo-api.js', compatibilityDate:'2026-01-01',
-    r2Buckets:['PHOTOS'], r2Persist:storage, bindings:{FIREBASE_PROJECT_ID:projectId,TEXTBOOK_ARCHIVE_ONLY:archiveOnly?'1':'0'},
+    modules:true, scriptPath:preview ? path.join(preview, config.main) : 'worker/mnm-photo-api.js', modulesRoot:preview || undefined,
+    compatibilityDate:config?.compatibility_date || '2026-01-01',
+    r2Buckets:preview ? Object.fromEntries(config.r2_buckets.map(item => [item.binding, item.bucket_name])) : ['PHOTOS'],
+    r2Persist:storage, bindings:preview ? config.vars : {FIREBASE_PROJECT_ID:projectId,TEXTBOOK_ARCHIVE_ONLY:archiveOnly?'1':'0'},
     outboundService:async request => {
       const url = new URL(request.url);
       if (url.origin !== 'https://firestore.googleapis.com' || !url.pathname.startsWith('/v1/projects/'+projectId+'/')) {
@@ -86,6 +95,7 @@ function pdfAnswerTable() {
     return result;
   };
   const tick = async () => {
+    if (preview) return;
     const result = await (await worker.getWorker()).scheduled();
     assert.equal(result.outcome,'ok');
   };
@@ -97,7 +107,7 @@ function pdfAnswerTable() {
     await tab.route('**/*',async route => {
       const req = route.request(), url = new URL(req.url()), filename = path.basename(url.pathname);
       if (url.origin === appHost && (url.pathname === '/index.html' || /^[a-z0-9.-]+\.js$/.test(filename))) {
-        let body = await fs.readFile(filename,'utf8');
+        let body = await fs.readFile(path.join(publicDir,filename),'utf8');
         if(filename==='index.html') body = body.replace('firebase.initializeApp(firebaseConfig);',
           'firebase.initializeApp({projectId:' + JSON.stringify(projectId) + '});').replace('const fsdb = firebase.firestore();',
           'const fsdb=firebase.firestore(); fsdb.useEmulator("127.0.0.1",' + port + ',{mockUserToken:{sub:' + JSON.stringify(director) + '}});');
@@ -115,7 +125,7 @@ function pdfAnswerTable() {
       if (url.host==='cdn.jsdelivr.net' && filename.endsWith('.bcmap')) {
         return route.fulfill({headers:{'access-control-allow-origin':'*'},path:path.join(pdfDir,'../cmaps',filename)});
       }
-      if (url.origin===workerHost) {
+      if (url.origin===workerHost && (!preview || /^\/(?:pdf-imports|health)(?:\/|$)/.test(url.pathname))) {
         const response=await worker.dispatchFetch(req.url(),{method:req.method(),headers:req.headers(),body:req.postDataBuffer()||undefined});
         return route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:Buffer.from(await response.arrayBuffer())});
       }
@@ -154,6 +164,14 @@ function pdfAnswerTable() {
     });
     const owner=env.authenticatedContext(director).firestore(), kid=env.authenticatedContext(student).firestore(), anon=env.unauthenticatedContext().firestore();
     worker=startWorker();
+    if (preview) {
+      const health=await (await request('/health',null)).json();
+      check('프리뷰 Worker의 명시적 테스트 Firebase 바인딩, 원본 보관 모드 및 AI·예약 처리 미사용',
+        health.firebaseProject===projectId&&health.textbookArchiveOnly&&!health.ai&&!health.pdfSchedulerReady);
+      const legacy=await request('/pdf-imports',token,'POST',JSON.stringify({fileName:'legacy.pdf',fileHash:'a'.repeat(64),pageCount:1}));
+      check('원본 보관 프리뷰에서 기존 공작소 업로드와 사진 저장 API 차단',
+        legacy.status===400&&(await request('/upload',token,'POST','no files')).status===404);
+    }
     await tick();
     browser=await chromium.launch({args:['--no-sandbox','--no-proxy-server'],...(process.env.MNM_CHROMIUM?{executablePath:process.env.MNM_CHROMIUM}:{})});
     page=await openBrowser();
@@ -240,11 +258,21 @@ function pdfAnswerTable() {
       check('세 종류 원본 보관 및 동일 파일명 변경 재등록 중복 방지',before.textbookArchiveOnly&&before.jobs.length===3&&
         before.jobs.every(j=>j.sourceFingerprintVerified&&j.sourceUploaded&&!j.uploadedPages.length));
       const teacherJob=before.jobs.find(job=>job.assetKind==='teacher'), problemJob=before.jobs.find(job=>job.assetKind==='problems');
+      if (preview) {
+        const sourcePath=(await owner.collection('problemSources').get()).docs.find(doc=>doc.data().assetKind==='teacher')?.ref.path;
+        assert.ok(sourcePath);
+        await Promise.all([kid,anon].flatMap(db=>[assertFails(db.doc('textbooks/'+bookId).get()),assertFails(db.doc(sourcePath).get())]));
+        check('Firestore 교재와 교사용 원본 메타데이터를 학생과 비로그인 세션에서 읽을 수 없음',true);
+        const wrongProjectToken=createMockUserToken({sub:director,iat},'demo-other-project');
+        check('다른 Firebase 프로젝트의 토큰으로 같은 원장 UID를 사용해도 원본 저장소에 접근할 수 없음',
+          (await request('/pdf-imports',wrongProjectToken)).status===401);
+      }
       const crossRole=await request('/pdf-imports',token,'POST',JSON.stringify({fileName:'same.pdf',fileHash:teacherJob.fileHash,pageCount:teacherJob.pageCount,textbookId:bookId,assetKind:'problems'}));
       check('같은 원본의 문제·정답 역할 중복을 서버에서 거부',crossRole.status===409);
       const route='/pdf-imports/'+teacherJob.id, issue='/pdf-imports/'+problemJob.id;
       await tick();
-      check('보관 모드는 분리 시작과 전처리 API를 차단하고 예약 실행 뒤에도 대기열 비어 있음',
+      check(preview ? '프리뷰가 분리 시작과 전처리 API를 차단하고 분석 대기열을 만들지 않음' :
+        '보관 모드는 분리 시작과 전처리 API를 차단하고 예약 실행 뒤에도 대기열 비어 있음',
         (await request(issue+'/start',token,'POST','{}')).status===409&&
         (await request(issue+'/pages/1',token,'POST','{}')).status===409&&
         (await listing()).jobs.every(j=>['stored','archived'].includes(j.status)&&!j.donePages.length));
