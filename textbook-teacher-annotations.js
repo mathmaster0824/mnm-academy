@@ -93,7 +93,11 @@ function teacherStyledRows(content,viewport,frame,fontOf){
         const prev=parts[index-1];
         text+=(prev&&part.left-prev.right>viewport.scale?' ':'')+part.text;
       }
-      const first=parts[0],label=teacherAnnotationLabel(problemPdfDecodeText(text).trim());
+      const first=parts[0];
+      const decoded=problemPdfDecodeText(text).trim();
+      const separated=teacherAnnotationLabel(problemPdfDecodeText(first.text).trim());
+      const label=teacherAnnotationLabel(decoded)||(!TEACHER_QUESTION_CUE.test(decoded)&&parts.length>1&&
+        separated?.role==='explanation'&&first.font!==parts[1].font?{...separated,hasValue:true,layoutOnly:true}:null);
       return {text:problemPdfDecodeText(text).trim(),parts,label,x:first.left/frame.width,
         baseline:row.baseline,y:row.baseline/frame.height,right:parts.at(-1).right,style:{font:first.font,size:first.size,color:first.color}};
     });
@@ -108,17 +112,17 @@ function teacherRulePatternFits(row,pattern){
   return teacherRowStyleFits(row,pattern)&&Math.abs(row.x-pattern.x)<.035;
 }
 function teacherHasSplitFraction(row,otherRows){
-  const tail=row.parts.at(-1);
-  const fragments=otherRows.filter(other=>{
-    if(other.label||other.parts.length!==1||!/^[+−-]?\s*[\dA-Za-zΑ-Ωα-ω]+$/u.test(other.text))return false;
-    const [part]=other.parts;
-    const gap=part.left-tail.right,offset=Math.abs(part.baseline-tail.baseline);
-    return gap>=-tail.fontPx*.15&&gap<=tail.fontPx*.85&&offset>tail.fontPx*.22&&offset<=tail.fontPx*.95
-      &&part.size<tail.size&&part.size>=tail.size*.55;
+  const first=row.parts[0],tail=row.parts.at(-1),font=first.fontPx;
+  const fragments=otherRows.flatMap(other=>{
+    if(other.label||!/^[+−-]?\s*[\dA-Za-zΑ-Ωα-ω√\s]+$/u.test(other.text))return [];
+    const start=other.parts[0],end=other.parts.at(-1);
+    const offset=start.baseline-first.baseline;
+    return start.left>=first.right-3&&start.left<=tail.right+font*.85&&end.right-start.left<=font*2.5
+      &&Math.abs(offset)>font*.22&&Math.abs(offset)<=font*.95
+      &&other.parts.every(part=>part.size<first.size&&part.size>=first.size*.55)
+      ?[{offset,center:(start.left+end.right)/2}]:[];
   });
-  return fragments.some(upper=>upper.parts[0].baseline<tail.baseline&&fragments.some(lower=>
-    lower.parts[0].baseline>tail.baseline&&Math.abs(upper.parts[0].left-lower.parts[0].left)<=tail.fontPx*.3
-    &&teacherRowStyleFits(upper,lower.style)));
+  return fragments.some(upper=>upper.offset<0&&fragments.some(lower=>lower.offset>0&&Math.abs(upper.center-lower.center)<=font*.48));
 }
 function teacherClassifyAnnotations(rows,frame,rule){
   const candidates=[],used=new Set();
@@ -178,6 +182,49 @@ function teacherMergePaintBoxes(boxes){
   }
   return combined;
 }
+function teacherTightBox(part){
+  return {...part,left:Math.min(part.left+1,part.right-1),right:Math.max(part.left+2,part.right-1),
+    top:Math.max(part.top,Math.floor(part.baseline-part.fontPx*.86)),
+    bottom:Math.min(part.bottom,Math.ceil(part.baseline+part.fontPx*.19))};
+}
+function teacherInkDirection(r,g,b){
+  const top=Math.max(r,g,b),range=top-Math.min(r,g,b);
+  return range<14?null:[(top-r)/range,(top-g)/range,(top-b)/range];
+}
+function teacherColorDirection(color){
+  return color?teacherInkDirection(...[0,2,4].map(i=>parseInt(color.slice(i,i+2),16))):null;
+}
+function teacherDirectionsMatch(left,right){
+  return !!left&&!!right&&left.every((value,i)=>Math.abs(value-right[i])<=.23);
+}
+function teacherRetryMathPart(part,candidate,ink){
+  if(!teacherDirectionsMatch(ink,teacherColorDirection(part.color))||!/^\s*(?:[\dA-Za-z]+|[√∛∜])\s*$/.test(part.text))return false;
+  return candidate.row.parts.some(base=>{
+    const rise=base.baseline-part.baseline;
+    return /[\dA-Za-z)\]√]/.test(base.text)&&part.fontPx<=base.fontPx*.88&&rise>=base.fontPx*.12&&rise<=base.fontPx*.64
+      &&part.left>=base.left-2&&part.left<=base.right+base.fontPx*.14;
+  });
+}
+// The retry proposes a smaller box using positions. A separate check rejects
+// mixed ink, protected placements, and strokes that extend past that box.
+function teacherRetryRasterCheck(frame,box,ink,protectedParts){
+  if(!teacherPlainBorder(frame,box)||protectedParts.some(part=>teacherRedactionIntersects(teacherTightBox(part),box)))return false;
+  for(let y=box.top;y<box.bottom;y++)for(let x=box.left;x<box.right;x++){
+    const i=(y*frame.width+x)*4,r=frame.data[i],g=frame.data[i+1],b=frame.data[i+2];
+    if(Math.min(r,g,b)<222&&!teacherDirectionsMatch(ink,teacherInkDirection(r,g,b)))return false;
+  }
+  return true;
+}
+function teacherRetryAnnotation(candidate,rest,blocked,frame){
+  const ink=teacherColorDirection(candidate.row.style.color);
+  if(!ink||candidate.boxes.length!==candidate.row.parts.length)return null;
+  const owned=rest.filter(row=>!row.label&&row.parts.length===1&&teacherRetryMathPart(row.parts[0],candidate,ink));
+  const parts=[...candidate.row.parts,...owned.flatMap(row=>row.parts)].map(teacherTightBox);
+  const box={left:Math.min(...parts.map(p=>p.left)),top:Math.min(...parts.map(p=>p.top)),
+    right:Math.max(...parts.map(p=>p.right)),bottom:Math.max(...parts.map(p=>p.bottom))};
+  const protectedParts=[...rest.filter(row=>!owned.includes(row)).flatMap(row=>row.parts),...blocked];
+  return teacherRetryRasterCheck(frame,box,ink,protectedParts)?{...candidate,boxes:[box],owned}:null;
+}
 async function teacherRenderPage(page,viewport,optionalContentConfigPromise){
   const canvas=document.createElement('canvas');
   canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);
@@ -216,11 +263,17 @@ async function reviewTeacherPdfPage(pdf,pageNo,rule=null){
   // A PDF can encode a fraction as two smaller rows outside the marked answer row.
   // Keep the complete candidate visible unless its entire footprint can be verified.
   const splitFormula=candidates.filter(candidate=>teacherHasSplitFraction(candidate.row,rest));
-  const guard=[...rest.flatMap(row=>row.parts),...splitFormula.flatMap(candidate=>candidate.boxes)];
-  const selected=candidates.filter(candidate=>!splitFormula.includes(candidate))
+  const blocked=splitFormula.flatMap(candidate=>candidate.row.parts);
+  const guard=[...rest.flatMap(row=>row.parts),...blocked];
+  const selected=candidates.filter(candidate=>!splitFormula.includes(candidate)&&!candidate.row.label.layoutOnly)
     .map(candidate=>({...candidate,boxes:teacherMergePaintBoxes(candidate.boxes)}))
     .filter(candidate=>candidate.boxes.every(box=>!guard.some(part=>teacherRedactionIntersects(part,box))));
   const masks=selected.filter(candidate=>candidate.boxes.every(box=>teacherPlainBorder(before.frame,box)));
+  const unmasked=candidates.filter(candidate=>!splitFormula.includes(candidate)&&!masks.some(mask=>mask.row===candidate.row));
+  const retries=unmasked.flatMap(candidate=>{
+    const retry=teacherRetryAnnotation(candidate,rest,[...blocked,...candidates.filter(other=>other!==candidate).flatMap(other=>other.row.parts)],before.frame);
+    return retry?[retry]:[];
+  }).filter((candidate,index,all)=>!all.some((other,i)=>i!==index&&teacherRedactionIntersects(candidate.boxes[0],other.boxes[0])));
   const config=await pdf.getOptionalContentConfig({intent:'display'});
   const groups=Object.entries(config.getGroups()||{});
   const pageLayers=groups.length?await teacherPageLayerIds(page):new Set();
@@ -238,26 +291,31 @@ async function reviewTeacherPdfPage(pdf,pageNo,rule=null){
     if(result.passed){after=attempt;method='layer';}
     else{rejectedLayer=result.changed>0;attempt.canvas.width=attempt.canvas.height=0;}
   }
-  if(!after&&masks.length&&!rejectedLayer){
+  if(!after&&(masks.length||retries.length)&&!rejectedLayer){
     const canvas=document.createElement('canvas');
     canvas.width=before.frame.width;canvas.height=before.frame.height;
     const ctx=canvas.getContext('2d',{alpha:false,willReadFrequently:true});
     ctx.drawImage(before.canvas,0,0);ctx.fillStyle='#fff';
-    const allowed=masks.flatMap(candidate=>candidate.boxes);
+    const attempts=[...masks,...retries];
+    const allowed=attempts.flatMap(candidate=>candidate.boxes);
     for(const box of allowed)ctx.fillRect(box.left,box.top,box.right-box.left,box.bottom-box.top);
     const frame=ctx.getImageData(0,0,canvas.width,canvas.height);
-    const result=auditTeacherRedaction(before.frame,frame,allowed,guard,masks.map(candidate=>candidate.boxes));
+    const owned=new Set(retries.flatMap(candidate=>candidate.owned));
+    const maskGuard=[...rest.filter(row=>!owned.has(row)).flatMap(row=>row.parts),...blocked].map(teacherTightBox);
+    const result=auditTeacherRedaction(before.frame,frame,allowed,maskGuard,attempts.map(candidate=>candidate.boxes));
     if(result.passed){after={canvas};audit=result;method='mask';}
     else{audit=result;canvas.width=canvas.height=0;}
   }
-  const applied=method==='layer'?selected:method==='mask'?masks:[];
+  const applied=method==='layer'?selected:method==='mask'?[...masks,...retries]:[];
   const patterns=applied.map(({row})=>({marker:row.label.marker,x:Number(row.x.toFixed(4)),...row.style}));
+  const unmarkedInk=!candidates.length&&rows.some(row=>row.parts.some(part=>teacherColorDirection(part.color)));
   return {pageNo,before:before.canvas,after:after?.canvas||null,report:{version:TEACHER_ANNOTATION_VERSION,page:pageNo,method,
     areas:candidates.length,isolated:selected.length,plain:masks.length,removed:applied.length,shared:shared.length,unresolved:unresolved.length+candidates.length-applied.length,
     splitFormula:splitFormula.length,
+    retried:method==='mask'?retries.length:0,
     loadedRule:!!rule,matchedRule:applied.filter(candidate=>candidate.ruleMatch).length,layerCount:groups.length,
     layerNames:layers.map(([,group])=>String(group.name).slice(0,100)),rejectedLayer,
-    unavailable:!rows.length,patterns,audit}};
+    unavailable:!rows.length,unmarkedInk,patterns,audit}};
 }
 
 function teacherSeriesIdentity(book){
@@ -292,6 +350,7 @@ async function saveTeacherSeriesRule(ref,report,source,book){
 }
 async function openTeacherAnnotationReview(sourceId=''){
   if(session?.mode!=='director'||document.getElementById('teacherAnnotationReview'))return;
+  if(pdfBackgroundState.archiveOnly===true||(sourceId&&pdfBackgroundState.archiveOnly!==false))return;
   const book=sourceId?textbookSelected():null;
   const source=book&&textbookSources(book.id).find(row=>row.id===sourceId&&row.assetKind==='teacher'&&row.backgroundImportState==='archived'&&row.sourceUploaded);
   if(sourceId&&!source)return;
@@ -301,7 +360,9 @@ async function openTeacherAnnotationReview(sourceId=''){
   dialog.innerHTML='<div class="row between"><h3 id="teacherAnnotationTitle">교사용 정답 제거 검수</h3><button type="button" class="btn outline" data-close>닫기</button></div>'+
     (source?'<p>'+escapeHtml(source.fileName)+'</p>':'<label>로컬 교사용 PDF <input type="file" accept="application/pdf,.pdf" data-file></label>')+
     '<div class="row"><label>PDF 쪽 <input type="number" min="1" step="1" value="1" style="width:65px;" data-page></label>'+
-    '<button type="button" class="btn gold" data-review disabled>제거 전후 검사</button></div>'+
+    '<button type="button" class="btn gold" data-review disabled>제거 전후 검사</button>'+
+    '<button type="button" class="btn outline" data-review-all disabled>전체 쪽 검사</button>'+
+    '<label data-queue-label hidden>검수 필요 PDF 쪽 <select data-queue></select></label></div>'+
     '<p role="status" data-status></p><p data-detail></p>'+
     '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:10px;"><figure style="margin:0"><figcaption>원본</figcaption><div data-before></div></figure>'+
     '<figure style="margin:0"><figcaption>정답·해설 제거 미리보기</figcaption><div data-after></div></figure></div>'+
@@ -309,6 +370,8 @@ async function openTeacherAnnotationReview(sourceId=''){
       '<button type="button" class="btn outline" data-save>출판사·시리즈 규칙 저장</button></div>':'');
   document.body.append(dialog);dialog.showModal();
   const get=selector=>dialog.querySelector(selector),status=get('[data-status]'),pageInput=get('[data-page]'),review=get('[data-review]');
+  const reviewAll=get('[data-review-all]'),queue=get('[data-queue]'),queueLabel=get('[data-queue-label]');
+  const history=source?fsdb.collection('problemSources').doc(source.id).collection('teacherAnnotationRuns'):null;
   let pdf,ruleRef,rule,result,busy=false;
   function clear(){
     for(const selector of ['[data-before]','[data-after]'])get(selector).replaceChildren();
@@ -318,17 +381,17 @@ async function openTeacherAnnotationReview(sourceId=''){
   async function withBusy(action){
     if(busy||session?.mode!=='director')return;
     busy=true;
-    for(const element of dialog.querySelectorAll('button,input'))element.disabled=true;
+    for(const element of dialog.querySelectorAll('button,input,select'))element.disabled=true;
     try{await action();}
     catch(error){status.textContent=problemErrorText(error);}
     finally{
       busy=false;
-      for(const element of dialog.querySelectorAll('button,input'))element.disabled=false;
-      review.disabled=!pdf;
+      for(const element of dialog.querySelectorAll('button,input,select'))element.disabled=false;
+      review.disabled=reviewAll.disabled=!pdf;
     }
   }
   async function load(blob){
-    clear();
+    clear();showQueue([]);
     if(pdf){await pdf.destroy();pdf=null;}
     status.textContent='교사용 원본 읽는 중…';
     pdf=await openBackgroundPdf(blob);
@@ -341,6 +404,39 @@ async function openTeacherAnnotationReview(sourceId=''){
   const local=get('[data-file]');
   if(local)local.onchange=()=>{if(local.files[0])void withBusy(()=>load(local.files[0]));};
   pageInput.oninput=clear;
+  function showQueue(rows){
+    queue.replaceChildren(new Option('쪽 선택',''),...rows.map(row=>new Option(`${row.page}쪽 · ${row.reasons.join(', ')}`,String(row.page))));
+    queueLabel.hidden=!rows.length;
+  }
+  queue.onchange=()=>{
+    if(!queue.value)return;
+    pageInput.value=queue.value;review.click();
+  };
+  reviewAll.onclick=()=>withBusy(async()=>{
+    clear();showQueue([]);
+    const started=performance.now(),flags=[];
+    let removed=0,retried=0,failed=0;
+    for(let n=1;n<=pdf.numPages;n++){
+      if(session?.mode!=='director')return;
+      status.textContent=`전체 쪽 검사 ${n}/${pdf.numPages}쪽`;
+      try{
+        const {before,after,report}=await reviewTeacherPdfPage(pdf,n,rule);
+        for(const canvas of [before,after].filter(Boolean))canvas.width=canvas.height=0;
+        removed+=report.removed;retried+=report.retried;
+        const reasons=[];
+        if(report.unresolved)reasons.push('표시 보류 '+report.unresolved+'개');
+        if(report.unmarkedInk)reasons.push('표식 없는 유색 글자');
+        if(report.shared)reasons.push('유사한 잉크');
+        if(report.unavailable)reasons.push('글자층 확인 필요');
+        if(reasons.length)flags.push({page:n,reasons});
+      }catch{failed++;flags.push({page:n,reasons:['처리 오류']});}
+    }
+    const record={version:TEACHER_ANNOTATION_VERSION,createdAt:new Date().toISOString(),pageCount:pdf.numPages,flags,
+      removed,retried,failed,elapsedMs:Math.round(performance.now()-started)};
+    showQueue(flags);
+    if(history)await history.add(record);
+    status.textContent=`전체 검사 완료 · 확인 필요 ${flags.length}쪽 · 재처리 ${retried}개 · 처리 오류 ${failed}쪽`;
+  });
   review.onclick=()=>withBusy(async()=>{
     const n=pageInput.valueAsNumber;
     if(!Number.isInteger(n)||n<1||n>pdf.numPages)throw new Error('PDF 쪽 번호를 확인해주세요.');
@@ -353,6 +449,7 @@ async function openTeacherAnnotationReview(sourceId=''){
     status.textContent=after?'독립 픽셀 대조 완료 · '+(report.unresolved?'일부 제거, 보류 영역 확인 필요':'표시된 범위의 미리보기'):'자동 제거 보류 · 원본 확인 필요';
     get('[data-detail]').textContent='제거 '+report.removed+'/'+report.areas+'개 · 같은 색을 그대로 둔 행 '+report.shared+'개 · 검수 보류 '+report.unresolved+'개'+
       (report.splitFormula?' · 보류 중 분수 의심 '+report.splitFormula+'개':'')+
+      (report.retried?' · 보존 검사 후 재처리 '+report.retried+'개':'')+
       (report.audit?' · 보호 픽셀 변경 '+report.audit.protectedChanged+'개 · 검사 대상 잔존 '+report.audit.remaining+'개':'')+
       (report.rejectedLayer?' · 레이어를 끄면 본문에도 영향이 있어 미리보기를 보류했습니다.':'')+
       (report.loadedRule?' · 시리즈 규칙 일치 '+report.matchedRule+'개':'')+
@@ -370,6 +467,8 @@ async function openTeacherAnnotationReview(sourceId=''){
       const prior=ruleRef?(await ruleRef.get()).data():null;
       rule=prior?.version===TEACHER_ANNOTATION_VERSION?prior:null;
       await load(await pdfBackgroundApi('/'+encodeURIComponent(source.backgroundJobId)+'/source',{binary:true}));
+      const recent=(await history.orderBy('createdAt','desc').limit(1).get()).docs[0]?.data();
+      if(recent?.version===TEACHER_ANNOTATION_VERSION&&recent.pageCount===pdf.numPages)showQueue(recent.flags||[]);
     });
   }
 }

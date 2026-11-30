@@ -56,13 +56,14 @@ const {chromium}=require('playwright');
       return reports;
     },{base64:(await fs.readFile(file)).toString('base64'),pages,learn});
     if(process.env.MNM_TEACHER_REAL_PDF){
-      const real=await run(process.env.MNM_TEACHER_REAL_PDF,[3,9,19,41,140],true);
+      const real=await run(process.env.MNM_TEACHER_REAL_PDF,[3,9,19,41,140,44],true);
       console.log('REAL',JSON.stringify(real));
       if(!process.env.MNM_TEACHER_PROBE){
         check('실제 파란색 정답 3·9·19쪽의 명시 정답 행 제거 및 독립 재검수',real.slice(0,3).every(row=>row.removed===2&&row.audit?.passed));
         check('실제 같은 색 본문 수식·조건 및 도형 영역 보존',real.slice(0,3).every(row=>row.shared>0&&row.colorBody>0&&row.changedBody===0));
         check('같은 실교재의 후속 쪽에 학습한 스타일 재사용',real.slice(1).some(row=>row.matchedRule>0));
         check('실교재 140쪽에서 분수가 별도 행인 정답을 통째로 보류',real[4].splitFormula>0&&real[4].unresolved>=real[4].splitFormula&&real[4].removed>0);
+        check('실교재 44쪽의 풀이 중간에 들어간 근호 분수도 영역 전체를 보류',real[5].splitFormula>0&&real[5].unresolved>=real[5].splitFormula&&real[5].removed>0);
       }
     }
     if(!process.env.MNM_TEACHER_PROBE){
@@ -98,11 +99,48 @@ const {chromium}=require('playwright');
         return clean.passed&&!corrupted.passed&&corrupted.protectedChanged===1&&!residual.passed&&residual.remaining===1;
       });
       check('픽셀 재검수가 보호 내용의 인위적 삭제와 정답 잔존을 각각 탐지',proof);
+      const retryProtection=await page.evaluate(()=>{
+        const frame=new ImageData(18,12);frame.data.fill(255);
+        const pixel=(x,y,values)=>frame.data.set([...values,255],(y*frame.width+x)*4);
+        const box={left:3,top:2,right:14,bottom:10},ink=teacherColorDirection('1d4ed8');
+        pixel(5,5,[29,78,216]);
+        const clean=teacherRetryRasterCheck(frame,box,ink,[]);
+        pixel(8,6,[22,22,22]);
+        const mixed=teacherRetryRasterCheck(frame,box,ink,[]);
+        pixel(8,6,[29,78,216]);
+        const sameInkGuard=teacherRetryRasterCheck(frame,box,ink,[{left:6,right:10,top:3,bottom:9,baseline:7,fontPx:6}]);
+        pixel(14,5,[29,78,216]);
+        return clean&&!mixed&&!sameInkGuard&&!teacherRetryRasterCheck(frame,box,ink,[]);
+      });
+      check('재처리 영역 내부의 다른 색·같은 색 보호 글자와 경계를 넘는 획을 보존',retryProtection);
+      const scoped=await page.evaluate(()=>{
+        const first='다음 식의 값을 구하시오.';
+        const second='다항식을 전개하여 정리하시오.';
+        const drafts=[{id:'first',printedProblemNo:'001',rawText:first},{id:'second',printedProblemNo:'001',rawText:second}];
+        const number=problemPdfAnswerNoKey('001');
+        const material=new Map([['PART 1 · 001',{number,proof:textbookQuestionProof(first),answer:'2'}],
+          ['PART 2 · 001',{number,proof:textbookQuestionProof(second),answer:'3'}]]);
+        const matched=matchTextbookAnswerMaterial(drafts,material,true);
+        const ambiguous=matchTextbookAnswerMaterial([...drafts,{...drafts[0],id:'duplicate'}],material,true);
+        return matched.map(row=>row.item.answer).join(',')==='2,3'&&ambiguous.length===1&&ambiguous[0].draft.id==='second';
+      });
+      check('단원 간 같은 번호를 발문으로 구분하고 발문 중복은 보류',scoped);
+      const compound=await page.evaluate(()=>{
+        const item=(text,x,y,w,h=7.4)=>({text,x,y,w,h});
+        return textbookFormulaCells([item('x=',2,10,10,8.5),item('3 ±',14,13.5,14),item('√',29,13.9,7,7.9),
+          item('6',36,13.5,4),item('3',25,4.5,5)],10,8.5).replace(/\s/g,'');
+      });
+      check('여러 조각으로 나뉜 근호 포함 분자를 괄호로 복원',compound==='x=(3±√6)/3');
       await page.evaluate(()=>{session={mode:'director'};openTeacherAnnotationReview();});
       await page.getByLabel('로컬 교사용 PDF').setInputFiles(fixture);
       await page.getByRole('button',{name:'제거 전후 검사'}).click();
       await page.getByText(/독립 픽셀 대조 완료/).waitFor();
       check('원장 화면에서 원본과 검수 미리보기 두 장 표시',await page.locator('#teacherAnnotationReview canvas').count()===2);
+      await page.getByRole('button',{name:'전체 쪽 검사'}).click();
+      await page.getByText(/전체 검사 완료/).waitFor();
+      await page.getByLabel('검수 필요 PDF 쪽').selectOption('9');
+      await page.getByText(/보류 중 분수 의심 1개/).waitFor();
+      check('전체 검사에서 보류된 쪽을 선택하면 원본을 바로 열 수 있음',await page.locator('#teacherAnnotationReview canvas').count()===1);
     }
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

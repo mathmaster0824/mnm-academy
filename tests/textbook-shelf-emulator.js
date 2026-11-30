@@ -553,6 +553,12 @@ function pdfAnswerTable() {
     await dialog.getByText(/보류 중 분수 의심 1개/).waitFor();
     check('원장 화면에서 분수 표기 전체를 보류하고 원본을 표시',await dialog.locator('canvas').count()===1&&
       await dialog.getByRole('button',{name:'출판사·시리즈 규칙 저장'}).isHidden());
+    await dialog.getByRole('button',{name:'전체 쪽 검사'}).click();
+    await dialog.getByText(/전체 검사 완료/).waitFor();
+    const runRef=owner.doc('problemSources/'+colorSource).collection('teacherAnnotationRuns');
+    const run=(await runRef.get()).docs[0];
+    check('전체 쪽 검수 보류 목록을 저장하고 학생 접근을 거부',run.data().pageCount===9&&run.data().flags.some(flag=>flag.page===9));
+    await assertFails(kid.doc(run.ref.path).get());
     await assertFails(kid.doc(rule.ref.path).get());
     await assertFails(anon.doc(evidence.ref.path).get());
     check('교사용 시리즈 규칙과 이력이 학생·비로그인에 비공개',true);
