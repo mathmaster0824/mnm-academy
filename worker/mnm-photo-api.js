@@ -366,6 +366,7 @@ export default {
         textbookShelfSupported: true,
         textbookArchiveSupported: true,
         textbookTeacherSupported: true,
+        textbookArchiveOnly: env.TEXTBOOK_ARCHIVE_ONLY === '1',
         pdfMultipartSupported: true,
         pdfMaxSourceBytes: PDF_SOURCE_MAX_BYTES,
         pdfSourcePartBytes: PDF_SOURCE_PART_BYTES,
@@ -603,7 +604,7 @@ export default {
 
 
 // Appended to mnm-photo-api.js. R2 checkpoints + scheduled events survive browser closure.
-const PDF_JOB_VERSION = '2026-11-30-background-v5-teacher';
+const PDF_JOB_VERSION = '2026-11-30-background-v6-archive';
 const PDF_SOURCE_MAX_BYTES = 512 * 1024 * 1024;
 const PDF_SOURCE_PART_BYTES = 8 * 1024 * 1024;
 const PDF_JOB_ROOT = '_pdf-import/jobs/';
@@ -618,13 +619,20 @@ const pdfJobKey = (uid,id) => `${PDF_JOB_ROOT}${uid}/${id}.json`;
 const pdfPublicJob = j => ({id:j.id,fileName:j.fileName,fileHash:j.fileHash,pageCount:j.pageCount,status:j.status,
   uploadedPages:j.uploadedPages,donePages:j.donePages,failedPages:j.failedPages,problemCount:j.problemCount,currentPage:j.currentPage||null,
   unsegmentedPages:j.unsegmentedPages||[],error:j.error||'',createdAt:j.createdAt,updatedAt:j.updatedAt,sourceUploaded:!!j.sourceUploaded,
-  sourceParts:Object.keys(j.sourceUpload?.parts||{}).map(Number),sourcePartSize:PDF_SOURCE_PART_BYTES,...pdfLibraryInfo(j)});
+  sourceParts:Object.keys(j.sourceUpload?.parts||{}).map(Number),sourcePartSize:PDF_SOURCE_PART_BYTES,
+  sourceFingerprintVerified:!!j.sourceFingerprintVerified,...pdfLibraryInfo(j)});
 function pdfLibraryInfo(job){
   return job.textbookId?{textbookId:job.textbookId,assetKind:job.assetKind}:{};
 }
 async function pdfRead(bucket,key){const o=await bucket.get(key);return o?{value:await o.json(),etag:o.etag}:null;}
 async function pdfWrite(bucket,key,value,etag){return bucket.put(key,JSON.stringify(value),{...pdfJsonOptions,...(etag?{onlyIf:{etagMatches:etag}}:{})});}
 async function pdfHash(bytes){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(b=>b.toString(16).padStart(2,'0')).join('');}
+async function pdfOriginalFingerprintMatches(job,parts){
+  const hashes=parts.map(part=>part.sha256);
+  if(hashes.some(hash=>!hash))return false;
+  const fingerprint=hashes.length===1?hashes[0]:await pdfHash(new TextEncoder().encode(`mnm-pdf-parts-v1:${job.sourceUpload.size}:${hashes.join(':')}`));
+  return fingerprint===job.fileHash;
+}
 async function pdfSchedulerReady(env){const tick=await pdfRead(env.PHOTOS,PDF_TICK_KEY);return !!tick&&Date.now()-tick.value.at<180000;}
 async function pdfTextbookCover(request,bucket,uid,id,automatic){
   if(!/^[a-zA-Z0-9_-]{1,80}$/.test(id||'')) return json({ok:false,error:'교재 ID를 확인해주세요.'},400,corsHeaders);
@@ -659,7 +667,8 @@ async function pdfImportApi(request,env,url,auth){
     const cursor=url.searchParams.get('cursor')||undefined;
     const list=await bucket.list({prefix:PDF_JOB_ROOT+auth.uid+'/',limit:50,cursor});
     const rows=[];for(const o of list.objects){const r=await pdfRead(bucket,o.key);if(r)rows.push(pdfPublicJob(r.value));}
-    return json({ok:true,jobs:rows.sort((a,b)=>b.createdAt.localeCompare(a.createdAt)),cursor:list.truncated?list.cursor:null,schedulerReady:await pdfSchedulerReady(env)},200,corsHeaders);
+    return json({ok:true,jobs:rows.sort((a,b)=>b.createdAt.localeCompare(a.createdAt)),cursor:list.truncated?list.cursor:null,
+      textbookArchiveOnly:env.TEXTBOOK_ARCHIVE_ONLY==='1',schedulerReady:await pdfSchedulerReady(env)},200,corsHeaders);
   }
   if(!id&&request.method==='POST'){
     const body=await request.json();
@@ -673,7 +682,7 @@ async function pdfImportApi(request,env,url,auth){
     const jobId=await pdfHash(new TextEncoder().encode(identity));
     const key=pdfJobKey(auth.uid,jobId),old=await pdfRead(bucket,key);if(old)return json({ok:true,job:pdfPublicJob(old.value)},200,corsHeaders);
     const now=new Date().toISOString(),job={id:jobId,uid:auth.uid,fileHash:body.fileHash,fileName:cleanString(body.fileName,180),pageCount:body.pageCount,sourceMeta:source,answerMap:answers,status:'uploading',uploadedPages:[],donePages:[],failedPages:[],problemCount:0,createdAt:now,updatedAt:now,mediaPrefix:`mnm/director/pdf-import/${crypto.randomUUID()}`};
-    if(textbookId)Object.assign(job,{textbookId,assetKind:body.assetKind});
+    if(textbookId)Object.assign(job,{textbookId,assetKind:body.assetKind,verifyOriginal:env.TEXTBOOK_ARCHIVE_ONLY==='1'||body.verifyOriginal===true});
     if(body.allowVision===true&&!textbookId&&!body.localOnly)job.visionAuthorized=true;
     const made=await bucket.put(key,JSON.stringify(job),{...pdfJsonOptions,onlyIf:{etagDoesNotMatch:'*'}});
     return json({ok:true,job:pdfPublicJob(made?job:(await pdfRead(bucket,key)).value)},201,corsHeaders);
@@ -725,6 +734,9 @@ async function pdfImportApi(request,env,url,auth){
     return json({ok:true,partial,job:pdfPublicJob(job),sourceMeta:job.sourceMeta,answerMap:job.answerMap,problems,nextPage:end<job.pageCount?end+1:null},200,corsHeaders);
   }
   if(request.method!=='POST')return json({ok:false,error:'지원하지 않는 요청입니다.'},405,corsHeaders);
+  if(env.TEXTBOOK_ARCHIVE_ONLY==='1'&&job.textbookId&&['pages','start','retry-pages','retry'].includes(action)){
+    return json({ok:false,error:'교재 서재는 현재 PDF 원본 보관 모드입니다.',code:'textbook_archive_only'},409,corsHeaders);
+  }
   if(action==='source-init'&&job.status==='uploading'){
     const body=await request.json(),size=Number(body.size);
     if(!Number.isSafeInteger(size)||size<5||size>PDF_SOURCE_MAX_BYTES)return json({ok:false,error:'PDF 원본은 한 파일당 512MB까지 지원합니다.'},413,corsHeaders);
@@ -733,7 +745,16 @@ async function pdfImportApi(request,env,url,auth){
     const sourceKey=job.mediaPrefix+'/source.pdf';
     // Completion can succeed at R2 even when the acknowledgment/state write was interrupted.
     const completed=await bucket.head(sourceKey);
-    if(completed?.size===size){job.sourceUploaded=true;await save();return json({ok:true,job:pdfPublicJob(job)},200,corsHeaders);}
+    if(completed?.size===size){
+      if(job.verifyOriginal){
+        const parts=Object.values(job.sourceUpload?.parts||{}).sort((a,b)=>a.partNumber-b.partNumber);
+        if(parts.length!==Math.ceil(size/PDF_SOURCE_PART_BYTES)||!await pdfOriginalFingerprintMatches(job,parts)){
+          return json({ok:false,error:'보관 원본의 전송 지문을 확인할 수 없습니다.'},409,corsHeaders);
+        }
+        job.sourceFingerprintVerified=true;
+      }
+      job.sourceUploaded=true;await save();return json({ok:true,job:pdfPublicJob(job)},200,corsHeaders);
+    }
     if(job.sourceUpload?.startedAt&&Date.now()-job.sourceUpload.startedAt>6*24*60*60*1000){
       await bucket.resumeMultipartUpload(sourceKey,job.sourceUpload.uploadId).abort().catch(()=>{});job.sourceUpload=null;
     }
@@ -751,7 +772,7 @@ async function pdfImportApi(request,env,url,auth){
     const bytes=await pdfReadBoundedBody(request,expected);
     if(bytes.byteLength!==expected||(n===1&&new TextDecoder().decode(bytes.slice(0,5))!=='%PDF-'))return json({ok:false,error:'PDF 전송 조각이 손상됐습니다. 같은 파일을 다시 선택해주세요.'},400,corsHeaders);
     const part=await bucket.resumeMultipartUpload(job.mediaPrefix+'/source.pdf',upload.uploadId).uploadPart(n,bytes);
-    job.sourceUpload.parts[n]={partNumber:n,etag:part.etag};await save();
+    job.sourceUpload.parts[n]={partNumber:n,etag:part.etag,...(job.verifyOriginal?{sha256:await pdfHash(bytes)}:{})};await save();
     return json({ok:true,job:pdfPublicJob(job)},200,corsHeaders);
   }
   if(action==='source-complete'&&job.status==='uploading'){
@@ -760,12 +781,19 @@ async function pdfImportApi(request,env,url,auth){
     const count=Math.ceil(upload.size/PDF_SOURCE_PART_BYTES),uploaded=Array.from({length:count},(_,i)=>upload.parts[i+1]);
     if(uploaded.some(p=>!p))return json({ok:false,error:'원본 전송이 아직 완료되지 않았습니다.'},409,corsHeaders);
     const sourceKey=job.mediaPrefix+'/source.pdf',existing=await bucket.head(sourceKey);
-    if(existing?.size!==upload.size)await bucket.resumeMultipartUpload(sourceKey,upload.uploadId).complete(uploaded);
+    const multipart=bucket.resumeMultipartUpload(sourceKey,upload.uploadId);
+    if(job.verifyOriginal&&!await pdfOriginalFingerprintMatches(job,uploaded)){
+      await multipart.abort().catch(()=>{});job.sourceUpload=null;await save();
+      return json({ok:false,error:'입력 파일과 전송 지문이 다릅니다. 동일한 원본을 다시 선택해주세요.'},422,corsHeaders);
+    }
+    if(existing?.size!==upload.size)await multipart.complete(uploaded.map(({partNumber,etag})=>({partNumber,etag})));
     const complete=await bucket.head(sourceKey);if(complete?.size!==upload.size)throw new Error('원본 전체 크기 검증에 실패했습니다.');
+    if(job.verifyOriginal)job.sourceFingerprintVerified=true;
     job.sourceUploaded=true;await save();return json({ok:true,job:pdfPublicJob(job)},200,corsHeaders);
   }
   if(action==='source'&&job.status==='uploading'){
     const bytes=await request.arrayBuffer();if(bytes.byteLength>MAX_UPLOAD_BYTES||new TextDecoder().decode(bytes.slice(0,5))!=='%PDF-')throw new Error('PDF 원본은 15MB 이하의 PDF 파일이어야 합니다.');
+    if(job.verifyOriginal)return json({ok:false,error:'교재 원본은 무결성 검증이 포함된 조각 업로드를 이용해주세요.'},409,corsHeaders);
     await bucket.put(job.mediaPrefix+'/source.pdf',bytes,{httpMetadata:{contentType:'application/pdf'}});job.sourceUploaded=true;await save();return json({ok:true,job:pdfPublicJob(job)},200,corsHeaders);
   }
   if(action==='archive-original'&&['uploading','stored','archived'].includes(job.status)&&job.textbookId){

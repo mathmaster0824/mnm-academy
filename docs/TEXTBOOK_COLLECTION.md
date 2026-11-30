@@ -52,13 +52,17 @@ AI·외부 OCR 호출 0건, 토큰 0, 추출 API 비용 0원이다. 운영 교�
 
 ## 승인 후 배포 순서
 
-교재 등록·보관 우선 배포는 기존 일정대로 진행한다. [자동 검수 설계 및 시험 결과](PDF_AUTO_AUDIT.md)는 별도 실행과 후속 교차 검수 범위를 설명한다.
+원본 보관만 먼저 공개하려면 검증용 Worker 환경에 `TEXTBOOK_ARCHIVE_ONLY=1`을 설정한다. 서재는 원본 등록·확인·다운로드·기존 자료 연결을 제공한다. 신규 서재 분리 요청은 Worker가 거부하고 서재의 정답 추출·제거 진입점은 숨긴다. 기존에 대기열에 들어간 작업과 공작소 기록은 유지된다. 원본 보관 모드는 예약 실행 없이도 등록과 재다운로드가 가능하다. 기존 분석 기능은 설정을 제거한 검증 환경에서 시험할 수 있다.
+
+신규 서재 원본은 전송 조각 순서와 SHA-256 지문을 확인한 뒤 보관 처리한다. 8 MiB 초과 파일은 기존 브라우저 중복 확인과 같은 방식으로 전체 크기와 순서대로 배치한 조각 해시를 함께 검증한다. 검증된 자료를 내려받을 때 브라우저가 다시 지문을 대조한다. 기존 자료는 종전과 같이 내려받을 수 있다.
 
 1. 기존 Firebase 개발 프로젝트와 비공개 R2 테스트 바인딩이 있으면 사용한다. 새 운영 DB 생성이나 기존 문서 이관은 필요하지 않다. 프리뷰 Firebase의 원장 UID와 앱·Worker의 권한 설정이 일치해야 한다.
-2. 기존 R2 바인딩과 예약 실행이 설정된 검증용 Worker에 서버 코드를 먼저 반영한다. 헬스 응답의 `textbookArchiveSupported`, `textbookTeacherSupported`와 예약 실행, 인증 거부, 비공개 내려받기를 확인한다.
-3. 전용 Pages 프리뷰에서 테스트 Worker와 격리된 Firebase에 연결해 원본 우선 보관, 기존 작업 연결, 실패 쪽 국소 재처리와 후보 확인을 점검한다. 운영에 반영하기 전 데이터 위치와 비용을 확인받는다.
+2. 기존 테스트 R2 바인딩이 설정된 검증용 Worker에 서버 코드를 먼저 반영한다. 헬스 응답의 `textbookArchiveSupported`, `textbookTeacherSupported`, `textbookArchiveOnly`를 확인하고 원장 이외 접근 거부와 비공개 재다운로드를 시험한다.
+3. 전용 Pages 프리뷰에서 테스트 Worker와 격리된 Firebase에 연결해 원본 보관, 중복 방지, 재접속, 기존 작업 연결을 점검한다. 운영에 반영하기 전에 데이터 위치와 비용을 확인받는다.
 4. 운영 승인을 받고 Worker부터 반영한 뒤 앱을 반영한다. 장애 시 직전 앱과 Worker 버전으로 되돌리고 이미 등록한 Firestore 문서와 R2 원본은 보존한다. 구버전 Worker로 복귀한 동안 신규 교재 업로드는 앱에서 차단된다.
 
 ## 로컬 통합 검증
 
 `demo-mnm-textbooks` 프로젝트 ID로 로컬 Firestore Emulator를 실행한다. 기본 포트는 18181이며 다른 로컬 포트는 `MNM_FIRESTORE_PORT`로 지정한다. Playwright, Miniflare, Firebase JS SDK, Firebase Rules Unit Testing 패키지가 접근 가능하고 PDF.js 4.10.38이 설치되어 있어야 한다. 필요하면 PDF.js 경로를 `PDFJS_DIST_DIR`로, Chromium 실행 파일을 `MNM_CHROMIUM`으로 지정하고 `node tests/textbook-shelf-emulator.js`를 실행한다. 실행할 때 해당 로컬 데모 프로젝트를 초기화한다. 테스트 R2는 임시 디렉터리에 저장하고 Chromium은 합성 자료만 사용한다.
+
+`MNM_ARCHIVE_ONLY_TEST=1`은 원본 보관 모드만 시험한다. 권한이 있는 테스트 자료를 `MNM_ARCHIVE_REAL_PDF`로 지정하면 교사용 보관 단계에서 합성 PDF 대신 그 파일을 격리된 로컬 R2에 넣고, 세션을 다시 연 뒤 내려받은 전체 바이트를 비교한다.

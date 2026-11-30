@@ -255,7 +255,9 @@ async function downloadTextbookPdf(id){
   const source=textbookSources(selected?.id).find(row=>row.id===id);
   if(!source?.backgroundJobId||!source.sourceUploaded)return;
   await textbookAction(async()=>{
-    const blob=await pdfBackgroundApi('/'+encodeURIComponent(source.backgroundJobId)+'/source',{binary:true});
+    const path='/'+encodeURIComponent(source.backgroundJobId);
+    const [{job},blob]=await Promise.all([pdfBackgroundApi(path),pdfBackgroundApi(path+'/source',{binary:true})]);
+    if(job.sourceFingerprintVerified&&await pdfSourceFingerprint(blob)!==job.fileHash)throw new Error('보관 원본과 내려받은 파일의 지문이 다릅니다. 파일을 저장하지 않았습니다.');
     const url=URL.createObjectURL(blob),link=document.createElement('a');
     link.href=url;link.download=source.fileName||'원본.pdf';link.click();setTimeout(()=>URL.revokeObjectURL(url),10000);
   });
@@ -315,6 +317,7 @@ function textbookMaterialCandidate(item,asset){
     sourceId:asset.id,fileName:asset.fileName,assetKind:asset.assetKind,basis:item.basis||'인쇄 문항번호 대조'};
 }
 async function previewTextbookAnswers(form){
+  if(pdfBackgroundState.archiveOnly!==false)return;
   const book=textbookSelected(),data=new FormData(form),sources=textbookSources(book?.id);
   const source=sources.find(row=>row.id===data.get('questionSource')&&row.assetKind==='problems'&&row.backgroundImportState==='complete');
   const asset=sources.find(row=>row.id===data.get('answerSource')&&['answers','teacher'].includes(row.assetKind)&&row.backgroundImportState==='archived');
@@ -343,7 +346,7 @@ async function previewTextbookAnswers(form){
 }
 async function saveTextbookAnswerSuggestions(){
   const preview=textbookShelf.answerPreview;
-  if(!preview||preview.bookId!==textbookSelected()?.id)return;
+  if(pdfBackgroundState.archiveOnly!==false||!preview||preview.bookId!==textbookSelected()?.id)return;
   await textbookAction(async()=>{
     let stored=0;
     for(let i=0;i<preview.matches.length;i+=30){
@@ -420,17 +423,18 @@ function renderTextbookEditor(){
 function renderTextbookFiles(book){
   if(!book)return '';
   const sources=textbookSources(book.id),problems=sources.filter(row=>row.assetKind==='problems'&&row.backgroundImportState==='complete'),answers=sources.filter(row=>['answers','teacher'].includes(row.assetKind)&&row.backgroundImportState==='archived');
+  const analysisEnabled=pdfBackgroundState.archiveOnly===false;
   const kind={problems:'문제',answers:'정답·해설',teacher:'교사용'};
   const list=sources.map(row=>`<li><b>${escapeHtml(row.fileName)}</b> · ${kind[row.assetKind]||'자료'} PDF · ${Number(row.pageCount)}쪽 · ${row.backgroundImportState==='complete'?`${Number(row.problemCount||0)}문항 분리`:row.backgroundImportState==='partial'?`${Number(row.problemCount||0)}문항 보존 · 일부 쪽 검수 필요`:row.backgroundImportState==='stored'?'원본 보관 · 분리 대기':row.backgroundImportState==='archived'?'원장 전용 원본 보관':'처리 대기'}
     ${row.unsegmentedPages?.length?`<small> 영역 검수 ${row.unsegmentedPages.map(Number).join(', ')}쪽</small>`:''}
     ${row.sourceUploaded?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="downloadTextbookPdf(this.dataset.id)">비공개 원본 받기</button>`:''}
     ${row.assetKind==='problems'?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="reviewTextbookPdf(this.dataset.id)">공작소에서 검수</button> <button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTextbookPage(this.dataset.id)">페이지 구조</button>`:''}
-    ${textbookAutoAuditSource(row.id)?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTextbookAutoAudit(this.dataset.id)">자동 검수</button> <button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTextbookAutoAudit(this.dataset.id,true)">최근 검수 이력</button>`:''}
+    ${analysisEnabled&&textbookAutoAuditSource(row.id)?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTextbookAutoAudit(this.dataset.id)">자동 검수</button> <button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTextbookAutoAudit(this.dataset.id,true)">최근 검수 이력</button>`:''}
     ${row.assetKind==='problems'&&row.sourceUploaded&&!book.coverUpdatedAt?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="generateTextbookCover(this.dataset.id)">PDF 첫 쪽으로 표지 만들기</button>`:''}
-    ${row.assetKind==='teacher'&&row.sourceUploaded&&row.backgroundImportState==='archived'?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTeacherAnnotationReview(this.dataset.id)">정답 제거 검수</button>`:''}
-    ${answers.includes(row)?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="loadTextbookMaterialCandidates(this.dataset.id)">저장한 후보 보기</button>`:''}</li>`).join('');
+    ${analysisEnabled&&row.assetKind==='teacher'&&row.sourceUploaded&&row.backgroundImportState==='archived'?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTeacherAnnotationReview(this.dataset.id)">정답 제거 검수</button>`:''}
+    ${analysisEnabled&&answers.includes(row)?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="loadTextbookMaterialCandidates(this.dataset.id)">저장한 후보 보기</button>`:''}</li>`).join('');
   const picker=(name,label,rows,required=false)=>`<label>${label} <select name="${name}" ${required?'required':''}>${textbookOption('',required?'선택':'연결 없이 검수','')}${rows.map(row=>textbookOption(row.id,row.fileName,'' )).join('')}</select></label>`;
-  return `<ul class="textbook-file-list">${list||'<li>등록된 PDF가 없습니다.</li>'}</ul>${answers.length?`<form class="row textbook-fields" onsubmit="event.preventDefault();previewTextbookAnswers(this)">${picker('questionSource','학생용 문제 PDF',problems)}${picker('answerSource','정답·해설 자료',answers,true)}<button class="btn outline" ${textbookShelf.busy?'disabled':''}>정답·해설 후보 확인</button></form>`:''}`;
+  return `<ul class="textbook-file-list">${list||'<li>등록된 PDF가 없습니다.</li>'}</ul>${analysisEnabled&&answers.length?`<form class="row textbook-fields" onsubmit="event.preventDefault();previewTextbookAnswers(this)">${picker('questionSource','학생용 문제 PDF',problems)}${picker('answerSource','정답·해설 자료',answers,true)}<button class="btn outline" ${textbookShelf.busy?'disabled':''}>정답·해설 후보 확인</button></form>`:''}`;
 }
 function renderTextbookLegacyJobs(book){
   const state=textbookShelf.legacySearch;
