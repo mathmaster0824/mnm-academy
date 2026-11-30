@@ -11726,7 +11726,7 @@ async function saveProblemWorkshopTaxonomy(id){
 }
 function renderProblemWorkshopPage(){
   return '<h1 class="page-title">🛠️ 문제공작소</h1><p class="page-sub">PDF 문항의 분리 영역과 출처를 확인하고, 정답·분류까지 검수한 문항은 문제저장소에 정식 등록할 수 있습니다.</p>'+
-    '<div class="card" style="margin-bottom:12px;border-left:4px solid var(--gold);"><b>작업 순서</b><div style="font-size:12px;line-height:1.8;margin-top:5px;">PDF 등록 → 문항 이미지·출처 확인 → 원장 검토 문항에서 활용 → 정답·분류 확인 후 정식 등록</div><div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px;"><button class="btn sm outline" onclick="openProblemPdfAudit()">PDF 원본·분리 이미지 검수</button><button class="btn sm outline" onclick="setProblemRepoTab(\'reviewed\');goto(\'problemRepo\')">원장 검토 문항 보기</button></div></div>'+renderProblemIngest();
+    '<div class="card" style="margin-bottom:12px;border-left:4px solid var(--gold);"><b>작업 순서</b><div style="font-size:12px;line-height:1.8;margin-top:5px;">PDF 등록 → 문항 이미지·출처 확인 → 원장 검토 문항에서 활용 → 정답·분류 확인 후 정식 등록</div><div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px;"><button class="btn sm outline" onclick="openProblemPdfAudit()">PDF 원본·분리 이미지 검수</button><button class="btn sm outline" onclick="openTeacherAnnotationReview()">로컬 교사용 정답 제거 검수</button><button class="btn sm outline" onclick="setProblemRepoTab(\'reviewed\');goto(\'problemRepo\')">원장 검토 문항 보기</button></div></div>'+renderProblemIngest();
 }
 
 function renderProblemRepository(){
@@ -12643,7 +12643,8 @@ initFirebase();
 <script src="problem-pdf-audit.js"></script>
 <script src="problem-auto-audit.js"></script>
 <script src="textbook-answer-material.js"></script>
-<script src="textbook-shelf.js?v=2026-11-30-audit"></script>
+<script src="textbook-teacher-annotations.js"></script>
+<script src="textbook-shelf.js?v=2026-11-30-teacher-rules"></script>
 <script src="book-tracker.js?v=20261126-6"></script>
 </body>
 </html>

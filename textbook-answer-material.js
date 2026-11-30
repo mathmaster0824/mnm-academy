@@ -1,5 +1,5 @@
 // Text-only extraction. Content and provenance stay in director-only candidates.
-const TEXTBOOK_MATERIAL_LABEL=/^(정답|모범\s*답안|답|풀이|해설|Answer|Solution|Explanation)(?=$|[\s:：]|[①②③④⑤\d√(])/i;
+const TEXTBOOK_MATERIAL_LABEL=/^(?:[→⇒]\s*)?(?:(정답|모범\s*답안|답|풀이|해설)(?=$|[^가-힣])|(Answer|Solution|Explanation)(?=$|[^A-Za-z]))/i;
 const TEXTBOOK_MATERIAL_EXPLANATION=/^(?:풀이|해설|Solution|Explanation)$/i;
 const TEXTBOOK_MATERIAL_NUMBER=/^(?:문제\s*)?(\d{1,3})\s*(?:[.):：]|번)\s*(.*)$/;
 
@@ -16,7 +16,7 @@ function textbookMaterialLines(plan,region){
 function textbookMaterialLabel(text){
   const label=text.match(TEXTBOOK_MATERIAL_LABEL);
   if(!label)return null;
-  return {explanation:TEXTBOOK_MATERIAL_EXPLANATION.test(label[1]),value:text.slice(label[0].length).replace(/^\s*[:：]\s*/,'').trim()};
+  return {explanation:TEXTBOOK_MATERIAL_EXPLANATION.test(label[1]||label[2]),value:text.slice(label[0].length).replace(/^\s*[:：]\s*/,'').trim()};
 }
 function textbookMaterialFields(lines,followAnswer=false){
   let answer='',explanation=[],started=false,previousY=null;

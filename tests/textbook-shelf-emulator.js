@@ -151,7 +151,7 @@ function pdfAnswerTable() {
     browser=await chromium.launch({args:['--no-sandbox','--no-proxy-server'],...(process.env.MNM_CHROMIUM?{executablePath:process.env.MNM_CHROMIUM}:{})});
     page=await openBrowser();
     await page.getByRole('button',{name:'교재 등록',exact:true}).click();
-    for(const [label,value] of Object.entries({교재명:'합성 교재',학년:'중2',학기:'1학기',출판사:'검증 출판',개정판:'2026', '단계별 기본 분량':'A=5\nB=4'})){
+    for(const [label,value] of Object.entries({교재명:'합성 교재',학년:'중2',학기:'1학기',출판사:'검증 출판',시리즈:'검증 시리즈',개정판:'2026', '단계별 기본 분량':'A=5\nB=4'})){
       await page.locator('form').getByLabel(label,{exact:true}).fill(value);
     }
     await page.getByRole('button',{name:'교재 정보 저장'}).click();
@@ -462,6 +462,44 @@ function pdfAnswerTable() {
       privateKey.teacherExplanationSource.sourceId===teacherId&&privateKey.teacherExplanationSource.page===3&&
       !Object.hasOwn(publicProblem,'teacherExplanation')&&!Object.hasOwn(publicProblem,'answerSuggestion')&&!Object.hasOwn(publicProblem,'verifiedMaterialExplanation')&&!Object.hasOwn(publicProblem,'answer'));
     await assertFails(kid.doc(keyRef.path).get());
+    await page.evaluate(()=>goto('textbookShelf'));
+    const colorFixture='sample-teacher-annotations.pdf';
+    await page.getByLabel('교사용 PDF 일괄 등록').setInputFiles(fixture(colorFixture));
+    await page.waitForFunction(name=>!textbookShelf.busy&&textbookShelf.sources.some(row=>row.fileName===name),colorFixture);
+    const colorSource=await page.evaluate(name=>textbookShelf.sources.find(row=>row.fileName===name).id,colorFixture);
+    const draftCountBeforeRules=(await owner.collection('problemDrafts').get()).size;
+    const dialog=page.locator('#teacherAnnotationReview');
+    await page.locator('#textbookShelfFiles li').filter({hasText:colorFixture}).getByRole('button',{name:'정답 제거 검수'}).click();
+    await dialog.getByRole('button',{name:'제거 전후 검사'}).click();
+    await dialog.getByText(/독립 픽셀 대조 완료/).waitFor();
+    await dialog.getByLabel(/이 쪽의 제거 범위/).check();
+    await dialog.getByRole('button',{name:'출판사·시리즈 규칙 저장'}).click();
+    await dialog.getByText(/검수 이력을 저장했습니다/).waitFor();
+    const rule=(await owner.collection('teacherAnnotationRules').get()).docs[0];
+    const evidence=(await rule.ref.collection('versions').doc(rule.data().latestVersionId).get());
+    check('검수한 규칙과 원본 출처 및 전후 대조 이력을 함께 저장',rule.data().patterns[0].marker==='answer'&&
+      evidence.data().sourceId===colorSource&&evidence.data().page===1&&evidence.data().audit.passed);
+    await assertFails(kid.doc(rule.ref.path).get());
+    await assertFails(anon.doc(evidence.ref.path).get());
+    check('교사용 시리즈 규칙과 이력이 학생·비로그인에 비공개',true);
+    await dialog.getByRole('button',{name:'닫기'}).click();
+
+    await page.getByRole('button',{name:'교재 등록',exact:true}).click();
+    for(const [label,value] of Object.entries({교재명:'후속 합성 교재',학년:'중3',학기:'2학기',출판사:'검증 출판',시리즈:'검증 시리즈',개정판:'2027'})){
+      await page.locator('form').getByLabel(label,{exact:true}).fill(value);
+    }
+    await page.getByRole('button',{name:'교재 정보 저장'}).click();
+    await page.waitForFunction(() => !textbookShelf.busy&&textbookSelected()?.title==='후속 합성 교재');
+    const sequel=await fs.readFile(fixture(colorFixture));
+    await page.getByLabel('교사용 PDF 일괄 등록').setInputFiles({name:'synthetic-followup.pdf',mimeType:'application/pdf',
+      buffer:Buffer.concat([sequel,Buffer.from('\n% synthetic follow-up\n')])});
+    await page.locator('#textbookShelfFiles li').filter({hasText:'synthetic-followup.pdf'}).getByRole('button',{name:'정답 제거 검수'}).click();
+    await dialog.getByText(/저장한 시리즈 규칙을 불러왔습니다/).waitFor();
+    await dialog.getByRole('button',{name:'제거 전후 검사'}).click();
+    await dialog.getByText(/시리즈 규칙 일치 1개/).waitFor();
+    check('다른 교재·원본에서도 같은 출판사와 시리즈 규칙을 재사용',await dialog.locator('canvas').count()===2);
+    check('제거 미리보기·규칙 저장은 기존 문항 초안을 바꾸지 않음',(await owner.collection('problemDrafts').get()).size===draftCountBeforeRules);
+    await dialog.getByRole('button',{name:'닫기'}).click();
     check('유료 AI 및 외부 서비스 호출 없음',aiCalls===0);
   } catch (error) {
     if(page && !page.isClosed()) console.error(await page.evaluate(()=>({

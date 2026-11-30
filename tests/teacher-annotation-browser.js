@@ -1,0 +1,106 @@
+/* Real PDF.js and Chromium, with CDN dependencies served locally.
+ * MNM_TEACHER_REAL_PDF optionally runs the user-provided blue-ink sample first.
+ */
+const assert=require('node:assert/strict');
+const fs=require('node:fs/promises');
+const path=require('node:path');
+const {chromium}=require('playwright');
+
+(async()=>{
+  const browser=await chromium.launch({args:['--no-sandbox','--no-proxy-server'],
+    ...(process.env.MNM_CHROMIUM?{executablePath:process.env.MNM_CHROMIUM}:{})});
+  let count=0;
+  const check=(name,result)=>{assert.ok(result,name);console.log('PASS',++count,name);};
+  try{
+    const page=await browser.newPage({serviceWorkers:'block'});
+    const pdfDir=process.env.PDFJS_DIST_DIR||path.join(path.dirname(require.resolve('pdfjs-dist/package.json')),'build');
+    const app='http://localhost:19875';
+    await page.route('**/*',async route=>{
+      const url=new URL(route.request().url()),name=path.basename(url.pathname);
+      if(url.origin===app&&/^[\w.-]+\.(?:html|js)$/.test(name)){
+        let body=await fs.readFile(path.join(__dirname,'..',name),'utf8');
+        if(name==='index.html')body=body.replace('\ninitFirebase();\n</script>','\n</script>');
+        return route.fulfill({contentType:name.endsWith('.html')?'text/html':'application/javascript',body});
+      }
+      if(url.host==='www.gstatic.com'&&name.startsWith('firebase-'))return route.fulfill({contentType:'application/javascript',
+        body:'window.firebase={initializeApp(){},firestore(){return {enablePersistence:async()=>true}},auth(){return {}}};'});
+      if(url.host==='cdnjs.cloudflare.com'&&/^pdf\.(?:worker\.)?min\.mjs$/.test(name))return route.fulfill({
+        path:path.join(pdfDir,name),contentType:'application/javascript',headers:{'access-control-allow-origin':'*'}});
+      if(url.host==='cdn.jsdelivr.net'&&name.endsWith('.bcmap'))return route.fulfill({
+        path:path.join(pdfDir,'../cmaps',name),headers:{'access-control-allow-origin':'*'}});
+      return route.abort();
+    });
+    await page.goto(app+'/index.html');
+    const run=async (file,pages,learn)=>page.evaluate(async ({base64,pages,learn})=>{
+      const data=Uint8Array.from(atob(base64),x=>x.charCodeAt(0));
+      const pdf=await openBackgroundPdf(new Blob([data],{type:'application/pdf'}));
+      const reports=[];
+      let rule=null;
+      try{
+        for(const n of pages){
+          const {before,after,report}=await reviewTeacherPdfPage(pdf,n,rule);
+          let changedBody=0,colorBody=0;
+          if(after){
+            const {width,height}=before;
+            const pixels=before.getContext('2d').getImageData(0,0,width,Math.floor(height*.60)).data;
+            const clean=after.getContext('2d').getImageData(0,0,width,Math.floor(height*.60)).data;
+            for(let i=0;i<pixels.length;i+=4){
+              if(pixels[i]!==clean[i]||pixels[i+1]!==clean[i+1]||pixels[i+2]!==clean[i+2])changedBody++;
+              if(Math.max(pixels[i],pixels[i+1],pixels[i+2])-Math.min(pixels[i],pixels[i+1],pixels[i+2])>55)colorBody++;
+            }
+          }
+          reports.push({...report,changedBody,colorBody});
+          if(learn&&!rule&&report.removed)rule={patterns:report.patterns};
+        }
+      }finally{await pdf.destroy();}
+      return reports;
+    },{base64:(await fs.readFile(file)).toString('base64'),pages,learn});
+    if(process.env.MNM_TEACHER_REAL_PDF){
+      const real=await run(process.env.MNM_TEACHER_REAL_PDF,[3,9,19,41],true);
+      console.log('REAL',JSON.stringify(real));
+      if(!process.env.MNM_TEACHER_PROBE){
+        check('실제 파란색 정답 3·9·19쪽의 명시 정답 행 제거 및 독립 재검수',real.slice(0,3).every(row=>row.removed===2&&row.audit?.passed));
+        check('실제 같은 색 본문 수식·조건 및 도형 영역 보존',real.slice(0,3).every(row=>row.shared>0&&row.colorBody>0&&row.changedBody===0));
+        check('같은 실교재의 후속 쪽에 학습한 스타일 재사용',real.slice(1).some(row=>row.matchedRule>0));
+      }
+    }
+    if(!process.env.MNM_TEACHER_PROBE){
+      const fixture=path.join(__dirname,'fixtures','sample-teacher-annotations.pdf');
+      const synthetic=await run(fixture,[1,2,3,4,5,6,7,8],true);
+      console.log('SYNTHETIC',JSON.stringify(synthetic));
+      check('파랑·빨강·검정에서 색과 무관하게 정답만 제거',synthetic.slice(0,3).every(row=>row.method==='mask'&&row.removed===1&&row.audit?.passed));
+      check('세 페이지에서 실제 잉크 색상 프로필을 서로 구별',new Set(synthetic.slice(0,3).map(row=>row.patterns[0].color)).size===3);
+      check('같은 색 수식·조건·벡터 도형의 원본 픽셀 보존',synthetic.slice(0,3).every(row=>row.shared>=2&&row.changedBody===0));
+      check('현재 쪽에서 실제 쓰인 정답 레이어만 제거 및 규칙 증거에 기록',synthetic[3].method==='layer'&&synthetic[3].audit?.passed&&
+        synthetic[3].removed===1&&synthetic[3].layerNames.join('|')==='Teacher answers');
+      check('같은 레이어의 조건까지 사라지면 제거 보류',synthetic[4].rejectedLayer&&synthetic[4].removed===0&&synthetic[4].audit?.protectedChanged>0);
+      check('교차하는 도형이 있는 답 표식은 이미지에서 제거 보류',synthetic[5].removed===0&&synthetic[5].unresolved>0);
+      const withoutRule=(await run(fixture,[7],false))[0];
+      check('검증된 규칙은 앞 문항이 먼 후속 쪽에서도 명시 정답 표식을 뒷받침',withoutRule.removed===0&&
+        synthetic[6].removed===1&&synthetic[6].matchedRule===1&&synthetic[6].audit?.passed);
+      check('표식과 실제 값이 다른 행이면 표식만 삭제해서 성공 처리하지 않음',synthetic[7].removed===0&&synthetic[7].unresolved>0);
+      const proof=await page.evaluate(()=>{
+        const before=new ImageData(8,6);
+        before.data.fill(255);
+        const allowed={left:1,top:1,right:4,bottom:4},protect={left:5,top:1,right:7,bottom:4};
+        const mark=(image,x,y,value)=>{const n=(y*image.width+x)*4;image.data.set([value,value,value,255],n);};
+        for(let y=1;y<3;y++)for(let x=1;x<3;x++)mark(before,x,y,0);
+        mark(before,5,2,0);
+        const intact=new ImageData(before.data.slice(),8,6);
+        for(let y=1;y<3;y++)for(let x=1;x<3;x++)mark(intact,x,y,255);
+        const clean=auditTeacherRedaction(before,intact,[allowed],[protect],[[allowed]]);
+        mark(intact,5,2,255);
+        const corrupted=auditTeacherRedaction(before,intact,[allowed],[protect],[[allowed]]);
+        mark(intact,5,2,0);mark(intact,1,1,0);mark(intact,1,2,0);mark(intact,2,2,0);
+        const residual=auditTeacherRedaction(before,intact,[allowed],[protect],[[allowed]]);
+        return clean.passed&&!corrupted.passed&&corrupted.protectedChanged===1&&!residual.passed&&residual.remaining===1;
+      });
+      check('픽셀 재검수가 보호 내용의 인위적 삭제와 정답 잔존을 각각 탐지',proof);
+      await page.evaluate(()=>{session={mode:'director'};openTeacherAnnotationReview();});
+      await page.getByLabel('로컬 교사용 PDF').setInputFiles(fixture);
+      await page.getByRole('button',{name:'제거 전후 검사'}).click();
+      await page.getByText(/독립 픽셀 대조 완료/).waitFor();
+      check('원장 화면에서 원본과 검수 미리보기 두 장 표시',await page.locator('#teacherAnnotationReview canvas').count()===2);
+    }
+  }finally{await browser.close();}
+})().catch(error=>{console.error(error);process.exitCode=1;});

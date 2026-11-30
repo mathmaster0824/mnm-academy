@@ -12,3 +12,4 @@
 - `sample-rep-nohead-ko.pdf`, `sample-rep-mismatch-ko.pdf` — **합성** 3쪽(2단 문제 2쪽 + 빠른 정답표). 번호 없는 대표 문항의 식별자·정답 연결 시험용: nohead 는 `유형 NN` 제목이 전혀 없고 정답표에는 `유형01 대표 ④` 행이 있음, mismatch 는 제목 [01, 02, 02(중복), 없음]에 정답표가 유형01·02·09. `make-sample-rep-ko.py <출력폴더>` 로 생성.
 - `sample-fullchapter-student-ko.pdf`, `sample-fullchapter-teacher-ko.pdf` — **합성** 단원 전체 교재 흉내(1쪽 표지 `PART 04`·2쪽 개념 쪽 `5. …`·3~4쪽 2단 문제 쪽). student 는 정답표 없음, teacher 는 문항 아래 빨간 `정답/풀이` 줄 + 마지막 쪽 빠른정답. 연속 번호 시작점·인라인 정답 잘라내기·정답표 없는 객관식 판별 시험용. `make-sample-fullchapter-ko.py <출력폴더>` 로 생성. 실제 교재 아님.
 - `sample-fullchapter-teacher-appendix-ko.pdf` — 같은 합성 학생용 발문에 빠른정답 12개와 뒤쪽 해설 8개를 연결한 교사용 형식. 위 생성기로 만든다.
+- `sample-teacher-annotations.pdf` — 파랑·빨강·검정의 같은 색 정답과 발문·식·도형, 독립 정답 레이어, 본문과 공유된 레이어, 도형과 겹친 표기를 담은 합성 PDF. PyMuPDF를 설치하고 `make-teacher-annotation-pdf.py <출력파일>`로 생성한다.

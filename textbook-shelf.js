@@ -52,7 +52,7 @@ function editTextbook(id){if(!textbookShelf.busy){textbookShelf.editing=id;rende
 async function saveTextbook(form){
   const data=new FormData(form), editId=textbookShelf.editing;
   await textbookAction(async()=>{
-    const book=Object.fromEntries(['title','grade','semester','publisher','edition','courseId'].map(key=>[key,textbookFormValue(data,key)]));
+    const book=Object.fromEntries(['title','grade','semester','publisher','series','edition','courseId'].map(key=>[key,textbookFormValue(data,key)]));
     if(!book.title)throw new Error('교재명을 입력해주세요.');
     book.dailyPages=Number(data.get('dailyPages'));
     if(!Number.isInteger(book.dailyPages)||book.dailyPages<1||book.dailyPages>30)throw new Error('기본 분량은 1~30쪽으로 입력해주세요.');
@@ -411,7 +411,7 @@ function renderTextbookEditor(){
   const field=(name,label)=>`<label>${label}<input name="${name}" maxlength="120" value="${escapeHtml(book[name]||'')}" ${name==='title'?'required':''}></label>`;
   const courses=typeof sortedCourses==='function'?sortedCourses():[];
   return `<form class="card textbook-form" onsubmit="event.preventDefault();saveTextbook(this)"><h3>${shelf.editing==='new'?'교재 등록':'교재 정보 수정'}</h3><div class="textbook-fields">
-    ${field('title','교재명')}${field('grade','학년')}${field('semester','학기')}${field('publisher','출판사')}${field('edition','개정판')}
+    ${field('title','교재명')}${field('grade','학년')}${field('semester','학기')}${field('publisher','출판사')}${field('series','시리즈')}${field('edition','개정판')}
     <label>기존 과정<select name="courseId">${textbookOption('','연결 안 함',book.courseId)}${courses.map(course=>textbookOption(course.id,course.name,book.courseId)).join('')}</select></label>
     <label>하루 기본 분량(쪽)<input name="dailyPages" type="number" min="1" max="30" required value="${Number(book.dailyPages||5)}"></label>
     <label>단계별 기본 분량<textarea name="stages" rows="2" placeholder="A=5\nB=4">${escapeHtml((book.stages||[]).map(stage=>stage.name+'='+stage.dailyPages).join('\n'))}</textarea></label>
@@ -427,6 +427,7 @@ function renderTextbookFiles(book){
     ${row.assetKind==='problems'?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="reviewTextbookPdf(this.dataset.id)">공작소에서 검수</button> <button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTextbookPage(this.dataset.id)">페이지 구조</button>`:''}
     ${textbookAutoAuditSource(row.id)?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTextbookAutoAudit(this.dataset.id)">자동 검수</button> <button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTextbookAutoAudit(this.dataset.id,true)">최근 검수 이력</button>`:''}
     ${row.assetKind==='problems'&&row.sourceUploaded&&!book.coverUpdatedAt?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="generateTextbookCover(this.dataset.id)">PDF 첫 쪽으로 표지 만들기</button>`:''}
+    ${row.assetKind==='teacher'&&row.sourceUploaded&&row.backgroundImportState==='archived'?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTeacherAnnotationReview(this.dataset.id)">정답 제거 검수</button>`:''}
     ${answers.includes(row)?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="loadTextbookMaterialCandidates(this.dataset.id)">저장한 후보 보기</button>`:''}</li>`).join('');
   const picker=(name,label,rows,required=false)=>`<label>${label} <select name="${name}" ${required?'required':''}>${textbookOption('',required?'선택':'연결 없이 검수','')}${rows.map(row=>textbookOption(row.id,row.fileName,'' )).join('')}</select></label>`;
   return `<ul class="textbook-file-list">${list||'<li>등록된 PDF가 없습니다.</li>'}</ul>${answers.length?`<form class="row textbook-fields" onsubmit="event.preventDefault();previewTextbookAnswers(this)">${picker('questionSource','학생용 문제 PDF',problems)}${picker('answerSource','정답·해설 자료',answers,true)}<button class="btn outline" ${textbookShelf.busy?'disabled':''}>정답·해설 후보 확인</button></form>`:''}`;
