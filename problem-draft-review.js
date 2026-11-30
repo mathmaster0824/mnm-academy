@@ -55,7 +55,7 @@ async function saveVerifiedPdfDraft(d,publicData){
     const keyData=key.data()||{}, keyPatch={};
     if(d.type!=='constructed'&&!String(keyData.answer||'').trim()&&!keyData.acceptedAnswers?.length){
       const answer=String(d.answer).trim();
-      Object.assign(keyPatch,{answer,acceptedAnswers:d.acceptedAnswers?.length?d.acceptedAnswers:[answer],explanation:d.explanation||'',sourceDraftId:d.id,answerSourceFile:d.answerSourceFile||'',answerSourcePage:d.answerSourcePage||null,answerLinkBasis:d.answerLinkBasis||''});
+      Object.assign(keyPatch,{answer,acceptedAnswers:d.acceptedAnswers?.length?d.acceptedAnswers:[answer],explanation:d.explanation||'',sourceDraftId:d.id,answerSourceFile:d.answerSourceFile||'',answerSourcePage:d.answerSourcePage||null,answerLinkBasis:d.answerLinkBasis||'',...(d.answerSourceId?{answerSourceId:d.answerSourceId}:{})});
     }
     if(d.explanation&&!keyData.teacherExplanation) keyPatch.teacherExplanation=d.explanation;
     if(d.explanationPhotos?.length) keyPatch.teacherExplanationPhotos=firebase.firestore.FieldValue.arrayUnion(...d.explanationPhotos);

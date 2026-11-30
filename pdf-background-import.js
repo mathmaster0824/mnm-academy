@@ -23,12 +23,12 @@ function showPdfAuditText(id){
   el.innerHTML='<p>아래 내용을 전체 선택해 복사할 수 있습니다. 파일 저장이 되면 이 방법은 필요 없습니다.</p><textarea readonly rows="8" style="width:100%;"></textarea>';
   el.querySelector('textarea').value=state.text;
 }
-function renderPdfBackgroundJobs(){
-  const labels={uploading:'업로드 미완료',queued:'업로드 완료 · 서버 대기',processing:'서버에서 처리 중',ready:'분할 완료 · 초안 반영 중',imported:'공작소 초안에 반영 완료',error:'일부 페이지 확인 필요'};
-  const rows=pdfBackgroundState.jobs.map(j=>`<div style="padding:10px 0;border-top:1px solid #e4dfd3"><b>${escapeHtml(j.fileName)}</b><div>${labels[j.status]||escapeHtml(j.status)} · 업로드 ${j.uploadedPages.length}/${j.pageCount}쪽 · 처리 ${j.donePages.length}/${j.pageCount}쪽${j.status==='processing'&&j.currentPage?` (${j.currentPage}쪽 작업 중)`:''} · ${j.problemCount}문항${j.failedPages.length?` · 실패 ${j.failedPages.map(Number).join(', ')}쪽`:''}</div>${j.donePages.length?`<button class="btn outline" ${pdfAuditExports.get(j.id)?.status==='loading'?'disabled':''} onclick="exportPdfBackgroundAudit('${j.id}')">${pdfAuditExports.get(j.id)?.status==='loading'?'검증자료 준비 중…':'검증자료 저장'}</button>${renderPdfAuditExport(j.id)}`:''}${j.error?`<div style="color:#b5473d">${escapeHtml(j.error)}</div>`:''}${j.status==='uploading'?`<button class="btn outline" onclick="resumePdfBackgroundUpload('${j.id}')" ${!j.sourceUploaded||pdfBackgroundState.uploading?'disabled':''}>업로드 이어하기</button><small> 원본 전송이 중단됐다면 같은 PDF를 다시 선택하세요. 이미 보낸 부분은 이어 올립니다.</small>`:''}${j.status==='error'?`<button class="btn outline" onclick="retryPdfBackgroundJob('${j.id}')">실패한 페이지만 재시도</button>`:''}${j.status==='ready'?`<button class="btn outline" onclick="importPdfBackgroundResult('${j.id}').catch(pdfBackgroundShowError)">완료 결과 다시 반영</button>`:''}</div>`).join('');
+function renderPdfBackgroundJobs(textbookId=''){
+  const labels={uploading:'업로드 미완료',queued:'업로드 완료 · 서버 대기',processing:'서버에서 처리 중',ready:'분할 완료 · 초안 반영 중',imported:'공작소 초안에 반영 완료',error:'일부 페이지 확인 필요',archived:'정답 PDF 보관 완료'};
+  const rows=pdfBackgroundState.jobs.filter(j=>!textbookId||j.textbookId===textbookId).map(j=>`<div style="padding:10px 0;border-top:1px solid #e4dfd3"><b>${escapeHtml(j.fileName)}</b><div>${labels[j.status]||escapeHtml(j.status)}${j.assetKind==='answers'?(j.sourceUploaded?' · 원본 보관됨':' · 원본 전송 대기'):` · 업로드 ${j.uploadedPages.length}/${j.pageCount}쪽 · 처리 ${j.donePages.length}/${j.pageCount}쪽${j.status==='processing'&&j.currentPage?` (${j.currentPage}쪽 작업 중)`:''} · ${j.problemCount}문항`}${j.failedPages.length?` · 실패 ${j.failedPages.map(Number).join(', ')}쪽`:''}</div>${j.donePages.length?`<button class="btn outline" ${pdfAuditExports.get(j.id)?.status==='loading'?'disabled':''} onclick="exportPdfBackgroundAudit('${j.id}')">${pdfAuditExports.get(j.id)?.status==='loading'?'검증자료 준비 중…':'검증자료 저장'}</button>${renderPdfAuditExport(j.id)}`:''}${j.error?`<div style="color:#b5473d">${escapeHtml(j.error)}</div>`:''}${j.status==='uploading'?`<button class="btn outline" onclick="resumePdfBackgroundUpload('${j.id}')" ${!j.sourceUploaded||pdfBackgroundState.uploading?'disabled':''}>업로드 이어하기</button><small> 원본 전송이 중단됐다면 같은 PDF를 다시 선택하세요. 이미 보낸 부분은 이어 올립니다.</small>`:''}${j.status==='error'?`<button class="btn outline" onclick="retryPdfBackgroundJob('${j.id}')">실패한 페이지만 재시도</button>`:''}${j.status==='ready'?`<button class="btn outline" onclick="importPdfBackgroundResult('${j.id}').catch(pdfBackgroundShowError)">완료 결과 다시 반영</button>`:''}</div>`).join('');
   return `<div style="padding:12px;border:1px solid #e4dfd3;border-radius:10px;margin-top:12px;font-size:12px;line-height:1.8"><b>PDF 서버 작업</b> <button class="btn outline" onclick="refreshPdfBackgroundJobs(true)">진행 확인</button><div>‘업로드 완료’ 이후에는 화면을 닫아도 분할 작업이 계속됩니다. 다시 접속하면 완료 결과가 공작소 초안으로 반영됩니다.</div>${pdfBackgroundState.schedulerReady===false?'<div style="color:#b5473d">서버 예약 실행이 준비되지 않았습니다. 작업은 보관되며 서버 설정 확인이 필요합니다.</div>':''}${pdfBackgroundState.error?`<div style="color:#b5473d">${escapeHtml(pdfBackgroundState.error)}</div>`:''}${rows||'<div>등록된 서버 작업이 없습니다. 진행 확인을 눌러주세요.</div>'}${pdfBackgroundState.cursor?'<button class="btn outline" onclick="refreshPdfBackgroundJobs(true,true)">이전 작업 더 보기</button>':''}</div>`;
 }
-function paintPdfBackgroundJobs(){const el=document.getElementById('pdfBackgroundJobs');if(el)el.innerHTML=renderPdfBackgroundJobs();}
+function paintPdfBackgroundJobs(){const el=document.getElementById('pdfBackgroundJobs');if(el)el.innerHTML=renderPdfBackgroundJobs(el.dataset.textbookId||'');}
 function pdfBackgroundShowError(e){pdfBackgroundState.error=e?.message||String(e);pdfBackgroundMessage('확인 필요 · '+pdfBackgroundState.error);paintPdfBackgroundJobs();}
 async function refreshPdfBackgroundJobs(manual=false,more=false){
   if(pdfBackgroundState.loading||session?.mode!=='director')return;
@@ -37,7 +37,14 @@ async function refreshPdfBackgroundJobs(manual=false,more=false){
     const data=await pdfBackgroundApi(more&&pdfBackgroundState.cursor?'?cursor='+encodeURIComponent(pdfBackgroundState.cursor):'');
     const jobs=more?[...pdfBackgroundState.jobs,...data.jobs]:data.jobs;
     pdfBackgroundState.jobs=[...new Map(jobs.map(j=>[j.id,j])).values()];pdfBackgroundState.cursor=data.cursor;pdfBackgroundState.schedulerReady=data.schedulerReady;pdfBackgroundState.error='';paintPdfBackgroundJobs();
-    for(const job of pdfBackgroundState.jobs)if(job.status==='ready')await importPdfBackgroundResult(job.id);
+    const failures=[];
+    for(const job of pdfBackgroundState.jobs){
+      try{
+        if(job.status==='ready')await importPdfBackgroundResult(job.id);
+        if(job.status==='archived'&&job.textbookId)await persistTextbookPdfSource(job);
+      }catch(error){failures.push(job.fileName+' · '+problemErrorText(error));}
+    }
+    if(failures.length)pdfBackgroundShowError(new Error(failures.join(' / ')));
   }catch(e){if(manual||pdfBackgroundState.jobs.length)pdfBackgroundShowError(e);}
   finally{pdfBackgroundState.loading=false;}
 }
@@ -95,16 +102,28 @@ async function backgroundIngestProblemPdf(file,options={}){
     const health=await fetch(PHOTO_API_BASE.replace(/\/$/,'')+'/health',{cache:'no-store'}).then(r=>r.json());
     if(!health.pdfBackgroundSupported)throw new Error('서버의 백그라운드 처리 수정 배포가 필요합니다. PDF를 처리하지 않았습니다.');
     if(!health.pdfMultipartSupported)throw new Error('대용량 PDF 전송용 서버 업데이트가 필요합니다. 파일을 직접 나누실 필요는 없습니다.');
+    const textbookId=options.textbookId||'',assetKind=textbookId?(options.assetKind||'problems'):'';
+    if(textbookId&&!health.textbookShelfSupported)throw new Error('교재 서재를 지원하는 서버가 필요합니다. PDF는 전송되지 않았습니다.');
     pdfBackgroundMessage('업로드 준비 중 · 이 단계가 끝날 때까지 화면을 유지해주세요.');
-    const fileHash=await pdfSourceFingerprint(file),pdfjs=await loadMnmPdfJs(),bytes=new Uint8Array(await file.arrayBuffer());
+    const fileHash=options.fileHash||await pdfSourceFingerprint(file),pdfjs=await loadMnmPdfJs(),bytes=new Uint8Array(await file.arrayBuffer());
     pdf=await pdfjs.getDocument({data:bytes,cMapUrl:PROBLEM_PDF_CMAP_URL,cMapPacked:true}).promise;
     const sourceMeta={...problemPdfSourceMeta(file.name),...options.sourceMeta};
-    const answerMap=options.answerMap instanceof Map?options.answerMap:await problemPdfExtractAnswerCandidates(pdf);
-    let {job}=await pdfBackgroundPost('',{fileHash,fileName:file.name,pageCount:pdf.numPages,sourceMeta,answerMap:[...answerMap]});
+    const answerMap=options.answerMap instanceof Map?options.answerMap:await problemPdfExtractAnswerCandidates(pdf,{answerDocument:assetKind==='answers'});
+    let {job}=await pdfBackgroundPost('',{fileHash,fileName:file.name,pageCount:pdf.numPages,sourceMeta,answerMap:[...answerMap],...(textbookId?{textbookId,assetKind}:{})});
+    if(textbookId)await persistTextbookPdfSource(job,sourceMeta);
     if(job.status!=='uploading'){
-      pdfBackgroundMessage('이미 등록된 PDF입니다. 기존 서버 작업과 결과를 사용합니다.');await refreshPdfBackgroundJobs(true);return;
+      pdfBackgroundMessage('이미 등록된 PDF입니다. 기존 서버 작업과 결과를 사용합니다.');await refreshPdfBackgroundJobs(true);return job;
     }
-    if(!job.sourceUploaded)await uploadPdfOriginalParts(file,job.id);
+    if(!job.sourceUploaded){
+      await uploadPdfOriginalParts(file,job.id);
+      if(textbookId)await persistTextbookPdfSource({...job,sourceUploaded:true},sourceMeta);
+    }
+    if(assetKind==='answers'){
+      ({job}=await pdfBackgroundPost('/'+job.id+'/start'));
+      await persistTextbookPdfSource(job,sourceMeta);
+      await refreshPdfBackgroundJobs(true);
+      return job;
+    }
     const {plans,pages}=await problemPdfPlanDocument(pdf,(n,total)=>pdfBackgroundMessage(`업로드 준비 ${n}/${total}쪽 · 아직 화면을 닫지 마세요.`));
     const {regions,useText}=await problemPdfSplitByText(pages,plans);
     const uploaded=new Set(job.uploadedPages);
@@ -116,9 +135,11 @@ async function backgroundIngestProblemPdf(file,options={}){
       const form=new FormData();form.append('file',image.blob,`page-${n}.png`);form.append('meta',JSON.stringify({width:image.width,height:image.height,answerPage:plan.isAnswerPage,regions:pageRegions}));
       await pdfBackgroundApi('/'+job.id+'/pages/'+n,{method:'POST',body:form});uploaded.add(n);
     }
-    await pdfBackgroundPost('/'+job.id+'/start');
+    ({job}=await pdfBackgroundPost('/'+job.id+'/start'));
+    if(textbookId)await persistTextbookPdfSource(job,sourceMeta);
     pdfBackgroundMessage('업로드 완료 · 서버에서 처리합니다. 이제 화면을 닫아도 됩니다. 다시 접속하면 결과를 확인할 수 있습니다.');
     await refreshPdfBackgroundJobs(true);
+    return job;
   }catch(e){pdfBackgroundShowError(e);await refreshPdfBackgroundJobs();throw e;}
   finally{pdfBackgroundState.uploading=false;if(pdf)await pdf.destroy().catch(()=>{});paintPdfBackgroundJobs();}
 }
@@ -126,7 +147,7 @@ async function resumePdfBackgroundUpload(id){
   try{
     const info=await pdfBackgroundApi('/'+id+'/resume');
     const blob=await pdfBackgroundApi('/'+id+'/source',{binary:true});
-    await backgroundIngestProblemPdf(new File([blob],info.fileName,{type:'application/pdf'}),{sourceMeta:info.sourceMeta,answerMap:new Map(info.answerMap)});
+    await backgroundIngestProblemPdf(new File([blob],info.fileName,{type:'application/pdf'}),{sourceMeta:info.sourceMeta,answerMap:new Map(info.answerMap),textbookId:info.textbookId,assetKind:info.assetKind});
   }catch(e){pdfBackgroundShowError(e);}
 }
 async function retryPdfBackgroundJob(id){try{await pdfBackgroundPost('/'+id+'/retry');await refreshPdfBackgroundJobs(true);}catch(e){pdfBackgroundShowError(e);}}
@@ -134,7 +155,7 @@ async function importPdfBackgroundResult(id){
   if(pdfBackgroundState.importing.has(id))return;pdfBackgroundState.importing.add(id);
   try{
     let data=await pdfBackgroundApi('/'+id+'/result');const sourceId='pdfjob_'+id,srcRef=fsdb.collection('problemSources').doc(sourceId),now=new Date().toISOString(),answers=new Map(data.answerMap||[]),meta=data.sourceMeta||{};
-    const source={title:data.job.fileName.replace(/\.pdf$/i,''),fileName:data.job.fileName,fileHash:data.job.fileHash||'',sourceType:'pdf',pageCount:data.job.pageCount,problemCount:data.job.problemCount,unsegmentedPages:data.job.unsegmentedPages||[],...meta,ingestMethod:'server-background-v1',backgroundJobId:id,backgroundImportState:'writing',createdAt:now};
+    const source={title:data.job.fileName.replace(/\.pdf$/i,''),fileName:data.job.fileName,fileHash:data.job.fileHash||'',sourceType:'pdf',pageCount:data.job.pageCount,problemCount:data.job.problemCount,unsegmentedPages:data.job.unsegmentedPages||[],...meta,ingestMethod:'server-background-v1',backgroundJobId:id,backgroundImportState:'writing',createdAt:now,...(data.job.textbookId?{textbookId:data.job.textbookId,assetKind:'problems'}:{})};
     // Count repeated printed numbers across the entire PDF before suggesting answers.
     const problems=[...data.problems];
     while(data.nextPage){data=await pdfBackgroundApi('/'+id+'/result?from='+data.nextPage);problems.push(...data.problems);}
@@ -156,11 +177,12 @@ async function importPdfBackgroundResult(id){
         }
       });
     }
-    await srcRef.set({backgroundImportState:'complete',backgroundImportedAt:now},{merge:true});
+    await srcRef.set({backgroundImportState:'complete',backgroundImportedAt:now,problemCount:source.problemCount,unsegmentedPages:source.unsegmentedPages,unmatchedAnswerKeys:source.unmatchedAnswerKeys,...(source.textbookId?{sourceUploaded:true}:{})},{merge:true});
     await pdfBackgroundPost('/'+id+'/imported');
     const job=pdfBackgroundState.jobs.find(j=>j.id===id);if(job)job.status='imported';
     pdfBackgroundMessage(`${data.job.fileName} · ${data.job.problemCount}문항을 공작소 검토 초안에 반영했습니다.`);paintPdfBackgroundJobs();
-    problemStore.ingest.loaded=false;await loadProblemIngestQueue();
+    problemStore.ingest.loaded=false;if(!source.textbookId||currentView==='problemWorkshop')await loadProblemIngestQueue();
+    if(source.textbookId&&typeof refreshTextbookShelfSources==='function')await refreshTextbookShelfSources();
   }finally{pdfBackgroundState.importing.delete(id);}
 }
 window.addEventListener('beforeunload',e=>{if(pdfBackgroundState.uploading){e.preventDefault();e.returnValue='';}});

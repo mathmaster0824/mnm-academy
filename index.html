@@ -1067,6 +1067,7 @@ async function logout(){
   clearViewListeners();
   loadedViewData.clear();
   const wasStudent = session && session.mode==='student';
+  clearTextbookShelf();
   session = null;
   try{ localStorage.removeItem('mnm_session'); }catch(e){}
   document.getElementById('appShell').style.display='none';
@@ -1291,6 +1292,7 @@ const DIRECTOR_NAV = [
   {id:'kmmMakeup', label:'KMM 보강', icon:'📐', group:'오늘의 관리'},
   {id:'weekendStudy', label:'주말학습', icon:'🌙', group:'오늘의 관리'},
   {id:'problemWorkshop', label:'문제공작소', icon:'🛠️', group:'자료'},
+  {id:'textbookShelf', label:'교재 서재', icon:'📖', group:'자료'},
   {id:'bookTracker', label:'완북공작소', icon:'📘', group:'자료'},
   {id:'problemRepo', label:'문제저장소', icon:'🧩', group:'자료'},
   {id:'examMaker', label:'시험지 만들기', icon:'📝', group:'자료'},
@@ -2257,6 +2259,7 @@ function renderInner(){
       case 'curriculum': html+=renderCurriculum(); break;
       case 'videolib': html+=renderVideoLib(); break;
       case 'problemWorkshop': html+=renderProblemWorkshopPage(); break;
+      case 'textbookShelf': html+=renderTextbookShelf(); break;
       case 'bookTracker': html+=typeof renderBookTracker==='function'?renderBookTracker():'완북공작소 로딩 중'; break;
       case 'problemRepo': html+=renderProblemRepository(); break;
       case 'examMaker': html+=renderExamMaker(); break;
@@ -9293,7 +9296,7 @@ async function loadProblemIngestQueue(reset=true){
     if(!reset&&ing.lastDoc) query=query.startAfter(ing.lastDoc);
     const [srcSnap,draftSnap]=await Promise.all([reset?fsdb.collection('problemSources').get():null,query.limit(pageSize).get()]);
     if(ing.sourceFilter!==sourceId) return;
-    if(srcSnap) ing.sources=srcSnap.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||'')));
+    if(srcSnap) ing.sources=srcSnap.docs.map(d=>({id:d.id,...d.data()})).filter(row=>row.assetKind!=='answers').sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||'')));
     const rows=draftSnap.docs.map(d=>({id:d.id,...d.data()}));
     ing.drafts=reset?rows:[...ing.drafts,...rows];
     ing.lastDoc=draftSnap.docs.at(-1)||null;ing.hasMore=draftSnap.size===pageSize;
@@ -10965,11 +10968,13 @@ function problemPdfJoinAnswerCells(cells){
   }
   return out.trim();
 }
-function problemPdfExtractAnswerPairsFromItems(items){
+function problemPdfExtractAnswerPairsFromItems(items,{detectConflicts=false}={}){
   const out=new Map(), rows=problemPdfGroupAnswerRows(items);
   const setPair=(no,ans,confidence,method)=>{
     const key=problemPdfAnswerNoKey(no), answer=problemPdfCleanAnswerText(ans);
-    if(!key||!answer||out.has(key)) return;
+    if(!key||!answer)return;
+    const existing=out.get(key);
+    if(existing){if(detectConflicts&&existing.answer!==answer)existing.conflict=true;return;}
     out.set(key,{answer,confidence,method,basis:`정답표 문항번호 ${key}`});
   };
   // 대표 문항: 정답표의 '유형01 대표 | ④' → 식별자 '유형01-대표'. 같은 유형 번호가 다른 답으로 두 번 나오면 추측하지 않고 충돌로 둔다.
@@ -11061,7 +11066,7 @@ function problemPdfInferType(rawText,answerCandidate){
   if(/증명하시오|서술하시오|이유를\s*쓰시오/.test(t)) return 'constructed';
   return 'short';
 }
-function problemPdfExtractQuickAnswerPairsFromItems(items){
+function problemPdfExtractQuickAnswerPairsFromItems(items,{detectConflicts=false}={}){
   const out=new Map(), rows=problemPdfGroupAnswerRows(items), allItems=rows.flatMap(r=>r.items);
   const typeHeads=[];
   for(const row of rows){
@@ -11075,6 +11080,8 @@ function problemPdfExtractQuickAnswerPairsFromItems(items){
   const put=(key,answer,basis,representative=false)=>{
     const clean=problemPdfCleanAnswerText(answer);
     if(!key||!clean) return;
+    const existing=out.get(key);
+    if(detectConflicts&&existing){if(existing.answer!==clean)existing.conflict=true;return;}
     const choice=/^[①②③④⑤]$/.test(clean);
     out.set(key,{answer:clean,confidence:choice?1:0.95,method:choice?'answer-table-choice':'answer-table-text',basis,representative});
   };
@@ -11121,7 +11128,7 @@ function problemPdfExtractQuickAnswerPairsFromItems(items){
   }
   return out;
 }
-async function problemPdfExtractAnswerCandidates(pdf){
+async function problemPdfExtractAnswerCandidates(pdf,{answerDocument=false}={}){
   const out=new Map();
   for(let n=1;n<=pdf.numPages;n++){
     const page=await pdf.getPage(n), tc=await page.getTextContent();
@@ -11133,11 +11140,13 @@ async function problemPdfExtractAnswerCandidates(pdf){
       h:it.height
     }));
     const pageText=items.map(x=>x.text).join(' ');
-    if(!problemPdfIsAnswerPageText(pageText,problemPdfAnswerTextLines(items))) continue;
-    const quickPairs=problemPdfExtractQuickAnswerPairsFromItems(items);
-    const pairs=quickPairs.size?quickPairs:problemPdfExtractAnswerPairsFromItems(items);
+    if(!answerDocument&&!problemPdfIsAnswerPageText(pageText,problemPdfAnswerTextLines(items))) continue;
+    const quickPairs=problemPdfExtractQuickAnswerPairsFromItems(items,{detectConflicts:answerDocument});
+    const pairs=quickPairs.size?quickPairs:problemPdfExtractAnswerPairsFromItems(items,{detectConflicts:answerDocument});
     for(const [key,val] of pairs.entries()){
-      if(!out.has(key)) out.set(key,{...val,answerPage:n});
+      const old=out.get(key);
+      if(!old)out.set(key,{...val,answerPage:n});
+      else if(answerDocument&&(old.answer!==val.answer||val.conflict))out.set(key,{...old,conflict:true});
     }
   }
   return out;
@@ -11480,6 +11489,12 @@ async function updateProblemDraftAnswer(id,value){
   const d=problemStore.ingest.drafts.find(x=>x.id===id); if(!d)return;
   if(session?.mode!=='director'||(problemIsPdfDraft(d)&&!problemDraftIsOpen(d))) return;
   const patch={answer,answerMethod:'director-review',answerConfidence:answer?1:0,answerNeedsRecheck:false,updatedAt:new Date().toISOString()};
+  const suggestion=d.answerSuggestion;
+  if(answer&&answer===suggestion?.value){
+    Object.assign(patch,{answerSourceFile:suggestion.fileName,answerSourcePage:suggestion.answerPage,answerLinkBasis:suggestion.basis,answerSourceId:suggestion.sourceId});
+  }else if(d.answerSourceId&&answer!==String(d.answer||'').trim()){
+    Object.assign(patch,{answerSourceFile:'',answerSourcePage:null,answerLinkBasis:'',answerSourceId:''});
+  }
   if(answer!==String(d.answer||'').trim()||(problemIsPdfDraft(d)&&!problemAnswerVerified(d))) patch.acceptedAnswers=answer?[answer]:[];
   const next={...d,...patch}; patch.confidence=problemDraftConfidence(next); patch.status=problemDraftStatus(next);
   try{
@@ -11554,7 +11569,7 @@ ${currentSubState._problemAiDetail?.[d.id]?`<div style="margin-top:8px;padding:1
   <div><b>AI 모델 자신감</b> · ${Math.round(Number(d.analysis?.confidence||0)*100)}% <span style="color:#8a8674;">(참고값)</span></div>
   ${!problemAiQuality(d).valid?`<div style="margin-top:5px;color:#a56b25;"><b>자동 검토사유</b> · ${escapeHtml(problemAiQuality(d).issues.join(' · '))}</div>`:''}
 </div>`:''}`:''}
-<div class="row" style="gap:10px;flex-wrap:wrap;margin:9px 0;padding:8px;background:#faf8f2;border-radius:7px;font-size:11px;"><b>문항 표시</b>${d.materialKind==='exam'?'<span class="badge">기출 · 시험지에서 자동 지정</span>':`<label><input type="checkbox" ${d.pastExam||d.isPastExam?'checked':''} onchange="updateProblemDraftTag('${d.id}','past',this.checked)"> 기출</label>`}<label><input type="checkbox" ${d.majorQuestion||d.isKeyProblem?'checked':''} onchange="updateProblemDraftTag('${d.id}','major',this.checked)"> 주요문항</label><label><input type="checkbox" ${d.isFrequent?'checked':''} onchange="updateProblemDraftTag('${d.id}','frequent',this.checked)"> 빈출</label></div>${renderProblemWorkshopClassificationEditor(d)}<label style="display:block;font-size:11px;margin-top:9px;">정답 ${d.answerMethod==='answer-table-choice'?'<span class="badge green">정답표 자동연결</span>':'<span class="badge yellow">확인 필요</span>'}<div class="row" style="gap:6px;margin-top:4px;"><input value="${escapeHtml(d.answer||'')}" placeholder="정답 확인" aria-label="검토 정답" style="max-width:180px;" ${problemDraftIsOpen(d)?'':'disabled'}><button class="btn sm outline" data-draft="${escapeHtml(d.id)}" ${problemDraftIsOpen(d)?'':'disabled'} onclick="updateProblemDraftAnswer(this.dataset.draft,this.previousElementSibling.value)">정답 확인 저장</button></div></label>${renderProblemDraftReviewActions(d)}${miss.length?`<div style="font-size:11px;color:#a56b25;margin-top:7px;">검토필요 · ${miss.map(escapeHtml).join(' · ')}</div>`:`<div style="font-size:11px;color:#4f7a52;margin-top:7px;">필수항목 확인 완료</div>`}${problemDraftStatus(d)==='ready'?`<button class="btn sm gold" style="margin-top:8px;" onclick="saveProblemDraft('${d.id}')">문제저장소에 저장</button>`:''}</div></div></div>`}).join(''):'<div class="empty">현재 조건의 수집 초안이 없어요.</div>'}${ing.hasMore?`<button class="btn outline" onclick="loadProblemIngestQueue(false)" ${ing.loading?'disabled':''}>다음 초안 더 불러오기</button>` : ''}</div>`;
+<div class="row" style="gap:10px;flex-wrap:wrap;margin:9px 0;padding:8px;background:#faf8f2;border-radius:7px;font-size:11px;"><b>문항 표시</b>${d.materialKind==='exam'?'<span class="badge">기출 · 시험지에서 자동 지정</span>':`<label><input type="checkbox" ${d.pastExam||d.isPastExam?'checked':''} onchange="updateProblemDraftTag('${d.id}','past',this.checked)"> 기출</label>`}<label><input type="checkbox" ${d.majorQuestion||d.isKeyProblem?'checked':''} onchange="updateProblemDraftTag('${d.id}','major',this.checked)"> 주요문항</label><label><input type="checkbox" ${d.isFrequent?'checked':''} onchange="updateProblemDraftTag('${d.id}','frequent',this.checked)"> 빈출</label></div>${renderProblemWorkshopClassificationEditor(d)}<div data-answer-review>${renderTextbookAnswerSuggestion(d)}<label style="display:block;font-size:11px;margin-top:9px;">정답 ${d.answerMethod==='answer-table-choice'?'<span class="badge green">정답표 자동연결</span>':'<span class="badge yellow">확인 필요</span>'}<div class="row" style="gap:6px;margin-top:4px;"><input value="${escapeHtml(d.answer||'')}" placeholder="정답 확인" aria-label="검토 정답" data-verified-answer style="max-width:180px;" ${problemDraftIsOpen(d)?'':'disabled'}><button class="btn sm outline" data-draft="${escapeHtml(d.id)}" ${problemDraftIsOpen(d)?'':'disabled'} onclick="updateProblemDraftAnswer(this.dataset.draft,this.previousElementSibling.value)">정답 확인 저장</button></div></label></div>${renderProblemDraftReviewActions(d)}${miss.length?`<div style="font-size:11px;color:#a56b25;margin-top:7px;">검토필요 · ${miss.map(escapeHtml).join(' · ')}</div>`:`<div style="font-size:11px;color:#4f7a52;margin-top:7px;">필수항목 확인 완료</div>`}${problemDraftStatus(d)==='ready'?`<button class="btn sm gold" style="margin-top:8px;" onclick="saveProblemDraft('${d.id}')">문제저장소에 저장</button>`:''}</div></div></div>`}).join(''):'<div class="empty">현재 조건의 수집 초안이 없어요.</div>'}${ing.hasMore?`<button class="btn outline" onclick="loadProblemIngestQueue(false)" ${ing.loading?'disabled':''}>다음 초안 더 불러오기</button>` : ''}</div>`;
 }
 
 function problemText(p){ return p?.problemText || p?.text || p?.stem || p?.title || ''; }
@@ -12624,8 +12639,9 @@ function renderMonthlyReports(){
 initFirebase();
 </script>
 <script src="problem-draft-review.js"></script>
-<script src="pdf-background-import.js?v=2026-11-30-audit"></script>
+<script src="pdf-background-import.js?v=2026-11-30-textbooks"></script>
 <script src="problem-pdf-audit.js"></script>
+<script src="textbook-shelf.js"></script>
 <script src="book-tracker.js?v=20261126-6"></script>
 </body>
 </html>

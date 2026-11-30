@@ -1,0 +1,304 @@
+/* Integration test with synthetic PDFs and a demo Firestore project.
+ * Requires Playwright, firebase (compat), @firebase/rules-unit-testing, Miniflare, PDF.js 4.10.38,
+ * and a running Firestore Emulator. Run from the repo root.
+ */
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const os = require('node:os');
+const { chromium } = require('playwright');
+const { Miniflare } = require('miniflare');
+const { initializeTestEnvironment, assertFails } = require('@firebase/rules-unit-testing');
+const { createMockUserToken } = require('@firebase/util');
+
+const projectId = 'demo-mnm-textbooks';
+const firestore = '127.0.0.1:' + (process.env.MNM_FIRESTORE_PORT || '18181');
+const fixture = name => path.join(__dirname, 'fixtures', name);
+const workerHost = 'https://mnm-photo-api.jihagondu.workers.dev';
+const appHost = 'http://' + firestore;
+const pdfDir = process.env.PDFJS_DIST_DIR || path.join(path.dirname(require.resolve('pdfjs-dist/package.json')), 'build');
+const firebaseDir = path.dirname(require.resolve('firebase/package.json'));
+const authHeaders = token => ({Authorization: 'Bearer ' + token});
+let count = 0;
+function check(label, ok, detail) {
+  assert.ok(ok, label + (detail ? ' · ' + detail : ''));
+  console.log('PASS ' + ++count + ' ' + label);
+}
+function pdfAnswerTable() {
+  const text = 'BT /F1 14 Tf 60 710 Td (1. 7) Tj 0 -30 Td (2. 1/2) Tj 0 -30 Td (3. \\(1, 2\\)) Tj ET';
+  const objs = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 780] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    '<< /Length ' + text.length + ' >>\nstream\n' + text + '\nendstream',
+  ];
+  let output = '%PDF-1.4\n', offsets = [];
+  for (const [i, obj] of objs.entries()) {
+    offsets.push(output.length);
+    output += (i + 1) + ' 0 obj\n' + obj + '\nendobj\n';
+  }
+  return Buffer.from(output + 'xref\n0 6\n0000000000 65535 f \n' +
+    offsets.map(offset => String(offset).padStart(10, '0') + ' 00000 n \n').join('') +
+    'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n' + output.length + '\n%%EOF\n');
+}
+
+(async () => {
+  const rules = await fs.readFile('firestore.rules', 'utf8');
+  const director = rules.match(/request\.auth\.uid == '([^']+)'/)[1];
+  const student = 'test-student-uid';
+  const [host, port] = firestore.split(':');
+  const env = await initializeTestEnvironment({projectId, firestore:{host,port:Number(port),rules}});
+  const storage = await fs.mkdtemp(path.join(os.tmpdir(), 'mnm-textbook-r2-'));
+  const iat = Math.floor(Date.now()/1000);
+  const token = createMockUserToken({sub:director,iat}, projectId);
+  const stuToken = createMockUserToken({sub:student,iat}, projectId);
+  let worker, browser, page;
+  let aiCalls = 0;
+  const startWorker = () => new Miniflare({
+    modules:true, scriptPath:'worker/mnm-photo-api.js', compatibilityDate:'2026-01-01',
+    r2Buckets:['PHOTOS'], r2Persist:storage, bindings:{FIREBASE_PROJECT_ID:projectId},
+    outboundService:async request => {
+      const url = new URL(request.url);
+      if (url.origin !== 'https://firestore.googleapis.com' || !url.pathname.startsWith('/v1/projects/'+projectId+'/')) {
+        aiCalls++;
+        return new Response('External requests disabled', {status:503});
+      }
+      return fetch('http://' + firestore + url.pathname, {headers:request.headers});
+    },
+  });
+  const request = async (pathname, auth=token, method='GET', body) => {
+    const url=workerHost+pathname,headers=auth?authHeaders(auth):{};
+    if(body instanceof FormData){
+      const encoded=new Request(url,{method,body});
+      headers['Content-Type']=encoded.headers.get('Content-Type');
+      body=await encoded.arrayBuffer();
+    }
+    return worker.dispatchFetch(url,{method,headers,body});
+  };
+  const post = async (pathname, body) => {
+    const response = await request(pathname,token,'POST',typeof body==='object' && !Buffer.isBuffer(body)?JSON.stringify(body):body);
+    const result = await response.json();
+    assert.ok(response.ok, JSON.stringify(result));
+    return result;
+  };
+  const tick = async () => {
+    const result = await (await worker.getWorker()).scheduled();
+    assert.equal(result.outcome,'ok');
+  };
+  async function openBrowser() {
+    const context = await browser.newContext({acceptDownloads:true, serviceWorkers:'block'});
+    const tab = await context.newPage();
+    tab.on('console', msg => {if (msg.type()==='error' && !msg.text().startsWith('Failed to load resource')) console.error(msg.text());});
+    tab.on('pageerror',error=>console.error('Browser error:',error));
+    await tab.route('**/*',async route => {
+      const req = route.request(), url = new URL(req.url()), filename = path.basename(url.pathname);
+      if (url.origin === appHost && (url.pathname === '/index.html' || /^[a-z0-9.-]+\.js$/.test(filename))) {
+        let body = await fs.readFile(filename,'utf8');
+        if(filename==='index.html') body = body.replace('firebase.initializeApp(firebaseConfig);',
+          'firebase.initializeApp({projectId:' + JSON.stringify(projectId) + '});').replace('const fsdb = firebase.firestore();',
+          'const fsdb=firebase.firestore(); fsdb.useEmulator("127.0.0.1",' + port + ',{mockUserToken:{sub:' + JSON.stringify(director) + '}});');
+        return route.fulfill({contentType:filename.endsWith('.js')?'application/javascript':'text/html',body});
+      }
+      if (url.host==='www.gstatic.com' && filename.startsWith('firebase-')) {
+        const body = filename === 'firebase-auth-compat.js' ?
+          'firebase.auth=()=>({onAuthStateChanged:()=>()=>{},currentUser:{getIdToken:async()=>' + JSON.stringify(token) + '}});' :
+          await fs.readFile(path.join(firebaseDir,filename),'utf8');
+        return route.fulfill({contentType:'application/javascript',body});
+      }
+      if (url.host==='cdnjs.cloudflare.com' && /^pdf\.(worker\.)?min\.mjs$/.test(filename)) {
+        return route.fulfill({contentType:'application/javascript',headers:{'access-control-allow-origin':'*'},path:path.join(pdfDir,filename)});
+      }
+      if (url.host==='cdn.jsdelivr.net' && filename.endsWith('.bcmap')) {
+        return route.fulfill({headers:{'access-control-allow-origin':'*'},path:path.join(pdfDir,'../cmaps',filename)});
+      }
+      if (url.origin===workerHost) {
+        const response=await worker.dispatchFetch(req.url(),{method:req.method(),headers:req.headers(),body:req.postDataBuffer()||undefined});
+        return route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:Buffer.from(await response.arrayBuffer())});
+      }
+      if (url.host===firestore) return route.continue();
+      return route.abort();
+    });
+    await tab.goto(appHost+'/index.html');
+    await tab.evaluate(() => {
+      session={mode:'director'};
+      document.getElementById('loadingScreen').style.display='none';
+      document.getElementById('appShell').style.display='block';
+      goto('textbookShelf');
+    });
+    await tab.locator('#textbookShelfCards').waitFor();
+    await tab.waitForFunction(() => textbookShelf.loaded || textbookShelf.error);
+    assert.equal(await tab.evaluate(()=>textbookShelf.error),'');
+    return tab;
+  }
+  const waitUpload = tab => tab.waitForFunction(() => !textbookShelf.busy);
+  try {
+    await env.clearFirestore();
+    await env.withSecurityRulesDisabled(async ctx => {
+      const db=ctx.firestore();
+      await Promise.all([
+        db.doc('studentSessions/'+student).set({studentId:'synthetic-student',code:'42',pin:'1234'}),
+        db.doc('studentCodes/42').set({studentId:'synthetic-student',status:'active'}),
+        db.doc('studentPins/42').set({pin:'1234'}),
+        db.doc('students/synthetic-student').set({name:'합성 학생'}),
+        db.doc('problems/legacy001').set({problemNo:'1',solutionAssetIds:['handwriting001']}),
+        db.doc('solutionPhotos/handwriting001').set({problemId:'legacy001'}),
+      ]);
+    });
+    const owner=env.authenticatedContext(director).firestore(), kid=env.authenticatedContext(student).firestore(), anon=env.unauthenticatedContext().firestore();
+    worker=startWorker();
+    await tick();
+    browser=await chromium.launch({args:['--no-sandbox','--no-proxy-server'],...(process.env.MNM_CHROMIUM?{executablePath:process.env.MNM_CHROMIUM}:{})});
+    page=await openBrowser();
+    await page.getByRole('button',{name:'교재 등록',exact:true}).click();
+    for(const [label,value] of Object.entries({교재명:'합성 교재',학년:'중2',학기:'1학기',출판사:'검증 출판',개정판:'2026', '단계별 기본 분량':'A=5\nB=4'})){
+      await page.locator('form').getByLabel(label,{exact:true}).fill(value);
+    }
+    await page.getByRole('button',{name:'교재 정보 저장'}).click();
+    await waitUpload(page);
+    assert.equal(await page.evaluate(()=>textbookShelf.error),'');
+    await page.getByRole('button',{name:/합성 교재/}).waitFor();
+    const books = await owner.collection('textbooks').get(), bookId=books.docs[0]?.id;
+    check('브라우저 교재 등록을 Firestore에서 읽음', books.size===1 && books.docs[0].data().stages[1].dailyPages===4);
+    const cover = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XvHsAAAAASUVORK5CYII=','base64');
+    await page.getByLabel('표지 이미지').setInputFiles({name:'cover.png',mimeType:'image/png',buffer:cover});
+    await page.waitForFunction(() => document.querySelector('[data-textbook-cover]')?.naturalWidth>0);
+    check('비공개 표지 업로드와 브라우저 표시', (await owner.doc('textbooks/'+bookId).get()).data().coverUpdatedAt);
+
+    await page.getByLabel('문제 PDF 일괄 등록').setInputFiles([fixture('sample-cid-ko-noanswer.pdf'),fixture('sample-scan.pdf')]);
+    await page.waitForFunction(() => textbookShelf.notice?.startsWith('2/2'),{},{timeout:30000});
+    const before = (await (await request('/pdf-imports')).json()).jobs;
+    check('일괄 등록을 두 R2 작업에 큐잉',before.length===2 && before.every(job=>job.status==='queued'));
+    await page.context().close();
+    await worker.dispose();
+    worker=startWorker();
+    await tick();
+    const recovered = (await (await request('/pdf-imports')).json()).jobs;
+    check('브라우저 종료 및 R2 재시작 뒤 서버 작업 완료',recovered.every(job=>job.status==='ready'));
+    const scanJob=recovered.find(job=>job.fileName==='sample-scan.pdf'), txtJob=recovered.find(job=>job.fileName==='sample-cid-ko-noanswer.pdf');
+    check('이미지 전용 쪽이 분리 후보 없이 수동 검수에 남음',scanJob.problemCount===0&&scanJob.unsegmentedPages.length===1);
+    check('실제 PDF.js로 합성 텍스트 PDF 3문항 분리',txtJob.problemCount===3,JSON.stringify(txtJob));
+    page=await openBrowser();
+    await page.waitForFunction(() => textbookShelf.sources.length===2 && textbookShelf.sources.every(source=>source.backgroundImportState==='complete'),{},{timeout:30000});
+    const sourceId='pdfjob_'+txtJob.id;
+    const expected = await fs.readFile(fixture('sample-cid-ko-noanswer.pdf'));
+    const mediaResponse=await request('/pdf-imports/'+txtJob.id+'/source');
+    check('새 세션에서 비공개 PDF 원본 바이트가 같음',mediaResponse.status===200&&Buffer.from(await mediaResponse.arrayBuffer()).equals(expected));
+
+    await page.getByLabel('문제 PDF 일괄 등록').setInputFiles({name:'renamed.pdf',mimeType:'application/pdf',buffer:expected});
+    await page.waitForFunction(() => textbookShelf.notice?.startsWith('1/1'));
+    check('같은 PDF의 다른 파일명 재등록은 기존 ID 사용',(await (await request('/pdf-imports')).json()).jobs.length===2);
+    await page.locator('#textbookShelfFiles li').filter({hasText:'sample-cid-ko-noanswer.pdf'}).getByRole('button',{name:'페이지 구조'}).click();
+    await page.getByLabel('인쇄 교재 쪽').fill('17');
+    await page.getByLabel('단원',{exact:true}).fill('합성 단원');
+    await page.getByLabel('소단원',{exact:true}).fill('합성 소단원');
+    await page.getByLabel('학습 단계').selectOption('B');
+    await page.getByLabel('숙제 범위에서 PASS').check();
+    await page.getByRole('button',{name:'페이지 구조 저장'}).click();
+    await waitUpload(page);
+    const saved = (await owner.doc('problemSources/'+sourceId+'/pages/1').get()).data();
+    check('PDF 쪽과 인쇄 쪽, 단원, 단계, PASS가 함께 저장',saved.pdfPage===1&&saved.printedPage==='17'&&saved.stage==='B'&&saved.pass===true&&saved.subunit==='합성 소단원');
+
+    await page.getByLabel('정답 PDF 일괄 등록').setInputFiles({name:'answers.pdf',mimeType:'application/pdf',buffer:pdfAnswerTable()});
+    await page.waitForFunction(() => textbookShelf.sources.some(row=>row.backgroundImportState==='archived'));
+    await waitUpload(page);
+    const archived = (await (await request('/pdf-imports')).json()).jobs.find(job=>job.status==='archived');
+    check('정답 PDF는 R2에 보관되며 분리와 AI를 실행하지 않음',archived.uploadedPages.length===0 && aiCalls===0);
+    await page.locator('select[name=questionSource]').selectOption(sourceId);
+    await page.locator('select[name=answerSource]').selectOption('pdfjob_'+archived.id);
+    await page.getByRole('button',{name:'정답 후보 매칭'}).click();
+    await page.getByText('3문항 중 3건 매칭').waitFor();
+    await page.getByRole('button',{name:'검수 후보로 저장'}).click();
+    await waitUpload(page);
+    const drafts=(await owner.collection('problemDrafts').where('sourceId','==',sourceId).get()).docs;
+    const candidate=drafts.find(doc=>doc.data().answerSuggestion?.value==='1/2');
+    check('정답 후보와 입력 형식을 확인용으로만 저장',candidate?.data().answerSuggestion.format==='분수'&&!candidate.data().answer&&!(await owner.doc('problemKeys/'+candidate.id).get()).exists);
+    await page.locator('#textbookShelfFiles li').filter({hasText:'sample-cid-ko-noanswer.pdf'}).getByRole('button',{name:'공작소에서 검수'}).click();
+    const card=page.locator('[data-problem-draft]').filter({hasText:'1/2'});
+    await card.getByRole('button',{name:'입력란에 복사'}).click();
+    check('공작소에서 후보 복사는 DB 정답을 확정하지 않음',await card.getByLabel('검토 정답').inputValue()==='1/2'&&!(await candidate.ref.get()).data().answer);
+    await card.getByRole('button',{name:'정답 확인 저장'}).click();
+    await page.waitForFunction(id=>problemStore.ingest.drafts.find(d=>d.id===id)?.answerMethod==='director-review',candidate.id);
+    check('원장 확정에 정답 PDF 출처 저장',(await candidate.ref.get()).data().answerSourceId==='pdfjob_'+archived.id);
+    check('기존 문항과 자필 풀이 ID 보존',(await owner.doc('problems/legacy001').get()).data().solutionAssetIds[0]==='handwriting001'&&(await owner.doc('solutionPhotos/handwriting001').get()).data().problemId==='legacy001');
+
+    await assertFails(kid.doc('textbooks/'+bookId).get());
+    await assertFails(kid.doc('problemSources/'+sourceId+'/pages/1').set({pass:false}));
+    await assertFails(kid.doc('problemSources/pdfjob_'+archived.id).get());
+    await assertFails(kid.doc(candidate.ref.path).get());
+    await assertFails(anon.doc('textbooks/'+bookId).get());
+    check('실제 Firestore 규칙이 학생·비로그인 교재/후보 접근을 거부',true);
+    const originalPath='/pdf-imports/'+archived.id+'/source';
+    check('Worker 비로그인 원본 거부',(await request(originalPath,null)).status===401);
+    check('Worker 학생 원본·표지 거부',(await request(originalPath,stuToken)).status===403&&(await request('/pdf-imports/covers/'+bookId,stuToken)).status===403);
+    check('공개 사진 경로에서 표지·원본 접근 차단',
+      (await request('/photo?key='+encodeURIComponent('_pdf-import/covers/'+director+'/'+bookId),null)).status===400);
+    const uploadBytes=Buffer.alloc(9*1024*1024);
+    uploadBytes.write('%PDF-1.7');uploadBytes[uploadBytes.length-1]=31;
+    const uploadJob=(await post('/pdf-imports',{textbookId:bookId,assetKind:'answers',fileHash:'b'.repeat(64),fileName:'chunks.pdf',pageCount:1})).job;
+    const upload='/pdf-imports/'+uploadJob.id;
+    await post(upload+'/source-init',{size:uploadBytes.length});
+    await post(upload+'/source-part/1',uploadBytes.subarray(0,8*1024*1024));
+    await worker.dispose();
+    worker=startWorker();
+    const checkpoint=(await post(upload+'/source-init',{size:uploadBytes.length})).job;
+    check('R2 재시작 뒤 완료 조각을 다시 보내지 않고 복구',checkpoint.sourceParts.length===1&&checkpoint.sourceParts[0]===1);
+    await post(upload+'/source-part/2',uploadBytes.subarray(8*1024*1024));
+    await post(upload+'/source-complete',{});
+    await post(upload+'/start',{});
+    check('이어받은 R2 원본의 전체 바이트 검증',Buffer.from(await (await request(upload+'/source')).arrayBuffer()).equals(uploadBytes));
+
+    const bucket=await worker.getR2Bucket('PHOTOS');
+    const pdfJobKey=id=>'_pdf-import/jobs/'+director+'/'+id+'.json';
+    const jobInfo=await (await bucket.get(pdfJobKey(txtJob.id))).json();
+    const pageImage=await (await bucket.get(jobInfo.mediaPrefix+'/pages/1.png')).arrayBuffer();
+    const pageMeta=await (await bucket.get(jobInfo.mediaPrefix+'/pages/1.json')).json();
+    const retryJob=(await post('/pdf-imports',{textbookId:bookId,assetKind:'problems',fileHash:'c'.repeat(64),fileName:'retry.pdf',pageCount:2})).job;
+    const retry='/pdf-imports/'+retryJob.id;
+    await post(retry+'/source',expected);
+    for(const n of [1,2]){
+      const form=new FormData();
+      form.append('file',new Blob([pageImage],{type:'image/png'}),'page.png');
+      form.append('meta',JSON.stringify({...pageMeta,width:pageMeta.width+(n===2?1:0)}));
+      const response=await request(retry+'/pages/'+n,token,'POST',form);
+      assert.equal(response.status,200,await response.text());
+    }
+    await tick();
+    await post(retry+'/start',{});
+    await tick();
+    const failed=(await (await request(retry)).json()).job;
+    check('한 쪽 실패 시 성공한 쪽의 체크포인트 보존',failed.status==='error'&&failed.donePages.join()==='1'&&failed.failedPages.join()==='2');
+    const retryInfo=await (await bucket.get(pdfJobKey(retryJob.id))).json();
+    const firstPageKey=retryInfo.mediaPrefix+'/results/1.json',firstTag=(await bucket.head(firstPageKey)).etag;
+    await bucket.put(retryInfo.mediaPrefix+'/pages/2.json',JSON.stringify(pageMeta));
+    await post(retry+'/retry',{});
+    await tick();
+    const retried=(await (await request(retry)).json()).job;
+    check('교정 후 재시도는 실패한 페이지만 분리',retried.status==='ready'&&retried.donePages.join()==='1,2'&&(await bucket.head(firstPageKey)).etag===firstTag);
+    const existingSource=owner.doc('problemSources/'+sourceId);
+    const {FieldValue}=require('firebase/compat/app').firestore;
+    await existingSource.update({textbookId:FieldValue.delete(),assetKind:FieldValue.delete()});
+    await owner.doc('problems/legacy001').update({sourceId});
+    const jobCount=(await (await request('/pdf-imports')).json()).jobs.length;
+    await page.evaluate(() => goto('textbookShelf'));
+    await page.getByLabel('문제 PDF 일괄 등록').setInputFiles({name:'기존 PDF 연결.pdf',mimeType:'application/pdf',buffer:expected});
+    await page.waitForFunction(() => textbookShelf.notice?.startsWith('1/1') && !textbookShelf.busy);
+    check('유일한 기존 PDF를 같은 출처·문항·자필 풀이 ID에 연결',
+      (await existingSource.get()).data().textbookId===bookId&&
+      (await owner.doc('problems/legacy001').get()).data().sourceId===sourceId&&
+      (await owner.doc('solutionPhotos/handwriting001').get()).data().problemId==='legacy001'&&
+      (await (await request('/pdf-imports')).json()).jobs.length===jobCount);
+    check('유료 AI 및 외부 서비스 호출 없음',aiCalls===0);
+  } catch (error) {
+    if(page && !page.isClosed()) console.error(await page.evaluate(()=>({
+      view:currentView,shelfStatus:textbookShelf.error||textbookShelf.notice,
+      loaded:textbookShelf.loaded,viewStatus:document.getElementById('problemPdfAutoStatus')?.textContent,
+    })).catch(()=>null));
+    throw error;
+  } finally {
+    await browser?.close();
+    await worker?.dispose();
+    await env.cleanup();
+    await fs.rm(storage,{recursive:true,force:true});
+  }
+})().catch(error=>{console.error(error);process.exitCode=1;});
