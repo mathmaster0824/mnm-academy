@@ -608,10 +608,15 @@ function renderTextbookAnswerPreview(){
   const preview=textbookShelf.answerPreview;
   if(!preview)return '';
   const summary=preview.sourceId?`${preview.eligible}문항 중 ${preview.matches.length}건 매칭`:`원장 전용 후보 ${preview.matches.length}건`;
+  const size=20,pages=Math.max(1,Math.ceil(preview.matches.length/size));
+  const page=Math.max(1,Math.min(pages,preview.page||1)),start=(page-1)*size;
   return `<section class="card"><h3>정답·해설 후보 검토</h3><p>${summary}</p>${!preview.sourceId?'<p>학생용 문항을 연결하기 전에는 원본과 후보를 원장만 열람할 수 있습니다.</p>':''}
-    <ul>${preview.matches.slice(0,20).map(({number,suggestion})=>`<li>${escapeHtml(number)}${suggestion.problemPage?` · 발문 ${suggestion.problemPage}쪽`:''}${suggestion.value?` · ${escapeHtml(suggestion.value)} · ${escapeHtml(suggestion.format)}`:''}${suggestion.answerPage?` · 정답 ${suggestion.answerPage}쪽
+    <ul>${preview.matches.slice(start,start+size).map(({number,suggestion})=>`<li>${escapeHtml(number)}${suggestion.problemPage?` · 발문 ${suggestion.problemPage}쪽`:''}${suggestion.value?` · ${escapeHtml(suggestion.value)} · ${escapeHtml(suggestion.format)}`:''}${suggestion.answerPage?` · 정답 ${suggestion.answerPage}쪽
       <button type="button" class="btn sm outline" data-id="${escapeHtml(suggestion.sourceId)}" data-page="${Number(suggestion.answerPage)}" data-region="${escapeHtml(JSON.stringify(suggestion.answerEvidence?.region||null))}" onclick="openTextbookOriginal(this.dataset.id,Number(this.dataset.page),JSON.parse(this.dataset.region))">정답 원본 보기</button>`:''}
-      ${suggestion.explanation?`<details><summary>해설 후보 · ${suggestion.explanationPage}쪽</summary><p style="white-space:pre-wrap;">${escapeHtml(suggestion.explanation)}</p></details>`:''}</li>`).join('')}</ul>${preview.matches.length>20?`<p>전체 후보 중 첫 20건을 표시합니다.</p>`:''}
+      ${suggestion.explanation?`<details><summary>해설 후보 · ${suggestion.explanationPage}쪽</summary><p style="white-space:pre-wrap;">${escapeHtml(suggestion.explanation)}</p></details>`:''}</li>`).join('')}</ul>
+    ${pages>1?`<div class="row"><button type="button" class="btn outline" ${page===1?'disabled':''} onclick="textbookShelf.answerPreview.page=${page-1};render()">이전 후보</button>
+      <span>${start+1}–${Math.min(start+size,preview.matches.length)} / ${preview.matches.length}건</span>
+      <button type="button" class="btn outline" ${page===pages?'disabled':''} onclick="textbookShelf.answerPreview.page=${page+1};render()">다음 후보</button></div>`:''}
     ${preview.matches.length&&!preview.stored?'<button class="btn gold" onclick="saveTextbookAnswerSuggestions()">검수 후보로 저장</button>':''}
     <button class="btn outline" onclick="textbookShelf.answerPreview=null;render()">닫기</button></section>`;
 }

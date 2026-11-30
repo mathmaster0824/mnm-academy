@@ -160,6 +160,17 @@ const {chromium}=require('playwright');
           item('6',36,13.5,4),item('3',25,4.5,5)],10,8.5).replace(/\s/g,'');
       });
       check('여러 조각으로 나뉜 근호 포함 분자를 괄호로 복원',compound==='x=(3±√6)/3');
+      const allCandidates=await page.evaluate(()=>{
+        const list=document.createElement('div');
+        textbookShelf.answerPreview={matches:Array.from({length:24},(_,i)=>({number:`문항 ${i+1}`,suggestion:{value:'1',answerPage:1,sourceId:'synthetic'}}))};
+        list.innerHTML=renderTextbookAnswerPreview();
+        const first=list.querySelectorAll('[data-region]').length===20;
+        textbookShelf.answerPreview.page=2;list.innerHTML=renderTextbookAnswerPreview();
+        const last=list.querySelectorAll('[data-region]').length===4&&list.textContent.includes('문항 24');
+        textbookShelf.answerPreview=null;
+        return first&&last;
+      });
+      check('20건 뒤의 정답 후보와 원본 열람도 다음 페이지에서 제공',allCandidates);
       await page.evaluate(()=>{session={mode:'director'};openTeacherAnnotationReview();});
       await page.getByLabel('로컬 교사용 PDF').setInputFiles(fixture);
       await page.getByRole('button',{name:'제거 전후 검사'}).click();
