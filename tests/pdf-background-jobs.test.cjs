@@ -115,7 +115,7 @@ test('deduplicates overlapping boxes, keeps distinct same-number crops and repor
    form.append('meta',JSON.stringify({width:8,height:8,...meta}));
    assert.equal((await call(r,`/${id}/pages/${page}`,form,true)).status,200);
  };
- const box={problemNo:'01',printedProblemNo:'01',left:0,top:0,right:.5,bottom:.5};
+ const box={problemNo:'01',printedProblemNo:'01',originalPrintedLabel:'001',labelOrigin:{page:1,column:'L',printedLabel:'001'},left:0,top:0,right:.5,bottom:.5};
  await uploadPage(1,{regions:[box,{...box,right:.51},{...box,left:.5,right:1}]});
  await uploadPage(2,{regions:[]});
  await uploadPage(3,{answerPage:true,regions:[]});
@@ -125,4 +125,6 @@ test('deduplicates overlapping boxes, keeps distinct same-number crops and repor
  assert.equal(result.problems.length,2);
  assert.deepEqual(result.problems.map(x=>x.originalRegion.left),[0,.5]);
  assert.deepEqual(result.problems.map(x=>x.printedProblemNo),['01','01']);
+ assert.equal(result.problems[0].originalPrintedLabel,'001');
+ assert.deepEqual(result.problems[0].labelOrigin,{page:1,column:'L',printedLabel:'001'});
 });

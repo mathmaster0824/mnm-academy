@@ -23,7 +23,7 @@ function problemReviewNumber(value){
   return problemPdfAnswerNoKey(label) || normalizeProblemNo(label).replace(/\s+/g,'').toLowerCase();
 }
 function problemSourceOccurrence(d){
-  return {sourceId:d.sourceId,sourceName:d.sourceName||'',sourcePage:problemSourcePage(d),sourceProblemNo:problemSourceNumber(d)};
+  return {sourceId:d.sourceId,sourceName:d.sourceName||'',sourcePage:problemSourcePage(d),sourceProblemNo:problemSourceNumber(d),...(d.labelOrigin?{labelOrigin:d.labelOrigin}:{})};
 }
 async function saveVerifiedPdfDraft(d,publicData){
   const problems=fsdb.collection('problems'), drafts=fsdb.collection('problemDrafts');
@@ -234,7 +234,8 @@ async function openProblemCropEditor(draftId=''){
     const now=new Date().toISOString(), cropKey=photoStorageKey(photo);
     const patch={page:n,problemNo:no,rawText,rawTextDecoded:true,problemText:rawText,cropKey,cropUrl:'',imageUrl:'',cropHash,media:[{...photo,cropHash}],originalRegion,
       status:'review',imageSourceVerified:false,imageSourceVerifiedAt:null,answerNeedsRecheck:true,segmentationMethod:'director-crop',cropEditedAt:now,updatedAt:now};
-    if(d && (Number(d.page)!==n||problemReviewNumber(d.problemNo)!==problemReviewNumber(no))) patch.printedProblemNo=no;
+    if(d&&problemReviewNumber(d.problemNo)!==problemReviewNumber(no)) Object.assign(patch,{printedProblemNo:no,originalPrintedLabel:'',labelOrigin:null});
+    else if(d&&Number(d.page)!==n&&!d.labelOrigin)patch.printedProblemNo=no;
     if(d){
       // Preserve any additional media and the original photo key referenced by earlier records.
       patch.media.push(...(d.media||[]).slice(1));

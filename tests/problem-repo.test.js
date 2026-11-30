@@ -850,6 +850,21 @@ const check = (name, ok, detail) => { results.push(ok); console.log(`PROBLEM-REP
     return {numbers:regions.map(r=>r.problemNo),bottom:regions[0]?.y1,text:problemPdfRegionText(items,regions[0],height)};
   });
   check('PDF.js가 유형 제목을 글자 조각으로 읽어도 앞 문항 이미지에서 제목을 제외',fragmentedHeader.numbers.join()==='01,02,03'&&fragmentedHeader.bottom===256&&fragmentedHeader.text==='문제 본문',JSON.stringify(fragmentedHeader));
+  const crossing=await page.evaluate(()=>{
+    const width=600,height=800;
+    const item=(str,x,y,w=32)=>({str,width:w,height:12,transform:[12,0,0,12,x,height-y]});
+    const plan=(pageNo,items)=>({width,height,pageNo,items,candidates:problemPdfDetectNumberItems(items,{width,height})});
+    const prompt='함수의 미분계수가 8일 때 상수의 값은?';
+    const pages=[
+      plan(1,[item('개념 11 도함수',52,65,100),item('예',55,500,11),item('다음 함수를 미분하시오.',75,501,105),item('예',55,652,11),item('이 문장은 설명입니다.',75,653,105)]),
+      plan(2,[item('001',52,100),item('002',52,500),item('003',312,100),item('004',312,760),item('03. 단원 · 12',244,780,100)]),
+      plan(3,[item(prompt,52,60,180),item('005',52,230),item('006',52,500),item('007',52,760),item(prompt,312,65,180),item('008',312,205),item('009',312,550),item('03. 단원 · 13',244,780,100)])
+    ];
+    const built=problemPdfBuildRegions(pages);
+    return {examples:built.regions.filter(r=>r.reviewReason==='concept-example').map(r=>r.problemNo),continue:built.regions.filter(r=>r.labelOrigin).map(r=>({no:r.problemNo,page:r.page,column:r.column,label:r.labelOrigin,body:problemPdfRegionText(pages[r.page-1].items,r,height)}))};
+  });
+  check('수업 설명의 예시는 제외하고 발문이 있는 개념 예제를 별도 문항으로 인식',crossing.examples.join()==='예시-p1-1',JSON.stringify(crossing.examples));
+  check('다음 쪽·다음 단의 본문을 번호만 있는 문항에 연결하고 인쇄 번호·원래 위치 보존',crossing.continue.length===2&&crossing.continue[0].label.printedLabel==='004'&&crossing.continue[0].label.page===2&&crossing.continue[0].page===3&&crossing.continue[1].label.printedLabel==='007'&&crossing.continue[1].column==='R'&&crossing.continue.every(row=>row.body.includes('8일')),JSON.stringify(crossing.continue));
 
   if(pdfDir){
     const sourceId='pdfjob_'+'a'.repeat(64);

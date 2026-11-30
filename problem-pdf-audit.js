@@ -10,12 +10,14 @@ async function analyzeLocalProblemPdf(file,onPage){
     const {pages,plans}=await problemPdfPlanDocument(pdf,onPage);
     const parsed=performance.now();
     const {regions,meta,useText}=await problemPdfSplitByText(pages,plans);
-    const byPage=new Map();
+    const byPage=new Map(), labelCounts=new Map();
     if(useText) for(const region of regions){
       if(!byPage.has(region.page))byPage.set(region.page,[]);
       byPage.get(region.page).push(region);
+      const labelPage=region.labelOrigin?.page||region.page;
+      labelCounts.set(labelPage,(labelCounts.get(labelPage)||0)+1);
     }
-    return {pdf,pages,plans,byPage,meta,useText,timingMs:{readAndPlan:Math.round(parsed-start),split:Math.round(performance.now()-parsed)}};
+    return {pdf,pages,plans,byPage,labelCounts,meta,useText,timingMs:{readAndPlan:Math.round(parsed-start),split:Math.round(performance.now()-parsed)}};
   }catch(error){await pdf.destroy();throw error;}
 }
 
@@ -36,7 +38,7 @@ function openProblemPdfAudit(){
         <label>누락 문항 메모 <input data-missing style="width:140px;"></label>
         <button type="button" class="btn outline" data-export>검수 JSON 저장</button>
       </div>
-      <p data-page-summary></p>
+      <p data-page-summary></p><p data-label-origin hidden></p>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:14px;align-items:start;">
         <figure style="margin:0;min-width:0;"><figcaption><b>원본 PDF 쪽</b></figcaption><canvas data-original aria-label="원본 PDF 쪽과 분리 영역" style="display:block;max-width:100%;max-height:50vh;width:auto;height:auto;margin:auto;background:white;border:1px solid var(--line);"></canvas></figure>
         <div style="min-width:0;">
@@ -67,7 +69,7 @@ function openProblemPdfAudit(){
   }
   function setOptions(select,labels){select.replaceChildren(...labels.map(([value,label])=>new Option(label,value)));}
   function showSummary(){
-    const plan=analysis.plans[pageNumber()-1], count=pageRegions().length, entered=expected.get(pageNumber());
+    const plan=analysis.plans[pageNumber()-1], count=analysis.labelCounts.get(pageNumber())||0, entered=expected.get(pageNumber());
     const method=plan.isAnswerPage?'정답표로 감지':!analysis.useText?'텍스트 신뢰도 미달로 AI 보조 후보':count?'텍스트 분리':'자동 분리 영역 없음';
     get('[data-page-summary]').textContent=`${method} · 자동 분리 ${count}문항${entered===undefined?'':` · 확인한 원본 ${entered}문항 · 자동−원본 ${count-entered}`}`;
     const passed=[...reviews.values()].filter(review=>review.issues.length===0).length;
@@ -86,6 +88,9 @@ function openProblemPdfAudit(){
     }
     clearCrop();
     get('[data-empty]').hidden=!!region;get('[data-issues]').disabled=true;
+    const provenance=get('[data-label-origin]');
+    provenance.hidden=!region?.labelOrigin;
+    provenance.textContent=region?.labelOrigin?`인쇄 번호 ${region.labelOrigin.printedLabel} · PDF ${region.labelOrigin.page}쪽 ${region.labelOrigin.column==='L'?'왼쪽':'오른쪽'} 단 · 본문 PDF ${n}쪽`:'';
     const prior=reviews.get(regionKey(n,index));
     flags.forEach(flag=>{flag.checked=prior?.issues.includes(flag.value)||false;});
     get('[data-note]').value=prior?.note||'';
@@ -108,7 +113,7 @@ function openProblemPdfAudit(){
     if(ticket!==revision||!dialog.open)return;
     bitmap=next;bitmapPage=n;
     const rows=pageRegions();
-    setOptions(regionSelect,rows.length?rows.map((box,i)=>[i,`${i+1}. ${box.problemNo}`]):[['','분리 문항 없음']]);
+    setOptions(regionSelect,rows.length?rows.map((box,i)=>[i,`${i+1}. ${/^\d+$/.test(box.originalPrintedLabel||'')?box.originalPrintedLabel:box.problemNo}`]):[['','분리 문항 없음']]);
     regionSelect.disabled=!rows.length;
     await displayRegion();
   }
@@ -150,7 +155,8 @@ function openProblemPdfAudit(){
   get('[data-export]').onclick=()=>{
     const pages=analysis.plans.map(plan=>({
       page:plan.pageNo,isAnswerPage:plan.isAnswerPage,expectedCount:expected.get(plan.pageNo)??null,missingNote:pageNotes.get(plan.pageNo)||'',
-      regions:(analysis.byPage.get(plan.pageNo)||[]).map((r,i)=>({number:r.problemNo,region:{x0:r.x0,y0:r.y0,x1:r.x1,y1:r.y1},review:reviews.get(regionKey(plan.pageNo,i))??null}))
+      detectedLabelCount:analysis.labelCounts.get(plan.pageNo)||0,
+      regions:(analysis.byPage.get(plan.pageNo)||[]).map((r,i)=>({number:r.problemNo,...problemPdfSourceLabelData(r),region:{x0:r.x0,y0:r.y0,x1:r.x1,y1:r.y1},review:reviews.get(regionKey(plan.pageNo,i))??null}))
     }));
     const detectedCount=pages.reduce((sum,page)=>sum+page.regions.length,0);
     const expectedCount=expected.size===pages.length?[...expected.values()].reduce((sum,value)=>sum+value,0):null;

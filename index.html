@@ -9539,6 +9539,7 @@ function problemDraftPublicData(d){
     imageUrl:problemDraftCropSrc(d), cropKey:d.cropKey||'', cropHash:d.cropHash||'', sourceId:d.sourceId||'', sourceName:d.sourceName||'',
     sourcePage:d.page||d.sourcePage||null, sourceProblemNo:d.problemNo||d.no||d.sourceProblemNo||'', occurrenceId:d.id||'',
     printedProblemNo:d.printedProblemNo||'',
+    ...(d.originalPrintedLabel?{originalPrintedLabel:d.originalPrintedLabel}:{}),...(d.labelOrigin?{labelOrigin:d.labelOrigin}:{}),
     sourceOccurrences:d.sourceId?[problemSourceOccurrence(d)]:[],
     sourceKey:d.sourceKey||'', sourceKeys:d.sourceKey?[d.sourceKey]:[],
     originTypes:Array.isArray(d.originTypes)?d.originTypes:[],
@@ -10238,7 +10239,7 @@ const PROBLEM_PDF_REP_MARK_RE=/^대표\s*(?:유형|문제)(?=\s|$)/;
 function problemPdfLayoutLines(items){
   const positioned=(items||[]).map(it=>({text:it.str,x:it.transform?.[4],y:it.transform?.[5],w:it.width,h:it.height}));
   const knownWidths=positioned.filter(it=>Number(it.w)>0);
-  return [...new Map([...positioned,...problemPdfJoinedTextLines(knownWidths)]
+  return [...new Map([...positioned,...problemPdfJoinedTextLines(knownWidths,true)]
     .map(line=>({...line,kind:PROBLEM_PDF_TYPE_HEAD_RE.test(String(line.text||'').trim().normalize('NFKC'))?'head':PROBLEM_PDF_REP_MARK_RE.test(String(line.text||'').trim().normalize('NFKC'))?'mark':''}))
     .filter(line=>line.kind).map(line=>[[line.kind,line.x,line.y].join('|'),line])).values()];
 }
@@ -10352,16 +10353,18 @@ function problemPdfBuildRegions(plans){
     const bottom=next?problemPdfRegionBottom(p,x0,x1,top,p.height-next.y):p.height;
     const printedNo=String(label.n).padStart(2,'0');
     const problemNo=hasDuplicatePrinted?String(i+1).padStart(3,'0'):printedNo;
+    const originalPrintedLabel=/^\d{1,3}$/.test(String(label.raw||'').trim())?String(label.raw).trim():'';
     all.push({
       problemNo,printedProblemNo:printedNo,page:p.pageNo,x0,y0:top,x1,y1:Math.min(p.height,bottom),
       column:twoCol?label.side:'FULL',markerX:label.x,markerY:markerTop,
-      segmentationMethod:'text-rail-sequence',markerPrefixLen:Number(label.prefixLen||0)
+      segmentationMethod:'text-rail-sequence',markerPrefixLen:Number(label.prefixLen||0),...(originalPrintedLabel?{originalPrintedLabel}:{})
     });
   }
   const reps=problemPdfRepresentativeRegions(plans,rails,all,layoutByPage);
   const advanced=problemPdfAdvancedRegions(plans,all);
-  if(reps.length||advanced.length){
-    all.push(...reps,...advanced);
+  const examples=problemPdfConceptExamples(plans,all);
+  if(reps.length||advanced.length||examples.length){
+    all.push(...reps,...advanced,...examples);
     const rank=r=>r.column==='R'?1:0;
     const advancedByPage=new Map();
     for(const r of advanced){ const list=advancedByPage.get(r.page)||[]; list.push(r); advancedByPage.set(r.page,list); }
@@ -10378,6 +10381,17 @@ function problemPdfBuildRegions(plans){
   for(const p of plans){
     const pageRegions=all.filter(r=>r.page===p.pageNo);
     if(!pageRegions.length) continue;
+    if(rails.right){
+      const sideText=side=>new Set((p.items||[]).filter(it=>{
+        const x=Number(it.transform?.[4])/p.width;
+        return String(it.str||'').trim()&&(side==='L'?x<.028:x>.965);
+      }).map(it=>Math.round(it.transform[5]))).size>=4;
+      const trimLeft=sideText('L'), trimRight=sideText('R');
+      for(const r of pageRegions){
+        if(r.column!=='R'&&trimLeft&&r.markerX>p.width*.06) r.x0=Math.max(r.x0,p.width*.035);
+        if(r.column!=='L'&&trimRight&&r.markerX<p.width*.9) r.x1=Math.min(r.x1,p.width*.96);
+      }
+    }
     const headings=(layoutByPage.get(p.pageNo)||[]).filter(line=>line.kind==='head');
     for(const r of pageRegions){
       for(const line of headings){
@@ -10389,11 +10403,14 @@ function problemPdfBuildRegions(plans){
       }
     }
   }
+  const continued=problemPdfAttachContinuedBodies(plans,all,layoutByPage);
   return {
     regions:all,
     meta:{
       representative:reps.length,
       advanced:advanced.length,
+      examples:examples.length,
+      continued,
       method:'text-rail-sequence',
       quality:seq.quality,
       detected:all.length,
@@ -10404,6 +10421,63 @@ function problemPdfBuildRegions(plans){
       rightRail:rails.right?Number(rails.right.mean.toFixed(4)):null
     }
   };
+}
+
+function problemPdfConceptExamples(plans,numbered){
+  const examples=[];
+  for(const p of plans){
+    if(p.isAnswerPage||numbered.some(r=>r.page===p.pageNo)) continue;
+    const words=(p.items||[]).filter(it=>String(it.str||'').trim()).map(it=>({
+      text:String(it.str).trim(),x:it.transform[4],y:it.transform[5],w:it.width,h:it.height
+    }));
+    const nearTop=words.filter(it=>p.height-it.y<p.height*.16);
+    if(!problemPdfJoinedTextLines(nearTop,true).some(line=>line.x<p.width*.18&&/^개념\s*\d{1,3}/.test(line.text))) continue;
+    const prompts=words.filter(it=>it.text==='예'&&it.x>p.width*.04&&it.x<p.width*.14&&p.height-it.y>p.height*.5).filter(mark=>{
+      const line=words.filter(it=>it.x>mark.x+mark.w&&Math.abs(it.y-mark.y)<8).sort((a,b)=>a.x-b.x).map(it=>it.text).join('').replace(/\s/g,'');
+      return /(?:미분하시오|구하시오|쓰시오|고르시오)[.!。]?$|[?？]$/.test(line);
+    }).sort((a,b)=>b.y-a.y);
+    prompts.forEach((mark,index)=>{
+      const top=p.height-mark.y, next=prompts[index+1];
+      examples.push({page:p.pageNo,column:'FULL',x0:0,x1:p.width,y0:Math.max(0,top-14),y1:next?p.height-next.y-14:p.height,
+        markerX:mark.x,markerY:top,problemNo:`예시-p${p.pageNo}-${index+1}`,printedProblemNo:'',originalPrintedLabel:'예',
+        segmentationMethod:'text-rail-sequence',idSource:'app-generated',reviewReason:'concept-example'});
+    });
+  }
+  return examples;
+}
+
+function problemPdfAttachContinuedBodies(plans,regions,layoutByPage){
+  const plansByPage=new Map(plans.map(p=>[p.pageNo,p])), footerRecurs=problemPdfFooterRecurrence(plans);
+  let attached=0;
+  for(const region of regions){
+    if(!/^\d+$/.test(region.printedProblemNo||'')||region.column==='FULL') continue;
+    const plan=plansByPage.get(region.page);
+    if(region.markerY<plan.height*.89) continue;
+    const footer=problemPdfTrailingCut(plan.items,region,plan.height,{recur:it=>footerRecurs(plan.pageNo,it,plan.height)});
+    const bodyEnd=footer?.trailStart||plan.height*.95;
+    const rest=problemPdfRegionText(plan.items,{...region,y1:Math.max(region.markerY,bodyEnd-5)},plan.height)
+      .replace(/\s/g,'').replace(/^(?:서술형|(?:학평|교육청|평가원)기출)$/,'');
+    if(rest.length>0) continue;
+
+    const nextColumn=region.column==='L'?'R':'L', nextPage=region.column==='L'?region.page:region.page+1;
+    const nextPlan=plansByPage.get(nextPage);
+    const next=regions.filter(r=>r!==region&&!r.labelOrigin&&r.page===nextPage&&r.column===nextColumn).sort((a,b)=>a.y0-b.y0)[0];
+    if(!nextPlan||nextPlan.isAnswerPage||!next||Number(next.printedProblemNo)!==Number(region.printedProblemNo)+1||next.y0<nextPlan.height*.14) continue;
+    if((layoutByPage.get(nextPage)||[]).some(line=>line.x>=next.x0&&line.x<next.x1&&nextPlan.height-line.y<next.y0)) continue;
+    const targetItems=(nextPlan.items||[]).filter(it=>{
+      const x=Number(it.transform?.[4]), y=nextPlan.height-Number(it.transform?.[5]);
+      return String(it.str||'').trim()&&x>=next.x0+8&&x<next.x1-4&&y>=nextPlan.height*.035&&y<next.y0-4;
+    });
+    if(!targetItems.length) continue;
+    const y0=Math.max(0,Math.min(...targetItems.map(it=>nextPlan.height-it.transform[5]-Math.abs(it.height||it.transform[3]||10)))-3);
+    const body={page:nextPage,column:nextColumn,x0:next.x0,x1:next.x1,y0,y1:next.y0,markerX:null,markerY:null,markerPrefixLen:0};
+    const text=problemPdfRegionText(targetItems,body,nextPlan.height);
+    if(text.length<20||!/[?？]|구\s*하\s*시\s*오|쓰\s*시\s*오|값\s*은/.test(text)) continue;
+    const labelOrigin={page:region.page,column:region.column,printedLabel:region.originalPrintedLabel||region.printedProblemNo};
+    Object.assign(region,body,{labelOrigin});
+    attached++;
+  }
+  return attached;
 }
 
 // ---- 쪽 마지막 문항 아래쪽 정리 ----
@@ -10641,11 +10715,14 @@ const PROBLEM_PDF_ANSWER_TITLE_RE=/정답표|빠른\s*정답|빠른\s*답|정답
 // 글 폭(w)을 아는 경우 앞 글 끝과 다음 글 시작 사이가 PROBLEM_PDF_LINE_BREAK_GAP 보다 넓으면 다른 덩어리로 나눈다
 // (꼬리말의 왼쪽 안내문과 오른쪽 끝 라벨이 한 줄로 이어 붙어 제목처럼 보이는 것을 막는다). 글 조각이 맞붙은 PDF 는 간격이 거의 0이라 한 줄로 유지된다.
 const PROBLEM_PDF_LINE_BREAK_GAP=18;
-function problemPdfJoinedTextLines(items){
+function problemPdfJoinedTextLines(items,keepWordGaps=false){
   const out=[];
   for(const r of problemPdfGroupAnswerRows(items)){
     let cur=[], prevEnd=null;
-    const append=()=>out.push({text:cur.map(it=>it.text).join(''),x:cur[0].x,y:cur[0].y});
+    const append=()=>out.push({text:cur.map((it,i)=>{
+      const prev=cur[i-1];
+      return (keepWordGaps&&prev?.w!=null&&it.x-prev.x-prev.w>2?' ':'')+it.text;
+    }).join(''),x:cur[0].x,y:cur[0].y});
     for(const it of r.items){
       if(cur.length&&prevEnd!==null&&it.w!==null&&it.x-prevEnd>PROBLEM_PDF_LINE_BREAK_GAP){ append(); cur=[]; }
       cur.push(it);
@@ -10821,6 +10898,9 @@ function problemPdfAnswerNoKey(v){
   const n=Number(t);
   if(!Number.isFinite(n)||n<1||n>300) return '';
   return String(n).padStart(2,'0');
+}
+function problemPdfSourceLabelData(region){
+  return {...(region.originalPrintedLabel?{originalPrintedLabel:region.originalPrintedLabel}:{}),...(region.labelOrigin?{labelOrigin:region.labelOrigin}:{})};
 }
 function problemPdfRegionAnswerKey(r){
   if(['unresolved','app-generated'].includes(r.idSource)) return '';
@@ -11196,7 +11276,7 @@ async function autoIngestProblemPdf(input,options={}){
       if(!reviewReason&&r.representative&&r.idSource==='printed-type-number'&&!key) reviewReason='answer-table-entry-missing';
       if(!reviewReason&&key?.conflict) reviewReason='answer-table-conflict';
       const rawText=plan?problemPdfRegionText(plan.items,r,plan.height):'';
-      problems.push({problemNo:r.problemNo,printedProblemNo:printedNo,idSource:r.idSource||'printed-number',typeNo:r.typeNo||'',reviewReason,answerSourcePage:key&&key.answerPage?key.answerPage:null,answerLinkBasis:key&&key.basis?key.basis:'',answerSourceFile:key&&key.answerPage?(key.sourceFile||options.answerSourceFile||file.name):'',page:r.page,rawText,rawTextDecoded:true,type:problemPdfInferType(rawText,key),grade:sourceMeta.grade,semester:sourceMeta.semester,majorUnit:sourceMeta.majorUnit,middleUnit:sourceMeta.middleUnit,materialKind:sourceMeta.materialKind,school:sourceMeta.school,examYear:sourceMeta.examYear,examTerm:sourceMeta.examTerm,examType:sourceMeta.examType,pastExam:sourceMeta.materialKind==='exam',isPastExam:sourceMeta.materialKind==='exam',cropUrl:'',cropKey,cropHash,media:photo?[photo]:[],originalRegion:problemRegionRatios(r,pages[r.page].getViewport({scale:1})),segmentationMethod:r.segmentationMethod||segmentationMeta.method||'',segmentationQuality:Number(segmentationMeta.quality||0),answer:key?.answer||'',answerConfidence:key?.confidence||0,answerMethod:key?.method||'needs-review',status:'review'});
+      problems.push({problemNo:r.problemNo,printedProblemNo:printedNo,...problemPdfSourceLabelData(r),idSource:r.idSource||'printed-number',typeNo:r.typeNo||'',reviewReason,answerSourcePage:key&&key.answerPage?key.answerPage:null,answerLinkBasis:key&&key.basis?key.basis:'',answerSourceFile:key&&key.answerPage?(key.sourceFile||options.answerSourceFile||file.name):'',page:r.page,rawText,rawTextDecoded:true,type:problemPdfInferType(rawText,key),grade:sourceMeta.grade,semester:sourceMeta.semester,majorUnit:sourceMeta.majorUnit,middleUnit:sourceMeta.middleUnit,materialKind:sourceMeta.materialKind,school:sourceMeta.school,examYear:sourceMeta.examYear,examTerm:sourceMeta.examTerm,examType:sourceMeta.examType,pastExam:sourceMeta.materialKind==='exam',isPastExam:sourceMeta.materialKind==='exam',cropUrl:'',cropKey,cropHash,media:photo?[photo]:[],originalRegion:problemRegionRatios(r,pages[r.page].getViewport({scale:1})),segmentationMethod:r.segmentationMethod||segmentationMeta.method||'',segmentationQuality:Number(segmentationMeta.quality||0),answer:key?.answer||'',answerConfidence:key?.confidence||0,answerMethod:key?.method||'needs-review',status:'review'});
     }
     say('수집 대기열 저장 중…');
     const ingestOut=await createProblemDraftsFromManifest({source:{title:file.name.replace(/\.pdf$/i,''),fileName:file.name,fileHash,sourceType:'pdf',pageCount:pdf.numPages,grade:sourceMeta.grade,semester:sourceMeta.semester,majorUnit:sourceMeta.majorUnit,middleUnit:sourceMeta.middleUnit,materialKind:sourceMeta.materialKind,school:sourceMeta.school,examYear:sourceMeta.examYear,examTerm:sourceMeta.examTerm,examType:sourceMeta.examType,ingestMethod:'browser-pdfjs-v3-rail-sequence',segmentationMeta},problems},{confirmWarnings:false});
@@ -11481,7 +11561,7 @@ function problemText(p){ return p?.problemText || p?.text || p?.stem || p?.title
 function problemMetaLabel(p){ return [p.grade,p.semester,p.majorUnit||p.major,p.middleUnit||p.middle].filter(Boolean).join(' · '); }
 function problemTypeLabel(t){ return ({mc:'객관식',short:'단답형',constructed:'서술형'})[t]||t||'미지정'; }
 function problemSourcePage(p){return p.sourcePage||p.page||p.provenance?.page||null;}
-function problemSourceNumber(p){return p.printedProblemNo||p.sourceProblemNo||p.problemNo||p.no||p.provenance?.problemNo||'';}
+function problemSourceNumber(p){return p.originalPrintedLabel||p.printedProblemNo||p.sourceProblemNo||p.problemNo||p.no||p.provenance?.problemNo||'';}
 function problemSearchPhrase(value){return String(value??'').normalize('NFKC').trim().toLowerCase();}
 function problemMatchesRange(value,from,to){
   if(!from&&!to) return true;

@@ -112,7 +112,7 @@ async function backgroundIngestProblemPdf(file,options={}){
       if(uploaded.has(n))continue;
       pdfBackgroundMessage(`업로드 중 ${uploaded.size}/${pdf.numPages}쪽 · ${n}쪽 전송 · 완료 전에는 화면을 유지해주세요.`);
       const plan=plans[n-1],image=await pdfBackgroundPagePng(pages[n]);
-      const pageRegions=useText?regions.filter(r=>r.page===n).map(r=>({problemNo:r.problemNo,printedProblemNo:r.printedProblemNo||'',left:r.x0/plan.width,top:r.y0/plan.height,right:r.x1/plan.width,bottom:r.y1/plan.height,rawText:problemPdfRegionText(plan.items,r,plan.height),representative:!!r.representative,idSource:r.idSource||'printed-number',typeNo:r.typeNo||'',reviewReason:r.reviewReason||''})):null;
+      const pageRegions=useText?regions.filter(r=>r.page===n).map(r=>({problemNo:r.problemNo,printedProblemNo:r.printedProblemNo||'',...problemPdfSourceLabelData(r),left:r.x0/plan.width,top:r.y0/plan.height,right:r.x1/plan.width,bottom:r.y1/plan.height,rawText:problemPdfRegionText(plan.items,r,plan.height),representative:!!r.representative,idSource:r.idSource||'printed-number',typeNo:r.typeNo||'',reviewReason:r.reviewReason||''})):null;
       const form=new FormData();form.append('file',image.blob,`page-${n}.png`);form.append('meta',JSON.stringify({width:image.width,height:image.height,answerPage:plan.isAnswerPage,regions:pageRegions}));
       await pdfBackgroundApi('/'+job.id+'/pages/'+n,{method:'POST',body:form});uploaded.add(n);
     }

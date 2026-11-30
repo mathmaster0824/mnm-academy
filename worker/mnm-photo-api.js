@@ -839,7 +839,11 @@ async function pdfProcessPage(env,job,n,measurement){
     if(![left,top,right,bottom].every(Number.isFinite)||left<0||top<0||right>1||bottom>1||right<=left||bottom<=top)throw new Error('문항 경계 좌표가 올바르지 않습니다.');
     const crop=await pdfCropPng(image,{left,top,right,bottom}),cropKey=`${job.mediaPrefix}/crops/${n}-${i+1}.png`,cropHash=await pdfHash(crop);
     await env.PHOTOS.put(cropKey,crop,{httpMetadata:{contentType:'image/png'}});
-    problems.push({problemNo:cleanString(s.problemNo||i+1,60),printedProblemNo:cleanString(s.printedProblemNo??s.problemNo??'',60),page:n,ordinal:i+1,rawText:cleanString(s.rawText||'',10000),cropKey,cropHash,media:[{key:cropKey}],originalRegion:{left,top,right,bottom},segmentationMethod:m.value.regions?'text-rail-sequence':'ai-page-vision',segmentationQuality:m.value.regions?1:0,representative:!!s.representative,idSource:cleanString(s.idSource||'printed-number',60),typeNo:cleanString(s.typeNo||'',60),reviewReason:cleanString(s.reviewReason||'',120)});
+    problems.push({problemNo:cleanString(s.problemNo||i+1,60),printedProblemNo:cleanString(s.printedProblemNo??s.problemNo??'',60),page:n,ordinal:i+1,
+      ...(s.originalPrintedLabel?{originalPrintedLabel:cleanString(s.originalPrintedLabel,60)}:{}),
+      ...(s.labelOrigin&&Number.isInteger(s.labelOrigin.page)&&s.labelOrigin.page>=1&&s.labelOrigin.page<=job.pageCount&&['L','R'].includes(s.labelOrigin.column)
+        ?{labelOrigin:{page:s.labelOrigin.page,column:s.labelOrigin.column,printedLabel:cleanString(s.labelOrigin.printedLabel,60)}}:{}),
+      rawText:cleanString(s.rawText||'',10000),cropKey,cropHash,media:[{key:cropKey}],originalRegion:{left,top,right,bottom},segmentationMethod:m.value.regions?'text-rail-sequence':'ai-page-vision',segmentationQuality:m.value.regions?1:0,representative:!!s.representative,idSource:cleanString(s.idSource||'printed-number',60),typeNo:cleanString(s.typeNo||'',60),reviewReason:cleanString(s.reviewReason||'',120)});
   }
   return {answerPage:false,problems};
 }
