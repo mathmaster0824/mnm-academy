@@ -478,7 +478,12 @@ function pdfAnswerTable() {
     const rule=(await owner.collection('teacherAnnotationRules').get()).docs[0];
     const evidence=(await rule.ref.collection('versions').doc(rule.data().latestVersionId).get());
     check('검수한 규칙과 원본 출처 및 전후 대조 이력을 함께 저장',rule.data().patterns[0].marker==='answer'&&
-      evidence.data().sourceId===colorSource&&evidence.data().page===1&&evidence.data().audit.passed);
+      evidence.data().sourceId===colorSource&&evidence.data().page===1&&evidence.data().audit.passed&&evidence.data().splitFormula===0);
+    await dialog.getByLabel('PDF 쪽',{exact:true}).fill('9');
+    await dialog.getByRole('button',{name:'제거 전후 검사'}).click();
+    await dialog.getByText(/보류 중 분수 의심 1개/).waitFor();
+    check('원장 화면에서 분수 표기 전체를 보류하고 원본을 표시',await dialog.locator('canvas').count()===1&&
+      await dialog.getByRole('button',{name:'출판사·시리즈 규칙 저장'}).isHidden());
     await assertFails(kid.doc(rule.ref.path).get());
     await assertFails(anon.doc(evidence.ref.path).get());
     check('교사용 시리즈 규칙과 이력이 학생·비로그인에 비공개',true);

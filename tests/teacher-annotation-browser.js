@@ -56,17 +56,18 @@ const {chromium}=require('playwright');
       return reports;
     },{base64:(await fs.readFile(file)).toString('base64'),pages,learn});
     if(process.env.MNM_TEACHER_REAL_PDF){
-      const real=await run(process.env.MNM_TEACHER_REAL_PDF,[3,9,19,41],true);
+      const real=await run(process.env.MNM_TEACHER_REAL_PDF,[3,9,19,41,140],true);
       console.log('REAL',JSON.stringify(real));
       if(!process.env.MNM_TEACHER_PROBE){
         check('실제 파란색 정답 3·9·19쪽의 명시 정답 행 제거 및 독립 재검수',real.slice(0,3).every(row=>row.removed===2&&row.audit?.passed));
         check('실제 같은 색 본문 수식·조건 및 도형 영역 보존',real.slice(0,3).every(row=>row.shared>0&&row.colorBody>0&&row.changedBody===0));
         check('같은 실교재의 후속 쪽에 학습한 스타일 재사용',real.slice(1).some(row=>row.matchedRule>0));
+        check('실교재 140쪽에서 분수가 별도 행인 정답을 통째로 보류',real[4].splitFormula>0&&real[4].unresolved>=real[4].splitFormula&&real[4].removed>0);
       }
     }
     if(!process.env.MNM_TEACHER_PROBE){
       const fixture=path.join(__dirname,'fixtures','sample-teacher-annotations.pdf');
-      const synthetic=await run(fixture,[1,2,3,4,5,6,7,8],true);
+      const synthetic=await run(fixture,[1,2,3,4,5,6,7,8,9],true);
       console.log('SYNTHETIC',JSON.stringify(synthetic));
       check('파랑·빨강·검정에서 색과 무관하게 정답만 제거',synthetic.slice(0,3).every(row=>row.method==='mask'&&row.removed===1&&row.audit?.passed));
       check('세 페이지에서 실제 잉크 색상 프로필을 서로 구별',new Set(synthetic.slice(0,3).map(row=>row.patterns[0].color)).size===3);
@@ -79,6 +80,7 @@ const {chromium}=require('playwright');
       check('검증된 규칙은 앞 문항이 먼 후속 쪽에서도 명시 정답 표식을 뒷받침',withoutRule.removed===0&&
         synthetic[6].removed===1&&synthetic[6].matchedRule===1&&synthetic[6].audit?.passed);
       check('표식과 실제 값이 다른 행이면 표식만 삭제해서 성공 처리하지 않음',synthetic[7].removed===0&&synthetic[7].unresolved>0);
+      check('빨간 분자와 분모가 다른 행이면 빈칸만 남기지 않고 표시 전체를 보류',synthetic[8].splitFormula===1&&synthetic[8].removed===0&&synthetic[8].unresolved===1);
       const proof=await page.evaluate(()=>{
         const before=new ImageData(8,6);
         before.data.fill(255);

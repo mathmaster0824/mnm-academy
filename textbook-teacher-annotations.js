@@ -19,7 +19,7 @@ function teacherPaintBox(item,style,viewport){
   const font=d*scale,ascent=Math.max(.72,Math.min(1.0,style?.ascent??.85)),desc=Math.max(.16,Math.min(.30,-(style?.descent??-.19)));
   return {left:Math.max(0,Math.floor(left)-2),top:Math.max(0,Math.floor(baseline-font*ascent)-2),
     right:Math.min(Math.ceil(viewport.width),Math.ceil(left+item.width*scale)+2),
-    bottom:Math.min(Math.ceil(viewport.height),Math.ceil(baseline+font*desc)+2),baseline,font};
+    bottom:Math.min(Math.ceil(viewport.height),Math.ceil(baseline+font*desc)+2),baseline,fontPx:font};
 }
 function teacherRedactionIntersects(a,b){
   return Math.min(a.right,b.right)-Math.max(a.left,b.left)>0&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>0;
@@ -72,7 +72,7 @@ function teacherStyledRows(content,viewport,frame,fontOf){
   const items=content.items.flatMap(item=>{
     if(!String(item.str||'').trim())return [];
     const paint=teacherPaintBox(item,content.styles[item.fontName],viewport);
-    return paint?[{...paint,text:item.str,font:fontOf(item),size:Math.round(paint.font/viewport.scale*2)/2,color:teacherRgb(frame,paint)}]:[];
+    return paint?[{...paint,text:item.str,font:fontOf(item),size:Math.round(paint.fontPx/viewport.scale*2)/2,color:teacherRgb(frame,paint)}]:[];
   }).sort((a,b)=>a.baseline-b.baseline||a.left-b.left);
   const rows=[];
   for(const item of items){
@@ -106,6 +106,19 @@ function teacherRowStyleFits(row,style){
 }
 function teacherRulePatternFits(row,pattern){
   return teacherRowStyleFits(row,pattern)&&Math.abs(row.x-pattern.x)<.035;
+}
+function teacherHasSplitFraction(row,otherRows){
+  const tail=row.parts.at(-1);
+  const fragments=otherRows.filter(other=>{
+    if(other.label||other.parts.length!==1||!/^[+−-]?\s*[\dA-Za-zΑ-Ωα-ω]+$/u.test(other.text))return false;
+    const [part]=other.parts;
+    const gap=part.left-tail.right,offset=Math.abs(part.baseline-tail.baseline);
+    return gap>=-tail.fontPx*.15&&gap<=tail.fontPx*.85&&offset>tail.fontPx*.22&&offset<=tail.fontPx*.95
+      &&part.size<tail.size&&part.size>=tail.size*.55;
+  });
+  return fragments.some(upper=>upper.parts[0].baseline<tail.baseline&&fragments.some(lower=>
+    lower.parts[0].baseline>tail.baseline&&Math.abs(upper.parts[0].left-lower.parts[0].left)<=tail.fontPx*.3
+    &&teacherRowStyleFits(upper,lower.style)));
 }
 function teacherClassifyAnnotations(rows,frame,rule){
   const candidates=[],used=new Set();
@@ -200,8 +213,12 @@ async function reviewTeacherPdfPage(pdf,pageNo,rule=null){
   };
   const rows=page.rotate===0?teacherStyledRows(content,viewport,before.frame,fontOf):[];
   const {candidates,rest,shared,unresolved}=teacherClassifyAnnotations(rows,before.frame,rule);
-  const guard=rest.flatMap(row=>row.parts);
-  const selected=candidates.map(candidate=>({...candidate,boxes:teacherMergePaintBoxes(candidate.boxes)}))
+  // A PDF can encode a fraction as two smaller rows outside the marked answer row.
+  // Keep the complete candidate visible unless its entire footprint can be verified.
+  const splitFormula=candidates.filter(candidate=>teacherHasSplitFraction(candidate.row,rest));
+  const guard=[...rest.flatMap(row=>row.parts),...splitFormula.flatMap(candidate=>candidate.boxes)];
+  const selected=candidates.filter(candidate=>!splitFormula.includes(candidate))
+    .map(candidate=>({...candidate,boxes:teacherMergePaintBoxes(candidate.boxes)}))
     .filter(candidate=>candidate.boxes.every(box=>!guard.some(part=>teacherRedactionIntersects(part,box))));
   const masks=selected.filter(candidate=>candidate.boxes.every(box=>teacherPlainBorder(before.frame,box)));
   const config=await pdf.getOptionalContentConfig({intent:'display'});
@@ -237,6 +254,7 @@ async function reviewTeacherPdfPage(pdf,pageNo,rule=null){
   const patterns=applied.map(({row})=>({marker:row.label.marker,x:Number(row.x.toFixed(4)),...row.style}));
   return {pageNo,before:before.canvas,after:after?.canvas||null,report:{version:TEACHER_ANNOTATION_VERSION,page:pageNo,method,
     areas:candidates.length,isolated:selected.length,plain:masks.length,removed:applied.length,shared:shared.length,unresolved:unresolved.length+candidates.length-applied.length,
+    splitFormula:splitFormula.length,
     loadedRule:!!rule,matchedRule:applied.filter(candidate=>candidate.ruleMatch).length,layerCount:groups.length,
     layerNames:layers.map(([,group])=>String(group.name).slice(0,100)),rejectedLayer,
     unavailable:!rows.length,patterns,audit}};
@@ -268,7 +286,7 @@ async function saveTeacherSeriesRule(ref,report,source,book){
       layerNames:[...new Set([...(current?.layerNames||[]),...layerNames])].slice(-12),updatedAt:at,latestVersionId:version.id};
     tx.set(ref,rule);
     tx.set(version,{bookId:book.id,sourceId:source.id,page:report.page,method:report.method,patterns:report.patterns,
-      at,audit:report.audit,shared:report.shared,unresolved:report.unresolved,layerNames});
+      at,audit:report.audit,shared:report.shared,unresolved:report.unresolved,splitFormula:report.splitFormula||0,layerNames});
     return rule;
   });
 }
@@ -332,8 +350,9 @@ async function openTeacherAnnotationReview(sourceId=''){
     for(const canvas of [before,after].filter(Boolean))canvas.style.cssText='display:block;max-width:100%;max-height:52vh;object-fit:contain;margin:8px auto;';
     get('[data-before]').append(before);
     if(after)get('[data-after]').append(after);
-    status.textContent=after?'독립 픽셀 대조 완료 · 표시된 범위의 미리보기':'자동 제거 보류 · 원본 확인 필요';
+    status.textContent=after?'독립 픽셀 대조 완료 · '+(report.unresolved?'일부 제거, 보류 영역 확인 필요':'표시된 범위의 미리보기'):'자동 제거 보류 · 원본 확인 필요';
     get('[data-detail]').textContent='제거 '+report.removed+'/'+report.areas+'개 · 같은 색을 그대로 둔 행 '+report.shared+'개 · 검수 보류 '+report.unresolved+'개'+
+      (report.splitFormula?' · 보류 중 분수 의심 '+report.splitFormula+'개':'')+
       (report.audit?' · 보호 픽셀 변경 '+report.audit.protectedChanged+'개 · 검사 대상 잔존 '+report.audit.remaining+'개':'')+
       (report.rejectedLayer?' · 레이어를 끄면 본문에도 영향이 있어 미리보기를 보류했습니다.':'')+
       (report.loadedRule?' · 시리즈 규칙 일치 '+report.matchedRule+'개':'')+
