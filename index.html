@@ -10771,12 +10771,12 @@ async function problemPdfPlanDocument(pdf,onPage){
   }
   return {pages,plans};
 }
-async function problemPdfSplitByText(pages,plans){
+async function problemPdfSplitByText(pages,plans,targetPages){
   const built=problemPdfBuildRegions(plans);
   const useText=built.regions.length>0&&Number(built.meta.quality||0)>=.65;
   if(useText){
     problemPdfCutInlineAnswers(plans,built.regions);
-    await problemPdfTrimTrailingRegions(pages,plans,built.regions);
+    await problemPdfTrimTrailingRegions(pages,plans,targetPages?built.regions.filter(region=>targetPages.has(region.page)):built.regions);
   }
   return {...built,useText};
 }
@@ -12639,7 +12639,7 @@ function renderMonthlyReports(){
 initFirebase();
 </script>
 <script src="problem-draft-review.js"></script>
-<script src="pdf-background-import.js?v=2026-11-30-textbooks"></script>
+<script src="pdf-background-import.js?v=2026-11-30-archive"></script>
 <script src="problem-pdf-audit.js"></script>
 <script src="textbook-shelf.js"></script>
 <script src="book-tracker.js?v=20261126-6"></script>

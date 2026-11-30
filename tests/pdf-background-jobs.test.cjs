@@ -33,7 +33,7 @@ function png(c,width=8,height=8,filter=0){
 const auth={role:'director',uid:'director-test'};
 async function call(r,path='',body,raw){const request=new Request('https://example.test/pdf-imports'+path,body===undefined?{}:{method:'POST',body:raw?body:JSON.stringify(body)});const res=await r.c.api(request,r.env,new URL(request.url),auth);return {status:res.status,data:await res.json()};}
 async function stage(r,count=2){
- const made=await call(r,'',{fileHash:'a'.repeat(64),fileName:'test.pdf',pageCount:count,sourceMeta:{materialKind:'exam'},answerMap:[]});const id=made.data.job.id;
+ const made=await call(r,'',{fileHash:'a'.repeat(64),fileName:'test.pdf',pageCount:count,sourceMeta:{materialKind:'exam'},answerMap:[],allowVision:true});const id=made.data.job.id;
  await call(r,'/'+id+'/source',new Blob(['%PDF-test']),true);
  for(let n=1;n<=count;n++){const image=png(r.c),form=new FormData();form.append('file',new Blob([image.bytes],{type:'image/png'}),'page.png');form.append('meta',JSON.stringify({width:8,height:8,regions:n===1?[{problemNo:'1',left:0,top:0,right:.5,bottom:.5,rawText:'test'}]:null}));assert.equal((await call(r,'/'+id+'/pages/'+n,form,true)).status,200);}
  return id;
@@ -127,4 +127,50 @@ test('deduplicates overlapping boxes, keeps distinct same-number crops and repor
  assert.deepEqual(result.problems.map(x=>x.printedProblemNo),['01','01']);
  assert.equal(result.problems[0].originalPrintedLabel,'001');
  assert.deepEqual(result.problems[0].labelOrigin,{page:1,column:'L',printedLabel:'001'});
+});
+test('legacy 132-page job exposes the original and 756 complete results, then retries only page 132 without AI',async()=>{
+ const bucket=new Bucket(),r=runtime(bucket,async()=>{throw new Error('Unexpected AI call');});
+ const id=(await call(r,'',{fileHash:'e'.repeat(64),fileName:'synthetic-132.pdf',pageCount:132})).data.job.id;
+ const key='_pdf-import/jobs/'+auth.uid+'/'+id+'.json';
+ const job=await (await bucket.get(key)).json(),prefix=job.mediaPrefix;
+ await call(r,'/'+id+'/source',new Blob(['%PDF-synthetic-132']),true);
+ const sourceTag=(await bucket.head(prefix+'/source.pdf')).etag;
+ Object.assign(job,{status:'error',sourceUploaded:true,donePages:Array.from({length:131},(_,i)=>i+1),failedPages:[132],problemCount:756,error:'132: AI JSON'});
+ for(const n of job.donePages){
+   const count=n<=101?6:5;
+   await bucket.put(prefix+'/results/'+n+'.json',JSON.stringify({problems:Array.from({length:count},(_,i)=>({page:n,ordinal:i+1}))}));
+ }
+ await bucket.put(key,JSON.stringify(job));
+ assert.deepEqual((await call(r,'/'+id+'/original-status')).data,{ok:true,stored:true,bytes:18,uploadPending:false});
+ const etags=job.donePages.map(n=>bucket.data.get(prefix+'/results/'+n+'.json').etag);
+ assert.equal((await call(r,'/'+id+'/result')).status,409);
+ const results=[];
+ let from=1;
+ while(from){
+   const read=await call(r,'/'+id+'/result?partial=1&from='+from);
+   assert.equal(read.data.partial,true);
+   results.push(...read.data.problems);
+   from=read.data.nextPage;
+ }
+ assert.equal(results.length,756);
+ const stage=(n)=>{
+   const form=new FormData();
+   form.append('file',new Blob([png(r.c).bytes],{type:'image/png'}),'page.png');
+   form.append('meta',JSON.stringify({width:8,height:8,regions:[]}));
+   return call(r,'/'+id+'/retry-pages/'+n,form,true);
+ };
+ assert.equal((await stage(131)).status,409);
+ assert.equal((await stage(132)).status,200);
+ await r.c.tick(r.env);
+ await call(r,'/'+id+'/retry',{localOnly:true});
+ await r.c.tick(r.env);
+ const updated=(await call(r,'/'+id)).data.job;
+ assert.equal(updated.status,'ready');
+ assert.equal(updated.problemCount,756);
+ assert.deepEqual(updated.unsegmentedPages,[132]);
+ assert.deepEqual(job.donePages.map(n=>bucket.data.get(prefix+'/results/'+n+'.json').etag),etags);
+ assert.equal((await bucket.head(prefix+'/source.pdf')).etag,sourceTag);
+ const audit=(await call(r,'/'+id+'/audit?from=132')).data.pages[0];
+ assert.equal(audit.measurements[0].method,'manual-review');
+ assert.deepEqual(audit.measurements[0].aiCalls,[]);
 });

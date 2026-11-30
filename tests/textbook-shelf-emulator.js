@@ -160,15 +160,27 @@ function pdfAnswerTable() {
     await page.getByRole('button',{name:/합성 교재/}).waitFor();
     const books = await owner.collection('textbooks').get(), bookId=books.docs[0]?.id;
     check('브라우저 교재 등록을 Firestore에서 읽음', books.size===1 && books.docs[0].data().stages[1].dailyPages===4);
-    const cover = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XvHsAAAAASUVORK5CYII=','base64');
-    await page.getByLabel('표지 이미지').setInputFiles({name:'cover.png',mimeType:'image/png',buffer:cover});
-    await page.waitForFunction(() => document.querySelector('[data-textbook-cover]')?.naturalWidth>0);
-    check('비공개 표지 업로드와 브라우저 표시', (await owner.doc('textbooks/'+bookId).get()).data().coverUpdatedAt);
-
     await page.getByLabel('문제 PDF 일괄 등록').setInputFiles([fixture('sample-cid-ko-noanswer.pdf'),fixture('sample-scan.pdf')]);
     await page.waitForFunction(() => textbookShelf.notice?.startsWith('2/2'),{},{timeout:30000});
+    const savedOnly = (await (await request('/pdf-imports')).json()).jobs;
+    await tick();
+    const notQueued = (await (await request('/pdf-imports')).json()).jobs;
+    check('일괄 등록 시 원본만 보관하고 분리는 시작하지 않음',savedOnly.length===2&&notQueued.every(job=>job.status==='stored'&&job.sourceUploaded&&job.uploadedPages.length===0));
+    await page.waitForFunction(() => document.querySelector('[data-textbook-cover]')?.naturalWidth>0);
+    check('문제 PDF 첫 쪽에서 비공개 표지 자동 생성',(await owner.doc('textbooks/'+bookId).get()).data().coverSource==='pdf-first-page');
+    const cover = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XvHsAAAAASUVORK5CYII=','base64');
+    await page.getByLabel('표지 이미지').setInputFiles({name:'cover.png',mimeType:'image/png',buffer:cover});
+    await page.waitForFunction(() => textbookSelected()?.coverSource==='manual'&&!textbookShelf.busy);
+    const coverPath='/pdf-imports/covers/'+bookId;
+    const automaticResponse=await post(coverPath+'?automatic=1',cover);
+    check('이미 설정한 표지는 자동 확보가 덮어쓰지 않음',!automaticResponse.automatic&&Buffer.from(await (await request(coverPath)).arrayBuffer()).equals(cover));
+    for(const file of ['sample-cid-ko-noanswer.pdf','sample-scan.pdf']){
+      const button=page.locator('#pdfBackgroundJobs > div > div').filter({has:page.getByText(file,{exact:true})}).getByRole('button',{name:'문항 분리 시작'});
+      await button.click();
+      await page.waitForFunction(() => !pdfBackgroundState.uploading);
+    }
     const before = (await (await request('/pdf-imports')).json()).jobs;
-    check('일괄 등록을 두 R2 작업에 큐잉',before.length===2 && before.every(job=>job.status==='queued'));
+    check('원장이 시작한 작업만 기존 서버 대기열에 들어감',before.length===2 && before.every(job=>job.status==='queued'));
     await page.context().close();
     await worker.dispose();
     worker=startWorker();
@@ -253,7 +265,7 @@ function pdfAnswerTable() {
     const jobInfo=await (await bucket.get(pdfJobKey(txtJob.id))).json();
     const pageImage=await (await bucket.get(jobInfo.mediaPrefix+'/pages/1.png')).arrayBuffer();
     const pageMeta=await (await bucket.get(jobInfo.mediaPrefix+'/pages/1.json')).json();
-    const retryJob=(await post('/pdf-imports',{textbookId:bookId,assetKind:'problems',fileHash:'c'.repeat(64),fileName:'retry.pdf',pageCount:2})).job;
+    const retryJob=(await post('/pdf-imports',{fileHash:'c'.repeat(64),fileName:'기존 합성 교재 오류.pdf',pageCount:2})).job;
     const retry='/pdf-imports/'+retryJob.id;
     await post(retry+'/source',expected);
     for(const n of [1,2]){
@@ -270,11 +282,27 @@ function pdfAnswerTable() {
     check('한 쪽 실패 시 성공한 쪽의 체크포인트 보존',failed.status==='error'&&failed.donePages.join()==='1'&&failed.failedPages.join()==='2');
     const retryInfo=await (await bucket.get(pdfJobKey(retryJob.id))).json();
     const firstPageKey=retryInfo.mediaPrefix+'/results/1.json',firstTag=(await bucket.head(firstPageKey)).etag;
-    await bucket.put(retryInfo.mediaPrefix+'/pages/2.json',JSON.stringify(pageMeta));
-    await post(retry+'/retry',{});
+    await page.evaluate(() => goto('textbookShelf'));
+    await page.getByLabel('기존 PDF 작업 파일명').fill('기존 합성');
+    await page.getByRole('button',{name:'기존 PDF 작업 찾기'}).click();
+    await page.getByRole('button',{name:'서버 원본 확인'}).click();
+    await page.getByText(/원본 보관 확인.*바이트/).waitFor();
+    const head=(await (await request(retry+'/original-status')).json());
+    check('원본 조회는 R2 실물과 바이트 수로 확인',head.stored&&head.bytes===expected.length&&(await request(retry+'/original-status',stuToken)).status===403);
+    await page.getByRole('button',{name:'이 교재에 연결'}).click();
+    const linkedId='pdfjob_'+retryJob.id;
+    await page.waitForFunction(id=>textbookShelf.sources.some(source=>source.id===id&&source.backgroundImportState==='partial'),linkedId);
+    const finishedDraft=owner.doc('problemDrafts/'+linkedId+'_1_1');
+    check('실패한 기존 작업 연결 시 먼저 성공한 문항 반영',(await finishedDraft.get()).exists&&(await owner.doc('problemSources/'+linkedId).get()).data().textbookId===bookId);
+    await finishedDraft.update({testDirectorEdit:true});
+    await page.getByRole('button',{name:'실패한 쪽만 AI 없이 다시 분리'}).click();
+    await page.waitForFunction(() => !pdfBackgroundState.uploading);
     await tick();
     const retried=(await (await request(retry)).json()).job;
-    check('교정 후 재시도는 실패한 페이지만 분리',retried.status==='ready'&&retried.donePages.join()==='1,2'&&(await bucket.head(firstPageKey)).etag===firstTag);
+    check('브라우저에서 개선된 알고리즘으로 실패한 쪽만 재시도',retried.status==='ready'&&retried.donePages.join()==='1,2'&&(await bucket.head(firstPageKey)).etag===firstTag);
+    await page.getByRole('button',{name:'진행 확인',exact:true}).click();
+    await page.waitForFunction(id=>textbookShelf.sources.some(source=>source.id===id&&source.backgroundImportState==='complete'),linkedId);
+    check('완료 반영 뒤에도 성공 문항 ID와 원장 수정 보존',(await finishedDraft.get()).data().testDirectorEdit===true);
     const existingSource=owner.doc('problemSources/'+sourceId);
     const {FieldValue}=require('firebase/compat/app').firestore;
     await existingSource.update({textbookId:FieldValue.delete(),assetKind:FieldValue.delete()});
