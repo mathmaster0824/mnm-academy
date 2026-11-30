@@ -365,6 +365,7 @@ export default {
         pdfBackgroundSupported: true,
         textbookShelfSupported: true,
         textbookArchiveSupported: true,
+        textbookTeacherSupported: true,
         pdfMultipartSupported: true,
         pdfMaxSourceBytes: PDF_SOURCE_MAX_BYTES,
         pdfSourcePartBytes: PDF_SOURCE_PART_BYTES,
@@ -602,7 +603,7 @@ export default {
 
 
 // Appended to mnm-photo-api.js. R2 checkpoints + scheduled events survive browser closure.
-const PDF_JOB_VERSION = '2026-11-30-background-v4-archive';
+const PDF_JOB_VERSION = '2026-11-30-background-v5-teacher';
 const PDF_SOURCE_MAX_BYTES = 512 * 1024 * 1024;
 const PDF_SOURCE_PART_BYTES = 8 * 1024 * 1024;
 const PDF_JOB_ROOT = '_pdf-import/jobs/';
@@ -665,9 +666,9 @@ async function pdfImportApi(request,env,url,auth){
     if(!/^[a-f0-9]{64}$/.test(body.fileHash||'')||!Number.isInteger(body.pageCount)||body.pageCount<1||body.pageCount>600)throw new Error('PDF 식별자 또는 페이지 수가 올바르지 않습니다(최대 600쪽).');
     const source={};for(const k of ['grade','semester','majorUnit','middleUnit','materialKind','school','examYear','examTerm','examType'])source[k]=cleanString(body.sourceMeta?.[k],180);
     source.materialKind=source.materialKind==='exam'?'exam':'textbook';source.examYear=Number(source.examYear)||null;
-    const answers=Array.isArray(body.answerMap)?body.answerMap.slice(0,4000):[];
+    const answers=body.assetKind!=='teacher'&&Array.isArray(body.answerMap)?body.answerMap.slice(0,4000):[];
     const textbookId=body.textbookId||'';
-    if(textbookId&&(!/^[a-zA-Z0-9_-]{1,80}$/.test(textbookId)||!['problems','answers'].includes(body.assetKind)))return json({ok:false,error:'교재 PDF 종류를 확인해주세요.'},400,corsHeaders);
+    if((textbookId||body.assetKind)&&(!/^[a-zA-Z0-9_-]{1,80}$/.test(textbookId)||!['problems','answers','teacher'].includes(body.assetKind)))return json({ok:false,error:'교재 PDF 종류를 확인해주세요.'},400,corsHeaders);
     const identity=textbookId?JSON.stringify(['textbook',auth.uid,textbookId,body.assetKind,body.fileHash]):auth.uid+body.fileHash+JSON.stringify(source)+JSON.stringify(answers);
     const jobId=await pdfHash(new TextEncoder().encode(identity));
     const key=pdfJobKey(auth.uid,jobId),old=await pdfRead(bucket,key);if(old)return json({ok:true,job:pdfPublicJob(old.value)},200,corsHeaders);
@@ -769,12 +770,12 @@ async function pdfImportApi(request,env,url,auth){
   }
   if(action==='archive-original'&&['uploading','stored','archived'].includes(job.status)&&job.textbookId){
     if(!job.sourceUploaded||!await bucket.head(job.mediaPrefix+'/source.pdf'))return json({ok:false,error:'원본 업로드를 먼저 완료해주세요.'},409,corsHeaders);
-    if(job.status==='uploading'){job.status=job.assetKind==='answers'?'archived':'stored';await save();}
+    if(job.status==='uploading'){job.status=job.assetKind==='problems'?'stored':'archived';await save();}
     return json({ok:true,job:pdfPublicJob(job)},200,corsHeaders);
   }
   const retryPage=action==='retry-pages'&&job.status==='error';
   if(retryPage||(action==='pages'&&['uploading','stored'].includes(job.status))){
-    if(job.assetKind==='answers')return json({ok:false,error:'정답 PDF는 원본과 정답 후보만 보관합니다.'},409,corsHeaders);
+    if(['answers','teacher'].includes(job.assetKind))return json({ok:false,error:'정답·교사용 PDF는 원본과 검수 후보만 보관합니다.'},409,corsHeaders);
     const n=Number(parts[3]);if(!Number.isInteger(n)||n<1||n>job.pageCount)throw new Error('페이지 번호 오류');
     if(retryPage&&(!job.failedPages.includes(n)||job.donePages.includes(n)||await bucket.head(job.mediaPrefix+'/results/'+n+'.json')))return json({ok:false,error:'성공한 페이지는 그대로 보존됩니다.'},409,corsHeaders);
     const form=await request.formData(),file=form.get('file');if(!file||typeof file==='string'||file.size>MAX_IMAGE_BYTES||file.type!=='image/png')throw new Error('페이지 이미지 오류(8MB 이하 PNG)');
@@ -786,7 +787,7 @@ async function pdfImportApi(request,env,url,auth){
     job.uploadedPages=[...new Set([...job.uploadedPages,n])].sort((a,b)=>a-b);await save();return json({ok:true,job:pdfPublicJob(job)},200,corsHeaders);
   }
   if(action==='start'&&['uploading','stored'].includes(job.status)){
-    if(job.assetKind==='answers'&&job.sourceUploaded){job.status='archived';await save();return json({ok:true,job:pdfPublicJob(job)},200,corsHeaders);}
+    if(['answers','teacher'].includes(job.assetKind)&&job.sourceUploaded){job.status='archived';await save();return json({ok:true,job:pdfPublicJob(job)},200,corsHeaders);}
     if(!job.sourceUploaded||job.uploadedPages.length!==job.pageCount)return json({ok:false,error:'원본과 모든 페이지의 업로드를 먼저 완료해주세요.'},409,corsHeaders);
     if(!await pdfSchedulerReady(env))return json({ok:false,error:'서버 예약 실행 설정이 필요합니다. 업로드는 보관됐습니다.',code:'scheduler_not_ready'},503,corsHeaders);
     job.status='queued';await save();return json({ok:true,job:pdfPublicJob(job)},202,corsHeaders);

@@ -9296,7 +9296,7 @@ async function loadProblemIngestQueue(reset=true){
     if(!reset&&ing.lastDoc) query=query.startAfter(ing.lastDoc);
     const [srcSnap,draftSnap]=await Promise.all([reset?fsdb.collection('problemSources').get():null,query.limit(pageSize).get()]);
     if(ing.sourceFilter!==sourceId) return;
-    if(srcSnap) ing.sources=srcSnap.docs.map(d=>({id:d.id,...d.data()})).filter(row=>row.assetKind!=='answers').sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||'')));
+    if(srcSnap) ing.sources=srcSnap.docs.map(d=>({id:d.id,...d.data()})).filter(row=>!['answers','teacher'].includes(row.assetKind)).sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||'')));
     const rows=draftSnap.docs.map(d=>({id:d.id,...d.data()}));
     ing.drafts=reset?rows:[...ing.drafts,...rows];
     ing.lastDoc=draftSnap.docs.at(-1)||null;ing.hasMore=draftSnap.size===pageSize;
@@ -9424,7 +9424,7 @@ async function storeProblemCropFile(file, options={}){
 }
 
 function assertNoAnswerLeak(publicData){
-  const forbidden=['answer','acceptedAnswers','correctAnswer','solution','explanation','answerText','answerKey'];
+  const forbidden=['answer','acceptedAnswers','correctAnswer','solution','explanation','answerText','answerKey','answerSuggestion','verifiedMaterialExplanation','teacherExplanation','teacherExplanationSource'];
   const leaked=forbidden.filter(k=>Object.prototype.hasOwnProperty.call(publicData||{},k));
   if(leaked.length) throw new Error('PUBLIC_PROBLEM_ANSWER_LEAK:'+leaked.join(','));
   return true;
@@ -10699,7 +10699,7 @@ function problemPdfRegionText(items,region,pageHeight){
     if(Number.isFinite(region.markerX)&&Number.isFinite(region.markerY)&&Math.abs(x-region.markerX)<12&&Math.abs(y-region.markerY)<12){
       // 번호와 본문이 한 덩어리인 항목은 번호 앞부분만 떼고 본문은 남긴다.
       if(region.markerPrefixLen>0){
-        const rest=String(it.str||'').normalize('NFKC').slice(region.markerPrefixLen).trim();
+        const rest=problemPdfNfkcKeepMath(it.str).slice(region.markerPrefixLen).trim();
         if(rest) rows.push({x,y,s:rest});
       }
       continue;
@@ -11128,11 +11128,11 @@ function problemPdfExtractQuickAnswerPairsFromItems(items,{detectConflicts=false
   }
   return out;
 }
-async function problemPdfExtractAnswerCandidates(pdf,{answerDocument=false}={}){
+async function problemPdfExtractAnswerCandidates(pdf,{answerDocument=false,detectConflicts=answerDocument,plans}={}){
   const out=new Map();
   for(let n=1;n<=pdf.numPages;n++){
-    const page=await pdf.getPage(n), tc=await page.getTextContent();
-    const items=(tc.items||[]).map(it=>({
+    const raw=plans?.[n-1]?.items||((await (await pdf.getPage(n)).getTextContent()).items||[]);
+    const items=raw.map(it=>({
       text:String(it.str||'').trim(),
       x:Number(it.transform?.[4]||0),
       y:Number(it.transform?.[5]||0),
@@ -11141,12 +11141,12 @@ async function problemPdfExtractAnswerCandidates(pdf,{answerDocument=false}={}){
     }));
     const pageText=items.map(x=>x.text).join(' ');
     if(!answerDocument&&!problemPdfIsAnswerPageText(pageText,problemPdfAnswerTextLines(items))) continue;
-    const quickPairs=problemPdfExtractQuickAnswerPairsFromItems(items,{detectConflicts:answerDocument});
-    const pairs=quickPairs.size?quickPairs:problemPdfExtractAnswerPairsFromItems(items,{detectConflicts:answerDocument});
+    const quickPairs=problemPdfExtractQuickAnswerPairsFromItems(items,{detectConflicts});
+    const pairs=quickPairs.size?quickPairs:problemPdfExtractAnswerPairsFromItems(items,{detectConflicts});
     for(const [key,val] of pairs.entries()){
       const old=out.get(key);
       if(!old)out.set(key,{...val,answerPage:n});
-      else if(answerDocument&&(old.answer!==val.answer||val.conflict))out.set(key,{...old,conflict:true});
+      else if(detectConflicts&&(old.answer!==val.answer||val.conflict))out.set(key,{...old,conflict:true});
     }
   }
   return out;
@@ -12639,9 +12639,10 @@ function renderMonthlyReports(){
 initFirebase();
 </script>
 <script src="problem-draft-review.js"></script>
-<script src="pdf-background-import.js?v=2026-11-30-archive"></script>
+<script src="pdf-background-import.js?v=2026-11-30-teacher"></script>
 <script src="problem-pdf-audit.js"></script>
-<script src="textbook-shelf.js"></script>
+<script src="textbook-answer-material.js"></script>
+<script src="textbook-shelf.js?v=2026-11-30-teacher"></script>
 <script src="book-tracker.js?v=20261126-6"></script>
 </body>
 </html>

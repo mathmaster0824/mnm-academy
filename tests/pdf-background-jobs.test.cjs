@@ -174,3 +174,18 @@ test('legacy 132-page job exposes the original and 756 complete results, then re
  assert.equal(audit.measurements[0].method,'manual-review');
  assert.deepEqual(audit.measurements[0].aiCalls,[]);
 });
+test('teacher PDF jobs keep the source private and cannot stage student problem crops',async()=>{
+ const r=runtime(new Bucket(),async()=>{throw new Error('Unexpected AI call');});
+ const data={assetKind:'teacher',fileHash:'f'.repeat(64),fileName:'synthetic-teacher.pdf',pageCount:1,answerMap:[['01',{answer:'7'}]]};
+ assert.equal((await call(r,'',data)).status,400);
+ const id=(await call(r,'',{...data,textbookId:'demo-book'})).data.job.id;
+ assert.equal((await call(r,'/'+id+'/source',new Blob(['%PDF-teacher']),true)).status,200);
+ assert.equal((await call(r,'/'+id+'/pages/1',{})).status,409);
+ assert.equal((await call(r,'/'+id+'/archive-original',{})).data.job.status,'archived');
+ await r.c.tick(r.env);
+ const archived=(await call(r,'/'+id)).data.job;
+ assert.deepEqual(archived.donePages,[]);
+ assert.equal(archived.problemCount,0);
+ assert.deepEqual((await call(r,'/'+id+'/resume')).data.answerMap,[]);
+ assert.equal((await call(r,'/'+id+'/result')).status,409);
+});

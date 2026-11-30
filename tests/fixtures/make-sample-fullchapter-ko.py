@@ -17,7 +17,7 @@ OUT = sys.argv[1] if len(sys.argv) > 1 else '.'
 def t(c, x, y, s, size=10, g=0, rgb=None):
     c.setFillColorRGB(*(rgb if rgb else (g, g, g))); c.setFont(K, size); c.drawString(x, y, s)
 RED = (.85, .2, .15)
-def build(name, teacher):
+def build(name, teacher, inline=True):
     c = canvas.Canvas(os.path.join(OUT, name), pagesize=A4)
     # 1쪽 표지·목차
     t(c, 52, H-110, 'PART', 12, .3); t(c, 52, H-170, '04', 54)
@@ -43,12 +43,12 @@ def build(name, teacher):
             t(c, x0+2, H-152, '대표유형', 8, .3); t(c, x0+40, H-152, '다음 중 옳은 것은?', 10)
             for i, ch in enumerate(['① 가', '② 나', '③ 다', '④ 라', '⑤ 마']):
                 t(c, x0+5+(i % 2)*110, H-176-(i//2)*20, ch, 10)
-            if teacher:
+            if teacher and inline:
                 t(c, x0+2, H-236, '정답 ④', 8, rgb=RED); t(c, x0+2, H-250, '④ 라 (가상 풀이)', 8, rgb=RED)
             for j in range(2):
                 k = pg*4+col*2+j; n = probs[k]; y = H-330-j*190
                 t(c, x0, y, n, 11); t(c, x0+25, y, f'가상 문제 {n} 의 값을 구하시오.', 10)
-                if teacher:
+                if teacher and inline:
                     t(c, x0, y-26, f'정답 {ans[k]}', 8, rgb=RED); t(c, x0, y-40, '가상 풀이 과정', 8, rgb=RED)
         t(c, 262, 36, f'가상 · {91+pg}', 9, .35)
         c.showPage()
@@ -59,6 +59,14 @@ def build(name, teacher):
             t(c, 60, y, f'유형{i+1:02d} 대표', 8); t(c, 108, y, '④', 10)
             t(c, 224, y, f'{2*i+1:03d}', 8); t(c, 273, y, ans[2*i], 10); t(c, 389, y, f'{2*i+2:03d}', 8); t(c, 437, y, ans[2*i+1], 10)
         t(c, 262, 36, '가상 · 빠른정답', 9, .35); c.showPage()
+        if not inline:
+            t(c, 52, H-60, '정답 및 해설', 16)
+            for i, answer in enumerate(ans):
+                y = H-118-i*73
+                t(c, 52, y, f'{i+1}. 정답 {answer}', 10)
+                t(c, 52, y-18, f'풀이: 합성 해설 {i+1}', 10)
+            c.showPage()
     c.save()
 build('sample-fullchapter-student-ko.pdf', False)
 build('sample-fullchapter-teacher-ko.pdf', True)
+build('sample-fullchapter-teacher-appendix-ko.pdf', True, inline=False)

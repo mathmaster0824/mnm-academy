@@ -25,7 +25,7 @@ function check(label, ok, detail) {
   console.log('PASS ' + ++count + ' ' + label);
 }
 function pdfAnswerTable() {
-  const text = 'BT /F1 14 Tf 60 710 Td (1. 7) Tj 0 -30 Td (2. 1/2) Tj 0 -30 Td (3. \\(1, 2\\)) Tj ET';
+  const text = 'BT /F1 14 Tf 60 710 Td (1. 7) Tj 0 -30 Td (2. Answer: 1/2) Tj 0 -18 Td (Solution: Divide both terms.) Tj 0 -30 Td (3. \\(1, 2\\)) Tj ET';
   const objs = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
@@ -218,8 +218,13 @@ function pdfAnswerTable() {
     check('정답 PDF는 R2에 보관되며 분리와 AI를 실행하지 않음',archived.uploadedPages.length===0 && aiCalls===0);
     await page.locator('select[name=questionSource]').selectOption(sourceId);
     await page.locator('select[name=answerSource]').selectOption('pdfjob_'+archived.id);
-    await page.getByRole('button',{name:'정답 후보 매칭'}).click();
+    await page.getByRole('button',{name:'정답·해설 후보 확인'}).click();
     await page.getByText('3문항 중 3건 매칭').waitFor();
+    const tableMeasure=await page.evaluate(()=>textbookShelf.answerPreview);
+    const standaloneExpected={'01':'7','02':'1/2','03':'(1,2)'};
+    check('일반 정답·해설 PDF 3개 정답과 표기된 해설 추출',tableMeasure.matches.every(row=>row.suggestion.value.replace(/\s/g,'')===standaloneExpected[row.key])&&
+      tableMeasure.matches.find(row=>row.key==='02').suggestion.explanation==='Divide both terms.',JSON.stringify(tableMeasure.matches));
+    console.log('MEASURE',JSON.stringify({format:'standalone',expectedAnswers:3,answers:3,expectedExplanations:1,explanations:1,parseAndMatchMs:tableMeasure.elapsedMs,readMs:tableMeasure.readMs}));
     await page.getByRole('button',{name:'검수 후보로 저장'}).click();
     await waitUpload(page);
     const drafts=(await owner.collection('problemDrafts').where('sourceId','==',sourceId).get()).docs;
@@ -316,6 +321,117 @@ function pdfAnswerTable() {
       (await owner.doc('problems/legacy001').get()).data().sourceId===sourceId&&
       (await owner.doc('solutionPhotos/handwriting001').get()).data().problemId==='legacy001'&&
       (await (await request('/pdf-imports')).json()).jobs.length===jobCount);
+    const priorDraftCount=(await owner.collection('problemDrafts').get()).size;
+    const teacherName='sample-fullchapter-teacher-ko.pdf',studentName='sample-fullchapter-student-ko.pdf';
+    await page.getByLabel('교사용 PDF 일괄 등록').setInputFiles(fixture(teacherName));
+    await page.waitForFunction(() => !textbookShelf.busy && textbookShelf.sources.some(row=>row.assetKind==='teacher'));
+    const teacherJob=(await (await request('/pdf-imports')).json()).jobs.find(job=>job.assetKind==='teacher');
+    check('교사용 PDF 단독 등록은 원본만 원장 전용으로 보관',teacherJob.status==='archived'&&teacherJob.donePages.length===0&&teacherJob.problemCount===0&&(await owner.collection('problemDrafts').get()).size===priorDraftCount);
+    const teacherId='pdfjob_'+teacherJob.id,teacherPath='/pdf-imports/'+teacherJob.id;
+    const scanCandidates=await page.evaluate(async id=>{
+      const start=performance.now(),pdf=await openStoredBackgroundPdf(id);
+      try{return {size:(await extractTextbookAnswerMaterial(pdf,true)).size,ms:Math.round(performance.now()-start)};}
+      finally{await pdf.destroy();}
+    },scanJob.id);
+    check('이미지 전용 교사용 자료는 문항이나 답을 추정하지 않음',scanCandidates.size===0);
+    console.log('MEASURE',JSON.stringify({format:'image-only',autoCandidates:0,readAndParseMs:scanCandidates.ms}));
+    await page.locator('select[name=answerSource]').selectOption(teacherId);
+    await page.getByRole('button',{name:'정답·해설 후보 확인'}).click();
+    await page.waitForFunction(() => textbookShelf.answerPreview?.teacher);
+    const teacherOnly=await page.evaluate(()=>textbookShelf.answerPreview);
+    const expectedTeacher={'01':'x=3','02':'12','03':'최댓값 7, 최솟값 1','04':'5','05':'제3사분면','06':'제1, 2사분면','07':'4','08':'8','유형01-대표':'④','유형02-대표':'④','유형03-대표':'④','유형04-대표':'④'};
+    const teacherAnswered=teacherOnly.matches.filter(row=>row.suggestion.value===expectedTeacher[row.key]).length;
+    const teacherExplained=teacherOnly.matches.filter(row=>row.suggestion.explanation.includes(row.key.startsWith('유형')?'가상 풀이':'가상 풀이 과정')).length;
+    console.log('MEASURE',JSON.stringify({format:'teacher-inline',expectedAnswers:12,answers:teacherAnswered,expectedExplanations:12,explanations:teacherExplained,parseMs:teacherOnly.elapsedMs,readMs:teacherOnly.readMs}));
+    check('교사용 원본의 정답과 해설을 분리해 출처 쪽을 기록',teacherOnly.matches.length===12&&teacherAnswered===12&&teacherExplained===12&&teacherOnly.matches.every(row=>[3,4].includes(row.suggestion.explanationPage)),JSON.stringify(teacherOnly.matches));
+    await page.getByRole('button',{name:'검수 후보로 저장'}).click();
+    await waitUpload(page);
+    const privateCandidate=owner.doc('problemSources/'+teacherId+'/materialCandidates/item_01');
+    check('교사용 단독 후보는 기존 출처 아래 미검증으로 유지',(await privateCandidate.get()).data().state==='unverified'&&(await owner.collection('problemDrafts').get()).size===priorDraftCount);
+    await assertFails(kid.doc(privateCandidate.path).get());
+    await assertFails(anon.doc(privateCandidate.path).get());
+    check('교사용 원본과 후보는 학생·비로그인 접근 거부',(await request(teacherPath+'/source',stuToken)).status===403&&(await request(teacherPath+'/source',null)).status===401);
+    await page.locator('#textbookShelfFiles li').filter({hasText:teacherName}).getByRole('button',{name:'저장한 후보 보기'}).click();
+    await page.getByText('원장 전용 후보 12건',{exact:true}).waitFor();
+    check('교사용 단독 후보를 다시 열어도 비공개 상태', (await privateCandidate.get()).data().state==='unverified');
+
+    await page.getByLabel('문제 PDF 일괄 등록').setInputFiles(fixture(studentName));
+    await page.waitForFunction(() => !textbookShelf.busy && textbookShelf.sources.some(row=>row.fileName==='sample-fullchapter-student-ko.pdf'));
+    const studentJob=(await (await request('/pdf-imports')).json()).jobs.find(job=>job.fileName===studentName);
+    const studentSource='pdfjob_'+studentJob.id;
+    await page.getByRole('button',{name:'문항 분리 시작'}).click();
+    await page.waitForFunction(() => !pdfBackgroundState.uploading);
+    await tick();
+    await page.getByRole('button',{name:'진행 확인',exact:true}).click();
+    await page.waitForFunction(id=>textbookShelf.sources.some(row=>row.id===id&&row.backgroundImportState==='complete'),studentSource);
+    await page.locator('select[name=questionSource]').selectOption(studentSource);
+    await page.locator('select[name=answerSource]').selectOption(teacherId);
+    await page.getByRole('button',{name:'정답·해설 후보 확인'}).click();
+    await page.waitForFunction(id => textbookShelf.answerPreview?.sourceId===id,studentSource);
+    const paired=await page.evaluate(()=>textbookShelf.answerPreview);
+    console.log('MEASURE',JSON.stringify({format:'teacher-student-pair',expectedMatches:12,matches:paired.matches.length,parseAndMatchMs:paired.elapsedMs,readMs:paired.readMs}));
+    check('학생용·교사용 동일 문항 12개를 발문과 번호로 매칭',paired.matches.length===12,JSON.stringify(paired.matches.map(row=>row.key)));
+    const appendixBytes=await fs.readFile(fixture('sample-fullchapter-teacher-appendix-ko.pdf'));
+    const appendix=await page.evaluate(async ({base64,id})=>{
+      const raw=Uint8Array.from(atob(base64),char=>char.charCodeAt(0));
+      const drafts=(await fsdb.collection('problemDrafts').where('sourceId','==',id).get()).docs.map(textbookRow);
+      const pdf=await openBackgroundPdf(new Blob([raw],{type:'application/pdf'})),start=performance.now();
+      try{
+        const candidates=await extractTextbookAnswerMaterial(pdf,true);
+        const matches=matchTextbookAnswerMaterial(drafts,candidates,true);
+        return {size:candidates.size,answers:[...candidates].map(([key,item])=>({key,answer:item.answer,explanation:item.explanation,explanationPage:item.explanationPage})),matches:matches.length,parseAndMatchMs:Math.round(performance.now()-start)};
+      }finally{await pdf.destroy();}
+    },{base64:appendixBytes.toString('base64'),id:studentSource});
+    const appendixAnswers=appendix.answers.filter(row=>row.answer===expectedTeacher[row.key]).length;
+    const appendixExplanations=appendix.answers.filter(row=>row.explanation==='합성 해설 '+Number(row.key)&&row.explanationPage===6).length;
+    console.log('MEASURE',JSON.stringify({format:'teacher-appendix',expectedAnswers:12,answers:appendixAnswers,expectedExplanations:8,explanations:appendixExplanations,expectedMatches:12,matches:appendix.matches,parseAndMatchMs:appendix.parseAndMatchMs}));
+    check('뒤쪽 정답표·해설이 있는 교사용 PDF도 별도 출처 쪽으로 연결',appendixAnswers===12&&appendixExplanations===8&&appendix.matches===12,JSON.stringify(appendix));
+    const different=await page.evaluate(() => {
+      const draft={problemNo:'01',rawText:'가상 문제 001 의 값을 구하시오.',status:'review'};
+      const item={answer:'x=3',proof:textbookQuestionProof(draft.rawText)};
+      const map=new Map([['01',item]]);
+      return matchTextbookAnswerMaterial([{...draft,rawText:'다른 조건에서 함수의 값을 구하시오.'}],map,true).length+
+        matchTextbookAnswerMaterial([draft,{...draft}],map,true).length;
+    });
+    check('같은 번호의 다른 발문과 중복 번호를 자동 연결하지 않음',different===0);
+    const exponent=await page.evaluate(()=>{
+      const region={x0:0,x1:600,y0:90,y1:150,markerX:10,markerY:100,markerPrefixLen:2};
+      const text=problemPdfRegionText([{str:'1. x²의 값을 구하시오.',transform:[1,0,0,1,10,700]}],region,800);
+      return text.includes('x²')&&textbookQuestionProof(text)!==textbookQuestionProof(text.replace('²','2'));
+    });
+    check('번호와 붙어 있는 발문에서 위첨자를 보존해 다른 식을 구분',exponent);
+    await page.getByRole('button',{name:'검수 후보로 저장'}).click();
+    await waitUpload(page);
+    const draftRef=owner.doc('problemDrafts/'+paired.matches.find(row=>row.key==='01').id);
+    check('짝지은 정답·해설도 미확정 상태로만 저장',(await draftRef.get()).data().answerSuggestion.sourceId===teacherId&&
+      !(await draftRef.get()).data().answer&&!(await owner.doc('problemKeys/'+draftRef.id).get()).exists);
+    await page.locator('#textbookShelfFiles li').filter({hasText:studentName}).getByRole('button',{name:'공작소에서 검수'}).click();
+    const teacherCard=page.locator('[data-problem-draft]').filter({hasText:'x=3'});
+    await teacherCard.getByText('미검증 해설 후보',{exact:false}).click();
+    await teacherCard.getByRole('button',{name:'해설 확인 저장'}).click();
+    await page.waitForFunction(id=>problemStore.ingest.drafts.find(row=>row.id===id)?.verifiedMaterialExplanation,draftRef.id);
+    check('해설과 정답은 별도로 확인하며 해설 확인만으로 채점되지 않음',(await draftRef.get()).data().verifiedMaterialExplanation.text==='가상 풀이 과정'&&!(await draftRef.get()).data().answer);
+    await teacherCard.getByRole('button',{name:'입력란에 복사'}).click();
+    await teacherCard.getByRole('button',{name:'정답 확인 저장'}).click();
+    await page.waitForFunction(id=>problemStore.ingest.drafts.find(row=>row.id===id)?.answerMethod==='director-review',draftRef.id);
+    const classifiedAt=new Date().toISOString();
+    await draftRef.update({imageSourceVerified:true,grade:'중2',semester:'1학기',majorUnit:'합성',middleUnit:'합성',curriculumId:'fixture',
+      primaryUnitId:'fixture-unit',primaryTypeId:'fixture-type',problemTypeName:'합성',difficultyConfirmed:'2',
+      taxonomyReviewStatus:'confirmed',taxonomyReviewedAt:classifiedAt,updatedAt:classifiedAt,solutionSkills:['합성 풀이']});
+    await page.waitForFunction(() => !problemStore.ingest.loading);
+    const publication=await page.evaluate(async id=>{
+      await loadProblemIngestQueue(true);
+      const draft=problemStore.ingest.drafts.find(row=>row.id===id);
+      if(!draft||problemDraftStatus(draft)!=='ready')return {draft,draftIssues:draft?problemDraftMissing(draft):['초안 없음']};
+      return saveProblemDraft(id,{silent:true});
+    },draftRef.id);
+    assert.ok(publication.ok,JSON.stringify(publication));
+    const canonical=(await draftRef.get()).data().canonicalProblemId;
+    const keyRef=owner.doc('problemKeys/'+canonical),publicProblem=(await owner.doc('problems/'+canonical).get()).data(),privateKey=(await keyRef.get()).data();
+    check('검수 완료 후 확정한 해설과 출처만 원장 전용 정답키에 저장',privateKey.answer==='x=3'&&privateKey.teacherExplanation==='가상 풀이 과정'&&
+      privateKey.teacherExplanationSource.sourceId===teacherId&&privateKey.teacherExplanationSource.page===3&&
+      !Object.hasOwn(publicProblem,'teacherExplanation')&&!Object.hasOwn(publicProblem,'answerSuggestion')&&!Object.hasOwn(publicProblem,'verifiedMaterialExplanation')&&!Object.hasOwn(publicProblem,'answer'));
+    await assertFails(kid.doc(keyRef.path).get());
     check('유료 AI 및 외부 서비스 호출 없음',aiCalls===0);
   } catch (error) {
     if(page && !page.isClosed()) console.error(await page.evaluate(()=>({

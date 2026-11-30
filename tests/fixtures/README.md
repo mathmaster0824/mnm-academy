@@ -11,3 +11,4 @@
 - `sample-twocol-ko.pdf` — **합성** 3쪽(2단 문제 2쪽 + 빠른 정답표 1쪽). 앞자리 0 번호(`001`), 번호 없는 대표 문항(원문자 보기), 두 단 경계를 가로지르는 쪽 가운데 꼬리말, 한 행에 번호 2개인 정답표(답이 여러 text item, 작게 올린 위첨자 숫자). 실제 교재에서 재현된 오류를 가상 내용으로 본뜬 것. `make-sample-twocol-ko.py <출력폴더>` 로 생성.
 - `sample-rep-nohead-ko.pdf`, `sample-rep-mismatch-ko.pdf` — **합성** 3쪽(2단 문제 2쪽 + 빠른 정답표). 번호 없는 대표 문항의 식별자·정답 연결 시험용: nohead 는 `유형 NN` 제목이 전혀 없고 정답표에는 `유형01 대표 ④` 행이 있음, mismatch 는 제목 [01, 02, 02(중복), 없음]에 정답표가 유형01·02·09. `make-sample-rep-ko.py <출력폴더>` 로 생성.
 - `sample-fullchapter-student-ko.pdf`, `sample-fullchapter-teacher-ko.pdf` — **합성** 단원 전체 교재 흉내(1쪽 표지 `PART 04`·2쪽 개념 쪽 `5. …`·3~4쪽 2단 문제 쪽). student 는 정답표 없음, teacher 는 문항 아래 빨간 `정답/풀이` 줄 + 마지막 쪽 빠른정답. 연속 번호 시작점·인라인 정답 잘라내기·정답표 없는 객관식 판별 시험용. `make-sample-fullchapter-ko.py <출력폴더>` 로 생성. 실제 교재 아님.
+- `sample-fullchapter-teacher-appendix-ko.pdf` — 같은 합성 학생용 발문에 빠른정답 12개와 뒤쪽 해설 8개를 연결한 교사용 형식. 위 생성기로 만든다.

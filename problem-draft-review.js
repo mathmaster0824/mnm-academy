@@ -57,7 +57,11 @@ async function saveVerifiedPdfDraft(d,publicData){
       const answer=String(d.answer).trim();
       Object.assign(keyPatch,{answer,acceptedAnswers:d.acceptedAnswers?.length?d.acceptedAnswers:[answer],explanation:d.explanation||'',sourceDraftId:d.id,answerSourceFile:d.answerSourceFile||'',answerSourcePage:d.answerSourcePage||null,answerLinkBasis:d.answerLinkBasis||'',...(d.answerSourceId?{answerSourceId:d.answerSourceId}:{})});
     }
-    if(d.explanation&&!keyData.teacherExplanation) keyPatch.teacherExplanation=d.explanation;
+    const material=current.verifiedMaterialExplanation;
+    if(!keyData.teacherExplanation){
+      if(material?.text){keyPatch.teacherExplanation=material.text;keyPatch.teacherExplanationSource={sourceId:material.sourceId,fileName:material.fileName,page:material.page};}
+      else if(d.explanation) keyPatch.teacherExplanation=d.explanation;
+    }
     if(d.explanationPhotos?.length) keyPatch.teacherExplanationPhotos=firebase.firestore.FieldValue.arrayUnion(...d.explanationPhotos);
     if(d.answeredQuestionId) keyPatch.explanationQuestionIds=firebase.firestore.FieldValue.arrayUnion(d.answeredQuestionId);
     if(Object.keys(keyPatch).length) tx.set(keyRef,{problemId,...keyPatch,updatedAt:now},{merge:true});
