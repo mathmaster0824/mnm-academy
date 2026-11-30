@@ -39,6 +39,8 @@ function openProblemPdfAudit(){
         <button type="button" class="btn outline" data-export>검수 JSON 저장</button>
       </div>
       <p data-page-summary></p><p data-label-origin hidden></p>
+      <button type="button" class="btn outline" data-auto-audit>전체 자동 검수</button>
+      <div data-auto-report></div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:14px;align-items:start;">
         <figure style="margin:0;min-width:0;"><figcaption><b>원본 PDF 쪽</b></figcaption><canvas data-original aria-label="원본 PDF 쪽과 분리 영역" style="display:block;max-width:100%;max-height:50vh;width:auto;height:auto;margin:auto;background:white;border:1px solid var(--line);"></canvas></figure>
         <div style="min-width:0;">
@@ -58,7 +60,7 @@ function openProblemPdfAudit(){
   const status=get('[data-status]'), expectedInput=get('[data-expected]'), original=get('[data-original]'), crop=get('[data-crop]');
   const flags=[...dialog.querySelectorAll('[data-issues] input[type="checkbox"]')];
   const expected=new Map(), pageNotes=new Map(), reviews=new Map();
-  let fileName='', analysis, bitmap, bitmapPage=0, cropUrl='', revision=0;
+  let fileName='', analysis, bitmap, bitmapPage=0, cropUrl='', revision=0, autoReport=null;
   const pageNumber=()=>Number(pageSelect.value);
   const pageRegions=()=>analysis?.byPage.get(pageNumber())||[];
   const regionIndex=()=>regionSelect.value===''?-1:Number(regionSelect.value);
@@ -124,6 +126,7 @@ function openProblemPdfAudit(){
     const file=fileInput.files[0];if(!file)return;
     fileInput.disabled=true;get('[data-results]').hidden=true;status.textContent='PDF 읽는 중…';revision++;
     clearCrop();expected.clear();pageNotes.clear();reviews.clear();
+    autoReport=null;get('[data-auto-report]').replaceChildren();
     try{
       if(analysis){await analysis.pdf.destroy();analysis=null;}
       if(file.size>PDF_BROWSER_MAX_BYTES)throw new Error('512MB 이하의 PDF를 선택하세요.');
@@ -137,6 +140,15 @@ function openProblemPdfAudit(){
       await displayPage();
     }catch(error){showError(error);}
     finally{fileInput.disabled=false;fileInput.value='';}
+  };
+  get('[data-auto-audit]').onclick=async()=>{
+    if(!analysis)return;
+    const button=get('[data-auto-audit]');button.disabled=fileInput.disabled=true;
+    try{
+      autoReport=await runPdfEvidenceAudit(analysis,{onPage:(n,total)=>{status.textContent=`원본 근거 검사 ${n}/${total}쪽…`;}});
+      if(dialog.open){get('[data-auto-report]').innerHTML=renderPdfEvidenceFindings(autoReport);status.textContent='전체 자동 검수 완료';}
+    }catch(error){showError(error);}
+    finally{button.disabled=fileInput.disabled=false;}
   };
   pageSelect.onchange=()=>displayPage().catch(showError);
   regionSelect.onchange=()=>displayRegion().catch(showError);
@@ -162,7 +174,7 @@ function openProblemPdfAudit(){
     const expectedCount=expected.size===pages.length?[...expected.values()].reduce((sum,value)=>sum+value,0):null;
     const report={fileName,mode:'local-pdfjs',method:analysis.meta.method,usedText:analysis.useText,timingMs:analysis.timingMs,
       counts:{detected:detectedCount,expected:expectedCount,reviewed:reviews.size,passed:[...reviews.values()].filter(review=>!review.issues.length).length},
-      ai:{calls:0,model:null,inputTokens:0,outputTokens:0,costUsd:0},pages};
+      ai:{calls:0,model:null,inputTokens:0,outputTokens:0,costUsd:0},pages,...(autoReport?{autoAudit:autoReport}:{})};
     const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));
     const link=document.createElement('a');link.href=url;link.download=fileName.replace(/\.pdf$/i,'')+'-검수.json';link.click();
     setTimeout(()=>URL.revokeObjectURL(url),30000);

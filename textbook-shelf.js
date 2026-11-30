@@ -1,11 +1,11 @@
 const textbookShelf={books:[],sources:[],selected:'',loaded:false,loading:false,busy:false,error:'',notice:'',
   filters:{grade:'',semester:'',publisher:'',edition:''},editing:false,sourceId:'',page:1,pageInfo:null,pageRequest:0,
-  covers:new Map(),coverRequests:new Set(),generation:0,answerPreview:null,legacySearch:null};
+  covers:new Map(),coverRequests:new Set(),generation:0,answerPreview:null,legacySearch:null,autoAudit:null};
 
 function clearTextbookShelf(){
   for(const cover of textbookShelf.covers.values())URL.revokeObjectURL(cover.url);
   textbookShelf.covers.clear();textbookShelf.coverRequests.clear();textbookShelf.generation++;
-  Object.assign(textbookShelf,{books:[],sources:[],selected:'',loaded:false,loading:false,busy:false,editing:false,sourceId:'',page:1,pageInfo:null,answerPreview:null,legacySearch:null,error:'',notice:''});
+  Object.assign(textbookShelf,{books:[],sources:[],selected:'',loaded:false,loading:false,busy:false,editing:false,sourceId:'',page:1,pageInfo:null,answerPreview:null,legacySearch:null,autoAudit:null,error:'',notice:''});
 }
 function textbookRow(snap){return {...snap.data(),id:snap.id};}
 function textbookSelected(){return textbookShelf.books.find(book=>book.id===textbookShelf.selected);}
@@ -97,7 +97,7 @@ async function saveTextbook(form){
 
 function selectTextbook(id){
   if(textbookShelf.busy)return;
-  Object.assign(textbookShelf,{selected:id,editing:false,sourceId:'',pageInfo:null,answerPreview:null,legacySearch:null,error:'',notice:''});
+  Object.assign(textbookShelf,{selected:id,editing:false,sourceId:'',pageInfo:null,answerPreview:null,legacySearch:null,autoAudit:null,error:'',notice:''});
   textbookShelf.pageRequest++;render();loadTextbookCovers();refreshPdfBackgroundJobs();
 }
 async function loadTextbookCovers(){
@@ -425,6 +425,7 @@ function renderTextbookFiles(book){
     ${row.unsegmentedPages?.length?`<small> 영역 검수 ${row.unsegmentedPages.map(Number).join(', ')}쪽</small>`:''}
     ${row.sourceUploaded?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="downloadTextbookPdf(this.dataset.id)">비공개 원본 받기</button>`:''}
     ${row.assetKind==='problems'?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="reviewTextbookPdf(this.dataset.id)">공작소에서 검수</button> <button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTextbookPage(this.dataset.id)">페이지 구조</button>`:''}
+    ${textbookAutoAuditSource(row.id)?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTextbookAutoAudit(this.dataset.id)">자동 검수</button> <button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTextbookAutoAudit(this.dataset.id,true)">최근 검수 이력</button>`:''}
     ${row.assetKind==='problems'&&row.sourceUploaded&&!book.coverUpdatedAt?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="generateTextbookCover(this.dataset.id)">PDF 첫 쪽으로 표지 만들기</button>`:''}
     ${answers.includes(row)?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="loadTextbookMaterialCandidates(this.dataset.id)">저장한 후보 보기</button>`:''}</li>`).join('');
   const picker=(name,label,rows,required=false)=>`<label>${label} <select name="${name}" ${required?'required':''}>${textbookOption('',required?'선택':'연결 없이 검수','')}${rows.map(row=>textbookOption(row.id,row.fileName,'' )).join('')}</select></label>`;
@@ -506,5 +507,5 @@ function renderTextbookShelf(){
       ${book.coverSource==='pdf-first-page'?'<small>표지는 문제 PDF 첫 쪽으로 생성했습니다.</small>':''}
       <div id="problemPdfAutoStatus" role="status">${escapeHtml(pdfBackgroundState.message)}</div><div id="textbookShelfFiles">${renderTextbookFiles(book)}</div>
       ${renderTextbookLegacyJobs(book)}
-      <div id="pdfBackgroundJobs" data-textbook-id="${escapeHtml(book.id)}">${renderPdfBackgroundJobs(book.id)}</div></section>`:''}${renderTextbookPage()}${renderTextbookAnswerPreview()}`;
+      <div id="pdfBackgroundJobs" data-textbook-id="${escapeHtml(book.id)}">${renderPdfBackgroundJobs(book.id)}</div></section>`:''}${renderTextbookPage()}${renderTextbookAnswerPreview()}${renderTextbookAutoAudit()}`;
 }

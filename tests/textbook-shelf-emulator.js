@@ -211,6 +211,36 @@ function pdfAnswerTable() {
     const saved = (await owner.doc('problemSources/'+sourceId+'/pages/1').get()).data();
     check('PDF 쪽과 인쇄 쪽, 단원, 단계, PASS가 함께 저장',saved.pdfPage===1&&saved.printedPage==='17'&&saved.stage==='B'&&saved.pass===true&&saved.subunit==='합성 소단원');
 
+    const auditDrafts=await owner.collection('problemDrafts').where('sourceId','==',sourceId).get();
+    const auditDraft=auditDrafts.docs[0],pristine=auditDraft.data();
+    const short={...pristine.originalRegion,right:pristine.originalRegion.left+(pristine.originalRegion.right-pristine.originalRegion.left)*.015};
+    await auditDraft.ref.update({originalRegion:short,updatedAt:new Date().toISOString()});
+    const auditRow=page.locator('#textbookShelfFiles li').filter({hasText:'sample-cid-ko-noanswer.pdf'});
+    await auditRow.getByRole('button',{name:'자동 검수',exact:true}).click();
+    await page.waitForFunction(() => !textbookShelf.busy && textbookShelf.autoAudit?.id);
+    const firstRun=await page.evaluate(()=>textbookShelf.autoAudit);
+    check('등록 PDF 전체 검수에서 의도적으로 자른 문항에 수정안 제안',firstRun.counts.checked===3&&firstRun.repairs.some(row=>row.id===auditDraft.id&&row.remaining.length===0),JSON.stringify(firstRun.findings));
+    const journal=owner.doc('problemSources/'+sourceId+'/auditRuns/'+firstRun.id);
+    check('검수 결과는 원장 전용 경로에 기록',(await journal.get()).exists);
+    await assertFails(kid.doc(journal.path).get());
+    const modified=firstRun.repairs.find(row=>row.id===auditDraft.id);
+    const mark=firstRun.targets.find(target=>target.key!==modified.key||target.page!==modified.labelPage);
+    await page.getByLabel('교차 검수 JSON 가져오기').setInputFiles({name:'cross-check.json',mimeType:'application/json',
+      buffer:Buffer.from(JSON.stringify({schema:'mnm-pdf-audit-second-opinion-v1',runId:firstRun.id,version:firstRun.version,
+        method:'ocr',model:'synthetic reviewer',apiUsd:0,tokens:0,findings:[{...mark,issues:['formula']}]}))});
+    await page.getByText(/synthetic reviewer/).waitFor();
+    check('독립 검수 JSON과 탐지 내용을 저장',(await journal.collection('opinions').get()).size===1);
+    await page.getByRole('button',{name:'수정안 일괄 반영 및 재검수'}).click();
+    await page.waitForFunction(id => !textbookShelf.busy && textbookShelf.autoAudit?.parentRunId===id,firstRun.id);
+    const fixed=(await auditDraft.ref.get()).data(),change=(await journal.collection('changes').doc(auditDraft.id).get()).data();
+    check('수정 초안과 재검수 기록을 이어서 저장하며 기존 정답은 재확인 대기',change?.priorCropKey===pristine.cropKey&&change.newCropKey===fixed.cropKey&&
+      fixed.originalRegion.right===pristine.originalRegion.right&&fixed.answerNeedsRecheck===true&&
+      (await request('/photo?key='+encodeURIComponent(pristine.cropKey),null)).status===200);
+    const latest=await page.evaluate(()=>textbookShelf.autoAudit);
+    check('재검수에서 수정한 문항의 잘림 경고가 사라짐',!latest.findings.some(row=>row.id===auditDraft.id&&row.issues.includes('clipped')));
+    await page.getByRole('button',{name:'수정 전 검수 결과 보기'}).click();
+    await page.waitForFunction(id=>textbookShelf.autoAudit?.id===id,firstRun.id);
+    check('수정 전 교차 검수 결과를 다시 열 수 있음',await page.getByText(/synthetic reviewer/).isVisible());
     await page.getByLabel('정답 PDF 일괄 등록').setInputFiles({name:'answers.pdf',mimeType:'application/pdf',buffer:pdfAnswerTable()});
     await page.waitForFunction(() => textbookShelf.sources.some(row=>row.backgroundImportState==='archived'));
     await waitUpload(page);
