@@ -129,14 +129,18 @@ async function openProblemCropEditor(draftId=''){
   const dialog=document.createElement('dialog');
   dialog.id='problemCropEditor';
   dialog.setAttribute('aria-labelledby','problemCropTitle');
-  dialog.style.cssText='width:min(94vw,820px);max-height:91vh;overflow:auto;margin:auto;padding:16px;border:1px solid var(--line);border-radius:12px;';
+  dialog.style.cssText='width:min(94vw,1060px);max-height:91vh;overflow:auto;margin:auto;padding:16px;border:1px solid var(--line);border-radius:12px;';
+  const savedCrop=d?problemDraftCropSrc(d):'';
   dialog.innerHTML=`<div class="row between"><h3 id="problemCropTitle">${d?'문항 분리 영역 수정':'누락 문항 추가'}</h3><button type="button" class="btn outline" data-close>닫기</button></div>
     <p data-source></p><div class="row" style="gap:8px;flex-wrap:wrap;align-items:end;">
     <label>원본 PDF <input type="file" accept="application/pdf,.pdf" data-file></label><button type="button" class="btn outline" data-stored hidden>보관된 원본 열기</button>
     <label>PDF 쪽 <input type="number" min="1" step="1" data-page style="width:75px;"></label><label>문항 번호 <input maxlength="60" data-no style="width:150px;"></label></div>
     <p style="font-size:12px;margin:8px 0;">원본에서 문제 전체와 도형을 드래그해 선택하세요. 정답·해설은 영역에서 빼 주세요.</p>
     <div class="row" style="gap:7px;flex-wrap:wrap;">${[['left','왼쪽'],['top','위'],['right','오른쪽'],['bottom','아래']].map(([edge,label])=>`<label>${label} (%) <input type="number" min="0" max="100" step="any" data-edge="${edge}" style="width:65px;"></label>`).join('')}</div>
-    <canvas data-canvas aria-label="원본 PDF 쪽과 선택 영역" style="display:none;max-width:100%;max-height:58vh;width:auto;height:auto;margin:8px auto 0;touch-action:none;cursor:crosshair;border:1px solid var(--line);"></canvas>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:14px;margin-top:8px;align-items:start;">
+      <figure style="margin:0;min-width:0;"><figcaption><b>원본 PDF 쪽</b></figcaption><canvas data-canvas aria-label="원본 PDF 쪽과 선택 영역" style="display:none;max-width:100%;max-height:58vh;width:auto;height:auto;margin:8px auto 0;touch-action:none;cursor:crosshair;border:1px solid var(--line);"></canvas></figure>
+      ${savedCrop?`<figure style="margin:0;min-width:0;"><figcaption><b>현재 분리 이미지</b>${d.page?` · ${escapeHtml(d.page)}쪽`:''}</figcaption><img src="${escapeHtml(savedCrop)}" alt="저장된 분리 문항" style="max-width:100%;max-height:58vh;object-fit:contain;background:white;border:1px solid var(--line);"></figure>`:''}
+    </div>
     <div role="status" data-message style="margin-top:8px;"></div><button type="button" class="btn gold" data-save disabled style="margin-top:8px;">${d?'수정한 영역 저장':'누락 문항 저장'}</button>`;
   document.body.appendChild(dialog);
   dialog.showModal();

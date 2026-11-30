@@ -104,6 +104,8 @@ function allowedUploadType(type, name) {
 
 // ---------- 문제 분석(원장 전용) ----------
 const ANALYSIS_MODEL = "@cf/meta/llama-3.2-11b-vision-instruct";
+// Published Workers AI rates in USD per million tokens, 2026-11-30.
+const VISION_TOKEN_RATES={input:0.0485,output:0.676};
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
 function isModelLicenseError(err) {
@@ -111,13 +113,29 @@ function isModelLicenseError(err) {
   return /5016|prompt[\s\S]*agree|license|acceptable use policy/i.test(msg);
 }
 
-async function runAnalysisModel(env, input) {
+async function runAnalysisModel(env, input, observe) {
+  if(typeof env.AI?.run!=='function') throw new Error('Workers AI binding is missing');
+  const run=async payload=>{
+    const start=Date.now();
+    let output;
+    try{return output=await env.AI.run(ANALYSIS_MODEL,payload);}
+    finally{
+      if(observe){
+        const usage=output?.usage;
+        const count=n=>Number.isSafeInteger(n)&&n>=0?n:null;
+        const inputTokens=count(usage?.prompt_tokens??usage?.input_tokens);
+        const outputTokens=count(usage?.completion_tokens??usage?.output_tokens);
+        observe({model:ANALYSIS_MODEL,elapsedMs:Date.now()-start,returned:output!==undefined,inputTokens,outputTokens,
+          estimatedModelUsd:inputTokens===null||outputTokens===null?null:Number(((inputTokens*VISION_TOKEN_RATES.input+outputTokens*VISION_TOKEN_RATES.output)/1e6).toFixed(9))});
+      }
+    }
+  };
   try {
-    return await env.AI.run(ANALYSIS_MODEL, input);
+    return await run(input);
   } catch (err) {
     if (!isModelLicenseError(err)) throw err;
-    await env.AI.run(ANALYSIS_MODEL, { prompt: "agree" });
-    return await env.AI.run(ANALYSIS_MODEL, input);
+    await run({ prompt: "agree" });
+    return await run(input);
   }
 }
 
@@ -249,7 +267,7 @@ function segmentationPrompt(payload) {
 문항이 없으면 {"segments":[]}. 페이지 번호: ${cleanString(payload.page,20)} / 파일: ${cleanString(payload.fileName,180)}`;
 }
 
-async function segmentProblemPageWithRetry(env, image, payload) {
+async function segmentProblemPageWithRetry(env, image, payload, observe) {
   const system = "You locate math problem regions on a page image. Return one compact JSON object only.";
   const run = (content, maxTokens) => runAnalysisModel(env, {
     messages: [
@@ -259,7 +277,7 @@ async function segmentProblemPageWithRetry(env, image, payload) {
     image,
     max_tokens: maxTokens,
     temperature: 0.05,
-  });
+  },observe);
 
   const firstOutput = await run(segmentationPrompt(payload), 2048);
   try {
@@ -638,9 +656,12 @@ async function pdfImportApi(request,env,url,auth){
     if(!Number.isInteger(from)||from<1||from>job.pageCount)return json({ok:false,error:'페이지 범위 오류'},400,corsHeaders);
     const end=Math.min(job.pageCount,from+9),pages=[];
     for(let n=from;n<=end;n++){
-      const result=await pdfRead(bucket,`${job.mediaPrefix}/results/${n}.json`);
+      const [result,history]=await Promise.all([
+        pdfRead(bucket,`${job.mediaPrefix}/results/${n}.json`),pdfRead(bucket,`${job.mediaPrefix}/metrics/${n}.json`)
+      ]);
+      const measurements=[...(history?.value.attempts||[]),...(result?.value.measurement?[result.value.measurement]:[])];
       pages.push({page:n,state:result?'result-stored':job.failedPages.includes(n)?'failed':'pending',attempts:job.pageAttempts?.[n]||0,
-        imageKey:`${job.mediaPrefix}/pages/${n}.png`,problems:result?.value.problems||[]});
+        imageKey:`${job.mediaPrefix}/pages/${n}.png`,problems:result?.value.problems||[],measurements:measurements.length?measurements:null});
     }
     return json({ok:true,schema:'mnm-pdf-audit-v1',job:pdfPublicJob(job),sourceMeta:job.sourceMeta,answerMap:job.answerMap,
       accuracyVerified:false,costMeasured:false,pages,nextPage:end<job.pageCount?end+1:null},200,corsHeaders);
@@ -754,12 +775,21 @@ async function pdfImportTick(env){
           job.status='processing';job.currentPage=n;job.updatedAt=new Date().toISOString();
           if(!await pdfWrite(bucket,entry.key,job,r.etag))break;
           r=await pdfRead(bucket,entry.key);job=r.value;
+          const start=Date.now(),measurement={method:null,aiCalls:[]};
           try{
             const existing=await pdfRead(bucket,`${job.mediaPrefix}/results/${n}.json`);
-            const result=existing?.value||await pdfProcessPage(env,job,n);
-            if(!existing)await pdfWrite(bucket,`${job.mediaPrefix}/results/${n}.json`,result);
+            const result=existing?.value||await pdfProcessPage(env,job,n,measurement);
+            if(!existing){
+              Object.assign(measurement,{elapsedMs:Date.now()-start,outcome:'completed'});
+              await pdfWrite(bucket,`${job.mediaPrefix}/results/${n}.json`,{...result,measurement});
+            }
             pdfRecordPage(job,n,result);job.error='';
           }catch(e){
+            Object.assign(measurement,{elapsedMs:Date.now()-start,outcome:'failed'});
+            try{
+              const key=`${job.mediaPrefix}/metrics/${n}.json`,history=await pdfRead(bucket,key);
+              await pdfWrite(bucket,key,{attempts:[...(history?.value.attempts||[]),measurement]});
+            }catch(_){/* A metering write must not change page retry behavior. */}
             job.error=`${n}쪽: ${cleanString(e?.message||e,500)}`;
             if(job.pageAttempts[n]>=2)job.failedPages=[...new Set([...job.failedPages,n])];
           }
@@ -790,13 +820,14 @@ async function pdfReadBoundedBody(request,maxBytes){
   finally{await reader.cancel().catch(()=>{});}
   return pdfJoin(chunks);
 }
-async function pdfProcessPage(env,job,n){
+async function pdfProcessPage(env,job,n,measurement){
   const m=await pdfRead(env.PHOTOS,`${job.mediaPrefix}/pages/${n}.json`);if(!m)throw new Error('업로드된 페이지 정보가 없습니다.');
+  measurement.method=m.value.answerPage?'answer-page':m.value.regions?'pdfjs-text':'vision';
   if(m.value.answerPage)return {answerPage:true,problems:[]};
   const object=await env.PHOTOS.get(`${job.mediaPrefix}/pages/${n}.png`);if(!object)throw new Error('페이지 이미지가 없습니다.');
   const bytes=new Uint8Array(await object.arrayBuffer());
   let segments=m.value.regions;
-  if(!segments){const parsed=await segmentProblemPageWithRetry(env,bytesToDataUrl(bytes,'image/png'),{page:n,fileName:job.fileName});
+  if(!segments){const parsed=await segmentProblemPageWithRetry(env,bytesToDataUrl(bytes,'image/png'),{page:n,fileName:job.fileName},call=>measurement.aiCalls.push(call));
     if(!Array.isArray(parsed?.segments))throw new Error('AI 응답에 문항 목록이 없습니다.');
     segments=normalizeSegments(parsed);if(!segments.length)throw new Error('문항 경계를 찾지 못했습니다. 확인 후 이 페이지만 재시도해주세요.');}
   segments=distinctPdfRegions(segments);

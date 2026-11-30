@@ -105,11 +105,8 @@ async function backgroundIngestProblemPdf(file,options={}){
       pdfBackgroundMessage('이미 등록된 PDF입니다. 기존 서버 작업과 결과를 사용합니다.');await refreshPdfBackgroundJobs(true);return;
     }
     if(!job.sourceUploaded)await uploadPdfOriginalParts(file,job.id);
-    const plans=[],pages=[];
-    for(let n=1;n<=pdf.numPages;n++){pdfBackgroundMessage(`업로드 준비 ${n}/${pdf.numPages}쪽 · 아직 화면을 닫지 마세요.`);pages[n]=await pdf.getPage(n);plans.push(await problemPdfPagePlan(pages[n],n));}
-    const built=problemPdfBuildRegions(plans),useText=built.regions.length>0&&Number(built.meta.quality||0)>=.65;
-    let regions=useText?problemPdfCutInlineAnswers(plans,built.regions):[];
-    if(useText)regions=await problemPdfTrimTrailingRegions(pages,plans,regions);
+    const {plans,pages}=await problemPdfPlanDocument(pdf,(n,total)=>pdfBackgroundMessage(`업로드 준비 ${n}/${total}쪽 · 아직 화면을 닫지 마세요.`));
+    const {regions,useText}=await problemPdfSplitByText(pages,plans);
     const uploaded=new Set(job.uploadedPages);
     for(let n=1;n<=pdf.numPages;n++){
       if(uploaded.has(n))continue;
@@ -178,6 +175,20 @@ async function pdfAuditRequest(path){
     })]);
   }finally{clearTimeout(timer);}
 }
+function summarizePdfAuditMeasurements(pages){
+  const measured=pages.filter(page=>page.measurements?.length);
+  const attempts=measured.flatMap(page=>page.measurements);
+  const calls=attempts.flatMap(attempt=>attempt.aiCalls);
+  const priced=calls.filter(call=>call.estimatedModelUsd!==null);
+  return {
+    measuredPages:measured.length, totalPages:pages.length, recordedAttempts:attempts.length,
+    recordedWorkerMs:attempts.reduce((sum,attempt)=>sum+attempt.elapsedMs,0),
+    observedAiCalls:calls.length, models:[...new Set(calls.map(call=>call.model))], callsWithoutCompleteUsage:calls.length-priced.length,
+    knownInputTokens:calls.reduce((sum,call)=>sum+(call.inputTokens??0),0),
+    knownOutputTokens:calls.reduce((sum,call)=>sum+(call.outputTokens??0),0),
+    estimatedModelUsdForKnownUsage:Number(priced.reduce((sum,call)=>sum+call.estimatedModelUsd,0).toFixed(9))
+  };
+}
 async function exportPdfBackgroundAudit(id){
   if(pdfAuditExports.get(id)?.status==='loading')return;
   const previous=pdfAuditExports.get(id);if(previous?.url)URL.revokeObjectURL(previous.url);
@@ -196,6 +207,7 @@ async function exportPdfBackgroundAudit(id){
       data=await pdfAuditRequest('/'+id+'/audit?from='+data.nextPage);
     }
     if(pages.length!==report.job.pageCount)throw new Error('검증자료 일부 페이지가 누락됐습니다. 다시 시도해주세요.');
+    report.processing=summarizePdfAuditMeasurements(pages);
     state.text=JSON.stringify(report,null,2);state.url=URL.createObjectURL(new Blob([state.text],{type:'application/json'}));
     state.fileName='Mnm-PDF-검증-'+id.slice(0,12)+'.json';state.status='ready';
     pdfBackgroundMessage('검증자료 준비 완료 · JSON 파일 내려받기를 눌러주세요. 아직 기기에 저장된 것은 아닙니다.');

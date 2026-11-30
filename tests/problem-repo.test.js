@@ -840,6 +840,16 @@ const check = (name, ok, detail) => { results.push(ok); console.log(`PROBLEM-REP
   });
   check('촘촘한 문항끼리 영역이 겹치지 않음',bounds.first<=bounds.next,JSON.stringify(bounds));
   check('다음 유형 제목은 앞 문항 본문·영역에 포함하지 않고 마지막 문항은 페이지 아래쪽까지 보존',bounds.text==='본문 둘'&&bounds.last===800,JSON.stringify(bounds));
+  const fragmentedHeader=await page.evaluate(()=>{
+    const width=600,height=800;
+    const item=(str,x,y,width)=>({str,width,transform:[12,0,0,12,x,height-y]});
+    const items=[item('001',48,120,24),item('문제 본문',85,120,70),item('유',48,270,14),item('형',62,270,14),item('03',83,270,16),
+      item('002',48,340,24),item('다음 문제',85,340,70),item('003',48,550,24),item('마지막 문제',85,550,70)];
+    const plan={width,height,pageNo:1,items,candidates:problemPdfDetectNumberItems(items,{width,height})};
+    const regions=problemPdfBuildRegions([plan]).regions;
+    return {numbers:regions.map(r=>r.problemNo),bottom:regions[0]?.y1,text:problemPdfRegionText(items,regions[0],height)};
+  });
+  check('PDF.js가 유형 제목을 글자 조각으로 읽어도 앞 문항 이미지에서 제목을 제외',fragmentedHeader.numbers.join()==='01,02,03'&&fragmentedHeader.bottom===256&&fragmentedHeader.text==='문제 본문',JSON.stringify(fragmentedHeader));
 
   if(pdfDir){
     const sourceId='pdfjob_'+'a'.repeat(64);
@@ -885,6 +895,7 @@ const check = (name, ok, detail) => { results.push(ok); console.log(`PROBLEM-REP
     const editor=page.getByRole('dialog');
     await editor.getByRole('button',{name:'보관된 원본 열기'}).click();
     await editor.locator('canvas').waitFor({state:'visible'});
+    await editor.getByRole('img',{name:'저장된 분리 문항'}).waitFor({state:'visible'});
     const canvas=editor.locator('canvas');
     await canvas.scrollIntoViewIfNeeded();
     const rect=await canvas.boundingBox();
@@ -954,6 +965,25 @@ const check = (name, ok, detail) => { results.push(ok); console.log(`PROBLEM-REP
       return {problemId,second,key:key?.answer,hasPublicAnswer:Object.hasOwn(pub||{},'answer'),sources:pub?.sourceOccurrences?.length,asset:key?.teacherExplanationPhotos?.[0]?.storageKey,question:window.__store.questions.q_keep.problemId};
     },draftId);
     check('정답·분류까지 검수 후 정식 등록, 동일 문항은 같은 ID에 새 출처만 연결하고 기존 질문 및 자필 풀이 보존',saved.problemId&&saved.second.status==='duplicate'&&saved.problemId===saved.second.problemId&&saved.key==='6'&&!saved.hasPublicAnswer&&saved.sources===2&&saved.asset==='handwritten/keep.jpg'&&saved.question===saved.problemId,JSON.stringify(saved));
+
+    const serverActivity=()=>worker.uploads.length+worker.segment+worker.deletes;
+    const requestsBeforeAudit=serverActivity();
+    await page.getByRole('button',{name:'PDF 원본·분리 이미지 검수',exact:true}).click();
+    const audit=page.getByRole('dialog',{name:'PDF 원본·분리 이미지 검수'});
+    await audit.getByLabel('검수할 PDF').setInputFiles(path.join(__dirname,'fixtures','sample-cid-ko.pdf'));
+    await audit.getByRole('img',{name:'선택한 분리 문항'}).waitFor({state:'visible'});
+    await audit.getByLabel('원본에서 센 문항 수').fill('3');
+    await audit.getByLabel('도형 누락').check();
+    await audit.getByLabel('검수 메모').fill('합성 UI 검증용 표시');
+    await audit.getByRole('button',{name:'선택 문항 검수 기록'}).click();
+    check('로컬 검수에서 원본과 분리 이미지 비교, 원본 건수 대조 및 문항별 결함 기록',await audit.locator('canvas').isVisible()&&/자동 분리 2문항.*자동−원본 -1/.test(await audit.locator('[data-page-summary]').textContent())&&/이미지 검수 1\/3/.test(await audit.locator('[data-summary]').textContent()));
+    const [download]=await Promise.all([page.waitForEvent('download'),audit.getByRole('button',{name:'검수 JSON 저장'}).click()]);
+    const report=JSON.parse(fs.readFileSync(await download.path(),'utf8'));
+    check('로컬 JSON에 자동·원본 건수, 결함, 타이밍, AI 호출 0을 기록하고 서버를 사용하지 않음',serverActivity()===requestsBeforeAudit&&report.counts.detected===3&&report.counts.expected===null&&report.pages[0].expectedCount===3&&report.pages[0].regions[0].review.issues[0]==='figure'&&report.ai.calls===0&&report.ai.costUsd===0&&report.timingMs.split>=0,JSON.stringify(report.counts));
+    await audit.getByRole('combobox',{name:/^PDF 쪽/}).selectOption('3');
+    await audit.getByText('정답표로 감지 · 자동 분리 0문항').waitFor();
+    check('검수 화면에서 정답표 쪽을 열어도 분리 문항으로 표시되지 않음',!await audit.getByRole('img',{name:'선택한 분리 문항'}).isVisible());
+    await audit.getByRole('button',{name:'닫기'}).click();
   }
 
   check('페이지 오류 없음', errs.length === 0, errs.slice(0, 3).join(' | '));

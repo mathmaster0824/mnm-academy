@@ -10235,13 +10235,20 @@ function problemPdfRegionBottom(p,x0,x1,top,nextTop){
 // 유형 번호가 빠졌거나 겹치면 추측하지 않고 식별자에 쪽·단을 넣고 reviewReason 을 남겨 검토로 둔다.
 const PROBLEM_PDF_TYPE_HEAD_RE=/^유형\s*0*(\d{1,3})(?=\s|$)/;
 const PROBLEM_PDF_REP_MARK_RE=/^대표\s*(?:유형|문제)(?=\s|$)/;
-function problemPdfRepresentativeRegions(plans,rails,numbered){
+function problemPdfLayoutLines(items){
+  const positioned=(items||[]).map(it=>({text:it.str,x:it.transform?.[4],y:it.transform?.[5],w:it.width,h:it.height}));
+  const knownWidths=positioned.filter(it=>Number(it.w)>0);
+  return [...new Map([...positioned,...problemPdfJoinedTextLines(knownWidths)]
+    .map(line=>({...line,kind:PROBLEM_PDF_TYPE_HEAD_RE.test(String(line.text||'').trim().normalize('NFKC'))?'head':PROBLEM_PDF_REP_MARK_RE.test(String(line.text||'').trim().normalize('NFKC'))?'mark':''}))
+    .filter(line=>line.kind).map(line=>[[line.kind,line.x,line.y].join('|'),line])).values()];
+}
+function problemPdfRepresentativeRegions(plans,rails,numbered,layoutByPage){
   const twoCol=!!rails.right, ev=[];
   for(const p of plans){
     if(p.isAnswerPage) continue;
-    for(const it of p.items||[]){
-      const str=String(it.str||'').trim(); if(!str) continue;
-      const tr=it.transform||[], x=Number(tr[4]||0), top=p.height-Number(tr[5]||0), xn=x/Math.max(1,p.width);
+    for(const line of layoutByPage.get(p.pageNo)||[]){
+      const str=String(line.text||'').normalize('NFKC').trim();
+      const x=Number(line.x), top=p.height-Number(line.y), xn=x/Math.max(1,p.width);
       if(!Number.isFinite(x)||!Number.isFinite(top)||top<p.height*.03||top>p.height*.96) continue;
       const head=str.match(PROBLEM_PDF_TYPE_HEAD_RE), mark=!head&&PROBLEM_PDF_REP_MARK_RE.test(str);
       if(!head&&!mark) continue;
@@ -10250,7 +10257,7 @@ function problemPdfRepresentativeRegions(plans,rails,numbered){
         const L=rails.left?rails.left.mean:.09, R=rails.right.mean;
         if(xn<.5){ if(xn>L+.07) continue; side='L'; } else { if(xn>R+.07||xn<R-.05) continue; side='R'; }
       }else if(xn>.25) continue;
-      ev.push({kind:head?'head':'mark',no:head?Number(head[1]):0,page:p.pageNo,side,top,x,item:it,p});
+      ev.push({kind:head?'head':'mark',no:head?Number(head[1]):0,page:p.pageNo,side,top,x,p});
     }
   }
   ev.sort((a,b)=>a.page-b.page||(a.side===b.side?a.top-b.top:(a.side==='R'?1:-1)));
@@ -10328,6 +10335,7 @@ function problemPdfBuildRegions(plans){
   const rails=problemPdfClusterRails(plans);
   const seq=problemPdfSequentialLabels(plans,rails);
   const all=[], hasDuplicatePrinted=seq.labels.some((x,i,a)=>a.findIndex(y=>y.n===x.n)!==i);
+  const layoutByPage=new Map(plans.filter(p=>!p.isAnswerPage).map(p=>[p.pageNo,problemPdfLayoutLines(p.items)]));
 
   for(let i=0;i<seq.labels.length;i++){
     const label=seq.labels[i], p=plans.find(x=>x.pageNo===label.page); if(!p) continue;
@@ -10350,7 +10358,7 @@ function problemPdfBuildRegions(plans){
       segmentationMethod:'text-rail-sequence',markerPrefixLen:Number(label.prefixLen||0)
     });
   }
-  const reps=problemPdfRepresentativeRegions(plans,rails,all);
+  const reps=problemPdfRepresentativeRegions(plans,rails,all,layoutByPage);
   const advanced=problemPdfAdvancedRegions(plans,all);
   if(reps.length||advanced.length){
     all.push(...reps,...advanced);
@@ -10370,10 +10378,10 @@ function problemPdfBuildRegions(plans){
   for(const p of plans){
     const pageRegions=all.filter(r=>r.page===p.pageNo);
     if(!pageRegions.length) continue;
-    const headings=(p.items||[]).filter(it=>PROBLEM_PDF_TYPE_HEAD_RE.test(String(it.str||'').normalize('NFKC').trim()));
+    const headings=(layoutByPage.get(p.pageNo)||[]).filter(line=>line.kind==='head');
     for(const r of pageRegions){
-      for(const it of headings){
-        const x=Number(it.transform?.[4]), cut=p.height-Number(it.transform?.[5])-14;
+      for(const line of headings){
+        const x=Number(line.x), cut=p.height-Number(line.y)-14;
         if(x>=r.x0 && x<r.x0+p.width*.23 && cut>r.markerY+4 && cut<r.y1) r.y1=cut;
       }
       for(const later of pageRegions){
@@ -10633,19 +10641,21 @@ const PROBLEM_PDF_ANSWER_TITLE_RE=/정답표|빠른\s*정답|빠른\s*답|정답
 // 글 폭(w)을 아는 경우 앞 글 끝과 다음 글 시작 사이가 PROBLEM_PDF_LINE_BREAK_GAP 보다 넓으면 다른 덩어리로 나눈다
 // (꼬리말의 왼쪽 안내문과 오른쪽 끝 라벨이 한 줄로 이어 붙어 제목처럼 보이는 것을 막는다). 글 조각이 맞붙은 PDF 는 간격이 거의 0이라 한 줄로 유지된다.
 const PROBLEM_PDF_LINE_BREAK_GAP=18;
-function problemPdfAnswerTextLines(items){
+function problemPdfJoinedTextLines(items){
   const out=[];
   for(const r of problemPdfGroupAnswerRows(items)){
     let cur=[], prevEnd=null;
+    const append=()=>out.push({text:cur.map(it=>it.text).join(''),x:cur[0].x,y:cur[0].y});
     for(const it of r.items){
-      if(cur.length&&prevEnd!==null&&it.w!==null&&it.x-prevEnd>PROBLEM_PDF_LINE_BREAK_GAP){ out.push(cur.join('')); cur=[]; }
-      cur.push(it.text);
+      if(cur.length&&prevEnd!==null&&it.w!==null&&it.x-prevEnd>PROBLEM_PDF_LINE_BREAK_GAP){ append(); cur=[]; }
+      cur.push(it);
       prevEnd=it.w!==null?it.x+it.w:null;
     }
-    if(cur.length) out.push(cur.join(''));
+    if(cur.length) append();
   }
   return out;
 }
+function problemPdfAnswerTextLines(items){return problemPdfJoinedTextLines(items).map(line=>line.text);}
 // 정답표 '제목' 줄: 짧고, 문장이 아니어야 한다. "정답은 마지막 쪽의 정답표에서 확인하세요." 같은 안내 문장은 제목이 아니다.
 function problemPdfLineIsAnswerTitle(line){
   const t=String(line||'').normalize('NFKC').replace(/\s+/g,'');
@@ -10671,6 +10681,24 @@ async function problemPdfPagePlan(page,pageNo){
     isAnswerPage:problemPdfIsAnswerPageText(pageText,problemPdfAnswerTextLines(items.map(x=>({text:x.str,x:x.transform?.[4],y:x.transform?.[5],w:x.width,h:x.height})))),
     candidates:problemPdfDetectNumberItems(items,viewport)
   };
+}
+async function problemPdfPlanDocument(pdf,onPage){
+  const pages=[], plans=[];
+  for(let n=1;n<=pdf.numPages;n++){
+    onPage?.(n,pdf.numPages);
+    pages[n]=await pdf.getPage(n);
+    plans.push(await problemPdfPagePlan(pages[n],n));
+  }
+  return {pages,plans};
+}
+async function problemPdfSplitByText(pages,plans){
+  const built=problemPdfBuildRegions(plans);
+  const useText=built.regions.length>0&&Number(built.meta.quality||0)>=.65;
+  if(useText){
+    problemPdfCutInlineAnswers(plans,built.regions);
+    await problemPdfTrimTrailingRegions(pages,plans,built.regions);
+  }
+  return {...built,useText};
 }
 async function problemPdfPageImageBlob(page){
   const scale=1.15, vp=page.getViewport({scale}), canvas=document.createElement('canvas');
@@ -11130,18 +11158,16 @@ async function autoIngestProblemPdf(input,options={}){
     say('PDF 엔진 불러오는 중…');
     const pdfjs=await loadMnmPdfJs(), bytes=new Uint8Array(await file.arrayBuffer());
     const fileHash=await pdfSourceFingerprint(file);
-    const pdf=await pdfjs.getDocument({data:bytes,cMapUrl:PROBLEM_PDF_CMAP_URL,cMapPacked:true}).promise, pages=[], plans=[];
-    for(let n=1;n<=pdf.numPages;n++){ say(`페이지 분석 ${n}/${pdf.numPages}`); const pg=await pdf.getPage(n); pages[n]=pg; plans.push(await problemPdfPagePlan(pg,n)); }
-    const built=problemPdfBuildRegions(plans);
+    const pdf=await pdfjs.getDocument({data:bytes,cMapUrl:PROBLEM_PDF_CMAP_URL,cMapPacked:true}).promise;
+    const {pages,plans}=await problemPdfPlanDocument(pdf,(n,total)=>say(`페이지 분석 ${n}/${total}`));
+    const built=await problemPdfSplitByText(pages,plans);
     let regions=built.regions, segmentationMeta=built.meta;
-    let textDetected=regions.length>0&&Number(segmentationMeta.quality||0)>=.65;
+    const textDetected=built.useText;
     if(!textDetected){
       say(`텍스트 문항경계 신뢰도 낮음 (${Math.round(Number(segmentationMeta.quality||0)*100)}%) · AI 이미지 분리로 전환…`);
       regions=await problemPdfVisionRegions(pdf,pages,file,say,plans);
       segmentationMeta={method:'ai-page-vision',quality:regions.length?1:0,detected:regions.length,layout:'vision'};
-      textDetected=false;
     }
-    if(textDetected&&regions.length){ regions=problemPdfCutInlineAnswers(plans,regions); regions=await problemPdfTrimTrailingRegions(pages,plans,regions); }
     if(!regions.length) throw new Error('문항을 찾지 못했습니다. 텍스트 탐지와 AI 이미지 탐지를 모두 확인해주세요.');
     say(`문항 ${regions.length}개 탐지 · ${segmentationMeta.layout||''} · 경계품질 ${Math.round(Number(segmentationMeta.quality||0)*100)}% · 정답표 확인 중…`);
     const answerMap=options.answerMap instanceof Map?options.answerMap:await problemPdfExtractAnswerCandidates(pdf), sourceMeta={...problemPdfSourceMeta(file.name),...options.sourceMeta};
@@ -11605,7 +11631,7 @@ async function saveProblemWorkshopTaxonomy(id){
 }
 function renderProblemWorkshopPage(){
   return '<h1 class="page-title">🛠️ 문제공작소</h1><p class="page-sub">PDF 문항의 분리 영역과 출처를 확인하고, 정답·분류까지 검수한 문항은 문제저장소에 정식 등록할 수 있습니다.</p>'+
-    '<div class="card" style="margin-bottom:12px;border-left:4px solid var(--gold);"><b>작업 순서</b><div style="font-size:12px;line-height:1.8;margin-top:5px;">PDF 등록 → 문항 이미지·출처 확인 → 원장 검토 문항에서 활용 → 정답·분류 확인 후 정식 등록</div><div style="font-size:11px;color:#7a7666;margin-top:4px;">전체 자료를 한꺼번에 넣지 않아도 됩니다. 처음에는 한 PDF의 일부 문항만 처리해도 돼요.</div><button class="btn sm outline" style="margin-top:8px;" onclick="setProblemRepoTab(\'reviewed\');goto(\'problemRepo\')">원장 검토 문항 보기</button></div>'+renderProblemIngest();
+    '<div class="card" style="margin-bottom:12px;border-left:4px solid var(--gold);"><b>작업 순서</b><div style="font-size:12px;line-height:1.8;margin-top:5px;">PDF 등록 → 문항 이미지·출처 확인 → 원장 검토 문항에서 활용 → 정답·분류 확인 후 정식 등록</div><div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px;"><button class="btn sm outline" onclick="openProblemPdfAudit()">PDF 원본·분리 이미지 검수</button><button class="btn sm outline" onclick="setProblemRepoTab(\'reviewed\');goto(\'problemRepo\')">원장 검토 문항 보기</button></div></div>'+renderProblemIngest();
 }
 
 function renderProblemRepository(){
@@ -12518,7 +12544,8 @@ function renderMonthlyReports(){
 initFirebase();
 </script>
 <script src="problem-draft-review.js"></script>
-<script src="pdf-background-import.js?v=2026-11-29-review"></script>
+<script src="pdf-background-import.js?v=2026-11-30-audit"></script>
+<script src="problem-pdf-audit.js"></script>
 <script src="book-tracker.js?v=20261126-6"></script>
 </body>
 </html>

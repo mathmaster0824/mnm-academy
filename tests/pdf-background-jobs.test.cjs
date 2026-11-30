@@ -43,13 +43,20 @@ test('PNG filters 0–4 roundtrip and crop preserves pixels',async()=>{
 });
 test('server keeps processing after browser context is discarded, stores crops, resumes without duplicates',async()=>{
  const bucket=new Bucket();let first=runtime(bucket);const id=await stage(first);assert.equal((await call(first,'/'+id+'/start',{})).status,503);await first.c.tick(first.env);assert.equal((await call(first,'/'+id+'/start',{})).status,202);
- first=null;let aiCalls=0;const server=runtime(bucket,async()=>{aiCalls++;return {response:aiCalls===1?'not JSON':'{"segments":[{"problemNo":"2","left":0,"top":0,"right":1,"bottom":1}]}'}});
+ first=null;let aiCalls=0;const server=runtime(bucket,async()=>{aiCalls++;return {response:aiCalls===1?'not JSON':'{"segments":[{"problemNo":"2","left":0,"top":0,"right":1,"bottom":1}]}',...(aiCalls===2?{usage:{prompt_tokens:3000,completion_tokens:500}}:{})};});
  await server.c.tick(server.env);const result=await call(server,'/'+id+'/result');assert.equal(result.status,200);assert.equal(result.data.problems.length,2);assert.equal(result.data.job.status,'ready');assert.equal(aiCalls,2);for(const p of result.data.problems){assert.ok(await bucket.get(p.cropKey));assert.equal(p.cropHash.length,64);}
  await server.c.tick(server.env);assert.equal(aiCalls,2);const duplicate=await call(server,'',{fileHash:'a'.repeat(64),fileName:'test.pdf',pageCount:2,sourceMeta:{materialKind:'exam'},answerMap:[]});assert.equal(duplicate.data.job.id,id);assert.equal(duplicate.data.job.status,'ready');
+ const audit=(await call(server,'/'+id+'/audit')).data;
+ assert.equal(audit.pages[0].measurements[0].method,'pdfjs-text');
+ assert.deepEqual(audit.pages[0].measurements[0].aiCalls,[]);
+ const recorded=audit.pages[1].measurements[0];assert.equal(recorded.method,'vision');assert.equal(recorded.outcome,'completed');assert.ok(recorded.elapsedMs>=0);
+ assert.equal(recorded.aiCalls.length,2);assert.equal(recorded.aiCalls[0].inputTokens,null);assert.equal(recorded.aiCalls[0].estimatedModelUsd,null);
+ assert.equal(recorded.aiCalls[1].model,'@cf/meta/llama-3.2-11b-vision-instruct');assert.equal(recorded.aiCalls[1].inputTokens,3000);assert.equal(recorded.aiCalls[1].outputTokens,500);assert.equal(recorded.aiCalls[1].estimatedModelUsd,.0004835);
 });
 test('two persistent page failures stop; retry keeps successful page and its crop',async()=>{
  const bucket=new Bucket();let calls=0;let r=runtime(bucket,async()=>{calls++;return {response:'bad'};});const id=await stage(r);await r.c.tick(r.env);await call(r,'/'+id+'/start',{});await r.c.tick(r.env);
  const j=(await call(r,'/'+id)).data.job;assert.equal(j.status,'error');assert.deepEqual(j.donePages,[1]);assert.deepEqual(j.failedPages,[2]);assert.equal(calls,4);assert.equal((await call(r,'/'+id+'/result')).status,409);
+ const audit=(await call(r,'/'+id+'/audit')).data;assert.deepEqual(audit.pages[1].measurements.map(attempt=>[attempt.outcome,attempt.aiCalls.length]),[['failed',2],['failed',2]]);
  const successKeys=[...bucket.data.keys()].filter(k=>k.includes('/crops/'));r=runtime(bucket,async()=>({response:'{"segments":[{"problemNo":"2","left":0,"top":0,"right":1,"bottom":1}]}'}));await call(r,'/'+id+'/retry',{});await r.c.tick(r.env);assert.equal((await call(r,'/'+id)).data.job.status,'ready');assert.equal(successKeys.filter(k=>bucket.data.has(k)).length,1);
 });
 test('scheduler lease prevents concurrent workers; authorization isolates jobs and job metadata is not a public photo',async()=>{
