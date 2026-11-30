@@ -9,6 +9,7 @@ const revision = 'c8112b7d6df42848b1d2d74bdd08c5cda359a31c';
 const productionProject = 'math-master-6a888';
 const productionWorker = 'mnm-photo-api';
 const productionBucket = 'mnm-private-photos';
+const previewBinding = 'TEXTBOOK_BUCKET';
 const storageName = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
 const webFields = ['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId', 'measurementId'];
 const run = promisify(execFile);
@@ -72,6 +73,8 @@ async function build(configPath, outputPath) {
     .replaceAll(productionUid, directorUid)
     .replaceAll(productionProject, projectId)
     .replace(`R2 버킷 ${productionBucket}, AI = Workers AI, (선택) FIREBASE_PROJECT_ID`, `테스트 R2 버킷 ${bucketName}, FIREBASE_PROJECT_ID`)
+    .replaceAll('PHOTOS', previewBinding)
+    .replace(`binding: "${previewBinding}",`, `binding: "${previewBinding}",\n        r2Binding: true,\n        status: 'ready',`)
     .replace(jobTextbook, `${jobTextbook}\n    if(!textbookId)return json({ok:false,error:'교재 서재에서 원본을 등록해주세요.'},400,corsHeaders);`);
   const rules = rulesBuffer.toString().replaceAll(productionUid, directorUid);
   const wrapper = `import archive from './mnm-photo-api.mjs';
@@ -80,7 +83,7 @@ const expectedProject = ${JSON.stringify(projectId)};
 
 export default {
   async fetch(request, env) {
-    if (env.FIREBASE_PROJECT_ID !== expectedProject || env.TEXTBOOK_ARCHIVE_ONLY !== '1' || !env.PHOTOS || env.AI) {
+    if (env.FIREBASE_PROJECT_ID !== expectedProject || env.TEXTBOOK_ARCHIVE_ONLY !== '1' || !env.${previewBinding} || env.AI) {
       return Response.json({ ok: false, error: 'Invalid textbook preview bindings' }, { status: 503 });
     }
     const path = new URL(request.url).pathname;
@@ -117,7 +120,7 @@ export default {
       workers_dev: true,
       preview_urls: false,
       assets: { directory: './public', binding: 'ASSETS', run_worker_first: true },
-      r2_buckets: [{ binding: 'PHOTOS', bucket_name: bucketName }],
+      r2_buckets: [{ binding: previewBinding, bucket_name: bucketName }],
       vars: { FIREBASE_PROJECT_ID: projectId, TEXTBOOK_ARCHIVE_ONLY: '1' },
     }, null, 2) + '\n',
   };

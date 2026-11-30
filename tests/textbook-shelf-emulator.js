@@ -53,6 +53,7 @@ function pdfAnswerTable() {
   if (preview) {
     assert.ok(archiveOnly && config.vars.FIREBASE_PROJECT_ID === projectId && config.vars.TEXTBOOK_ARCHIVE_ONLY === '1');
     assert.equal(config.triggers, undefined);
+    assert.deepEqual(config.r2_buckets.map(item => item.binding), ['TEXTBOOK_BUCKET']);
   }
   const rules = await fs.readFile(preview ? path.join(preview, 'firebase/firestore.rules') : 'firestore.rules', 'utf8');
   const director = rules.match(/request\.auth\.uid == '([^']+)'/)[1];
@@ -167,7 +168,8 @@ function pdfAnswerTable() {
     if (preview) {
       const health=await (await request('/health',null)).json();
       check('프리뷰 Worker의 명시적 테스트 Firebase 바인딩, 원본 보관 모드 및 AI·예약 처리 미사용',
-        health.firebaseProject===projectId&&health.textbookArchiveOnly&&!health.ai&&!health.pdfSchedulerReady);
+        health.firebaseProject===projectId&&health.binding==='TEXTBOOK_BUCKET'&&health.r2Binding===true&&health.status==='ready'&&
+        health.textbookArchiveOnly&&!health.ai&&!health.pdfSchedulerReady);
       const legacy=await request('/pdf-imports',token,'POST',JSON.stringify({fileName:'legacy.pdf',fileHash:'a'.repeat(64),pageCount:1}));
       check('원본 보관 프리뷰에서 기존 공작소 업로드와 사진 저장 API 차단',
         legacy.status===400&&(await request('/upload',token,'POST','no files')).status===404);

@@ -13,7 +13,9 @@
 
 ## 프리뷰 구성과 승인 범위
 
-기존 Cloudflare 계정 안에서 전용 테스트 Worker가 정적 앱과 원본 보관 API를 같은 주소에서 제공한다. R2 `PHOTOS`에는 별도의 비공개 테스트 버킷을 연결한다. Firebase는 테스트 프로젝트의 Authentication과 기본 Firestore를 사용하고, 그 프로젝트의 원장 UID를 앱·규칙·Worker에 일치시킨다. 이미 분리된 테스트 자원이 있으면 재사용한다. 기존 Firebase Hosting 프로젝트에 프리뷰 채널만 추가하면 같은 Firebase 리소스를 사용하므로 프로젝트 수준에서 분리한다. [Firebase Hosting 프리뷰 채널](https://firebase.google.com/docs/hosting/test-preview-deploy) · [Workers 정적 자산](https://developers.cloudflare.com/workers/static-assets/)
+기존 Cloudflare 계정 안에서 전용 테스트 Worker가 정적 앱과 원본 보관 API를 같은 주소에서 제공한다. 테스트 R2 바인딩 `TEXTBOOK_BUCKET`에는 별도의 비공개 테스트 버킷을 연결한다. Firebase는 테스트 프로젝트의 Authentication과 기본 Firestore를 사용하고, 그 프로젝트의 원장 UID를 앱·규칙·Worker에 일치시킨다. 기존 Firebase Hosting 프로젝트에 프리뷰 채널만 추가하면 같은 Firebase 리소스를 사용하므로 프로젝트 수준에서 분리한다. [Firebase Hosting 프리뷰 채널](https://firebase.google.com/docs/hosting/test-preview-deploy) · [Workers 정적 자산](https://developers.cloudflare.com/workers/static-assets/)
+
+원장이 준비한 테스트 Firebase 프로젝트는 `mnm-textbook-test`이며 Firestore 데이터베이스는 `(default)`다. Worker 이름은 `mnm-textbook-test-api`, R2 버킷 이름은 `mnm-textbook-test`, 바인딩은 `TEXTBOOK_BUCKET`이다. [테스트 Worker](https://mnm-textbook-test-api.jihagondu.workers.dev/) · [테스트 Firebase 설정](https://console.firebase.google.com/project/mnm-textbook-test/settings/general)
 
 프리뷰 후보 `c8112b7`에서 교재 서재와 원본 보관 경로를 재사용한다. Worker의 API는 교재별 문제 PDF·정답 PDF·교사용 PDF 및 표지를 보관한다. 분석 경로는 차단하며, AI 바인딩과 예약 실행을 구성하지 않는다. 학생·교재·원본은 합성 자료로 시작한다. 운영 DB 복제는 필요하지 않다. 테스트 Worker에는 운영 도메인을 연결하지 않는다.
 
@@ -36,13 +38,13 @@ Firestore Spark와 기존 Cloudflare 계정의 Workers Free·R2 Standard 한도�
 {
   "firebase": {
     "apiKey": "테스트 Firebase Web 앱 API 키",
-    "authDomain": "테스트프로젝트ID.firebaseapp.com",
-    "projectId": "테스트프로젝트ID",
+    "authDomain": "mnm-textbook-test.firebaseapp.com",
+    "projectId": "mnm-textbook-test",
     "appId": "테스트 Firebase Web 앱 ID"
   },
   "directorUid": "테스트 원장 UID",
-  "workerName": "mnm-textbook-archive-test",
-  "bucketName": "mnm-textbook-archive-test"
+  "workerName": "mnm-textbook-test-api",
+  "bucketName": "mnm-textbook-test"
 }
 ```
 
@@ -50,22 +52,26 @@ Firestore Spark와 기존 Cloudflare 계정의 Workers Free·R2 Standard 한도�
 node scripts/build-textbook-preview.mjs /tmp/mnm-textbook-test.json /tmp/mnm-textbook-test-build
 ```
 
-패키지는 새 디렉터리에만 생성된다. 생성 스크립트는 운영 Firebase 값이나 Worker·버킷 이름을 거부하고, 규칙과 Worker의 테스트 프로젝트를 고정한다. R2 바인딩에 실제 어떤 버킷이 붙었는지는 Cloudflare 대시보드에서도 확인한다. 테스트 프로젝트 권한과 전용 버킷을 확인한 뒤 아래 명령을 실행한다. `TEST_FIREBASE_PROJECT_ID`는 해당 테스트 프로젝트의 실제 ID로 설정한다.
+패키지는 새 디렉터리에만 생성된다. 생성 스크립트는 운영 Firebase 값이나 Worker·버킷 이름을 거부하고, 규칙과 Worker의 테스트 프로젝트를 고정한다. R2 바인딩에 실제 어떤 버킷이 붙었는지는 Cloudflare 대시보드에서도 확인한다. 테스트 프로젝트의 규칙 게시 권한과 테스트 Worker 수정 권한을 연결한 뒤 아래 명령을 실행한다.
 
 ```bash
-firebase deploy --only firestore:rules --project "$TEST_FIREBASE_PROJECT_ID" --config /tmp/mnm-textbook-test-build/firebase/firebase.json
+firebase deploy --only firestore:rules --project mnm-textbook-test --config /tmp/mnm-textbook-test-build/firebase/firebase.json
 npx wrangler deploy --dry-run --config /tmp/mnm-textbook-test-build/wrangler.json
 npx wrangler deploy --config /tmp/mnm-textbook-test-build/wrangler.json
 ```
 
 로컬에서는 `demo-mnm-textbooks` 프로젝트 ID와 합성 Firebase Web 설정으로 패키지를 생성하고 `MNM_ARCHIVE_ONLY_TEST=1 MNM_TEXTBOOK_PREVIEW_DIR=<패키지 경로> node tests/textbook-shelf-emulator.js`를 실행한다. 테스트는 Chromium, Firestore Emulator, Miniflare 및 기존 PDF.js 테스트 의존성을 사용한다. `MNM_ARCHIVE_REAL_PDF`로 작업 트리 밖의 승인된 실제 PDF를 지정할 수 있다. 에뮬레이터 결과는 클라우드 설정과 분리해 기록한다.
 
+실제 프리뷰는 `node tests/textbook-preview-live.js --probe`로 읽기 전용 브라우저 확인을 할 수 있다. 인증 포함 인수 검사에는 `MNM_TEST_DIRECTOR_EMAIL`, `MNM_TEST_DIRECTOR_PASSWORD`, `MNM_TEST_STUDENT_CODE`, `MNM_TEST_STUDENT_PIN`을 시크릿으로 연결한 후 `node tests/textbook-preview-live.js`를 실행한다. 학생 코드는 Firebase Authentication 계정과 별도로 앱에서 사용하는 코드와 PIN이다. 이 테스트는 지정된 테스트 Worker에만 합성 교재와 PDF를 등록한다.
+
 ## 실제 프리뷰 인수 항목
 
-1. 테스트 Worker의 `/health`에서 테스트 Firebase 프로젝트, `textbookArchiveOnly=true`, `ai=false`를 확인한다. 대시보드의 **Workers & Pages → 테스트 Worker → Bindings**에서 `PHOTOS`가 전용 테스트 버킷을 가리키는지 확인한다.
+1. 테스트 Worker의 `/health`에서 테스트 Firebase 프로젝트, `textbookArchiveOnly=true`, `ai=false`를 확인한다. 대시보드의 **Workers & Pages → 테스트 Worker → Bindings**에서 `TEXTBOOK_BUCKET`이 `mnm-textbook-test` 버킷을 가리키는지 확인한다.
 2. 테스트 원장으로 로그인하고 교재 1권을 등록한다. 학생용 문제 PDF를 먼저 저장하고 정답·해설지와 교사용 PDF를 별도로 추가한다. 중복 파일명 변경, 교재 내 문제·정답 간 중복, 원본 업로드 도중 재시도, 대용량 조각 업로드를 확인한다.
 3. 브라우저를 종료한 뒤 재로그인해 교재와 동일한 원본 작업 ID가 보이는지 확인한다. 파일별 원본과 다운로드본의 전체 크기 및 SHA-256을 비교한다. 교사용 원본에 `Cache-Control: private, no-store`가 적용되는지 확인한다.
 4. 로그아웃 세션은 Worker 원본 요청에서 401, 테스트 학생 세션은 403을 받아야 한다. Firestore 교재 및 정답 문서 읽기도 차단되는지 확인한다. 테스트 R2 버킷에서 해당 테스트 객체는 존재하고, 공개 개발 URL·사용자 지정 도메인은 연결돼 있지 않으며, 객체는 인증되지 않은 요청으로 내려받을 수 없어야 한다.
 5. 합성 기존 문항 ID·자필 풀이 연결·학생 기록이 유지되는지 비교한다. 분류체계 검수는 기존 주소에서 계속 열리는지 읽기 전용으로 확인한다. 테스트와 운영 양쪽에서 실제 기존 자료를 변경하지 않는다.
 
 2026-11-30 기준 운영 공개 상태와 분류체계 페이지의 공개 소스를 확인했다. Chromium·Firestore Emulator·Miniflare에서 합성 PDF 검사 20건과 실제 본질잡다 교사용 PDF를 포함한 검사 20건을 각각 통과했다. 기존 개발 브랜치의 합성 자료 통합 회귀 검사 55건도 통과했다. Wrangler 4.169.1의 `deploy --dry-run`은 테스트 바인딩과 정적 자산을 확인했다. 실제 테스트 계정의 인증과 R2 대시보드 접근은 연결 대기다. 프리뷰에서 원본 보관·재다운로드·권한·비공개 설정을 확인한 뒤 운영 적용 범위를 보고하고 별도 승인을 받는다.
+
+테스트 자원 제공 후 실제 Worker 주소를 공유 Chrome에서 열어 `environment=test`, `r2Binding=true`, `status=ready`를 확인했다. HTTP `/health`와 `/pdf-imports`는 모두 같은 준비 상태 JSON과 200을 반환했다. 기존 앱이 올라가면 `/`는 교재 서재가 있는 HTML을 제공하고 비로그인 `/pdf-imports`는 401을 반환해야 한다. `TEXTBOOK_BUCKET → mnm-textbook-test` 모의 배포와 바인딩 변경 후 로컬 통합 검사 20건이 통과했다. 실제 배포 및 로그인 검증에는 테스트 Firebase Web 설정·원장 UID, 테스트 자원 배포 및 R2 설정 조회 권한, 원장·학생 앱 로그인 연결이 필요하다.
