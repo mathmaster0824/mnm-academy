@@ -23,7 +23,17 @@ Firestore Spark와 기존 Cloudflare 계정의 Workers Free·R2 Standard 한도�
 
 ## 원장 권한이 필요한 초기 설정
 
-이미 전용 자원이 있으면 테스트 Firebase 프로젝트 ID, Web 앱 설정, 테스트 원장 UID, Worker 이름, R2 버킷 이름을 확인하고 해당 테스트 자원에만 접근을 연결한다. 다음 절차는 전용 자원이 없고 현재 세션에 생성 권한을 연결할 수 없을 때 사용한다. 대시보드 접근이나 로그인은 보안이 적용된 연결 또는 로그인 인계로 진행한다. 비밀번호, API 토큰, 서비스 계정 키는 채팅에 입력하지 않는다.
+현재 테스트 프로젝트, Worker와 버킷은 준비돼 있다. 아래 권한과 로그인만 보안 연결로 제공한다. Firebase Web 앱 설정과 원장 UID는 연결된 Firebase CLI와 테스트 원장 로그인으로 가져온다.
+
+| 연결 | 소유자가 제공할 항목 |
+| --- | --- |
+| Firebase 테스트 배포 | [테스트 프로젝트의 Google Cloud IAM](https://console.cloud.google.com/iam-admin/iam?project=mnm-textbook-test)에서 배포용 ID에 **Firebase Develop Admin**을 부여하고 현재 실행 환경에 연결한다. 기존 서비스 계정 및 키 없는 연결을 우선한다. 파일 기반 인증이 필요한 경우 [테스트 프로젝트 서비스 계정](https://console.cloud.google.com/iam-admin/serviceaccounts?project=mnm-textbook-test)에서 테스트 전용 계정 → **키 → 키 추가 → 새 키 만들기 → JSON**으로 생성한다. JSON은 보안 변수 `MNM_FIREBASE_SERVICE_ACCOUNT_JSON`으로만 연결한다. |
+| Cloudflare 테스트 배포 | [Cloudflare API Tokens](https://dash.cloudflare.com/profile/api-tokens) → **Create Token → Create Custom Token**에서 **Account → Workers Scripts → Edit**, **Account → Workers R2 Storage → Read**를 추가하고 **Account Resources**에는 테스트 Worker가 있는 계정을 지정한다. `CLOUDFLARE_API_TOKEN`으로 연결한다. **Workers & Pages → Overview**에 표시되는 Account ID는 `CLOUDFLARE_ACCOUNT_ID`로 연결할 수 있다. Worker 수정 권한은 계정 단위로 발급되며 실제 작업 대상은 `mnm-textbook-test-api`로 고정한다. |
+| 테스트 계정 로그인 | 원장 로그인은 `MNM_TEST_DIRECTOR_EMAIL`, `MNM_TEST_DIRECTOR_PASSWORD`로 연결한다. 이미 앱에서 사용하는 학생 코드와 PIN은 `MNM_TEST_STUDENT_CODE`, `MNM_TEST_STUDENT_PIN`으로 연결한다. 앱용 학생이 아직 없으면 원장 로그인 후 테스트 교재 서재와 같은 Firebase 프로젝트에서 합성 학생을 만든다. |
+
+Codex의 실행 환경 설정에서 시크릿을 추가한다. 비밀번호, 토큰, 서비스 계정 키는 채팅이나 저장소에 입력하지 않는다. [Firebase 역할](https://firebase.google.com/docs/projects/iam/roles-predefined-category) · [Cloudflare 토큰 만들기](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/) · [Cloudflare Account ID 찾기](https://developers.cloudflare.com/fundamentals/account/find-account-and-zone-ids/)
+
+전용 자원이 아직 없는 새 환경에서는 아래 초기 설정을 사용한다.
 
 1. **Firebase** — [Firebase Console](https://console.firebase.google.com/) → **프로젝트 추가** → 테스트 프로젝트 생성. 테스트 프로젝트에서 **빌드 → Authentication → 시작하기 → 로그인 방법**으로 이동하여 **이메일/비밀번호**와 **익명**을 활성화한다. **사용자 → 사용자 추가**에서 테스트 원장 계정을 만들고 UID를 확인한다. **빌드 → Firestore Database → 데이터베이스 만들기**에서 기본 데이터베이스를 프로덕션 모드로 생성한다. 톱니바퀴 → **프로젝트 설정 → 일반 → 내 앱 → 웹(`</>`)**에서 웹 앱을 등록하고 `firebaseConfig`를 확인한다. 계정을 연결할 수 없고 공동작업자에 프로젝트 권한을 줄 수 있다면 **프로젝트 설정 → 사용자 및 권한 → 구성원 추가**에서 해당 테스트 프로젝트에만 권한을 부여한다. [Firebase 프로젝트 설정](https://firebase.google.com/docs/web/setup) · [Firebase 프로젝트 접근](https://firebase.google.com/docs/projects/iam/overview)
 2. **Cloudflare** — [Cloudflare Dashboard](https://dash.cloudflare.com/) → 기존 계정 선택 → **R2 Object Storage → Overview → Create bucket**에서 테스트 전용 이름으로 Standard 버킷을 만든다. 해당 버킷 → **Settings**에서 **Public Development URL**이 꺼져 있고 **Custom Domains**에 연결이 없는지 확인한다. 기존 계정에 R2가 이미 활성화돼 있을 때 이 절차를 진행한다. **Workers & Pages**에서 전용 Worker 이름을 확인한다. Worker 생성과 코드 배포는 전용 테스트 자원 접근이 연결되면 CLI로 진행할 수 있다. [R2 버킷 공개 설정](https://developers.cloudflare.com/r2/buckets/public-buckets/)
@@ -32,7 +42,15 @@ Firestore Spark와 기존 Cloudflare 계정의 Workers Free·R2 Standard 한도�
 
 ## 패키지 생성과 테스트 환경 반영
 
-`/tmp` 등 작업 트리 밖에 아래 형식의 JSON을 저장한다. 예시 값을 실제 테스트 자원으로 바꾼다.
+Firebase CLI 인증과 테스트 원장 로그인이 연결되면 다음 명령으로 Web 설정과 원장 UID를 조회하고 패키지를 생성한다. 기존에 앱이 하나면 재사용하고, 별도 앱이 필요하면 `Mnm Textbook Test`를 등록한다. 원장 로그인 비밀번호와 인증 토큰은 패키지에 저장하지 않는다.
+
+```bash
+NODE_USE_ENV_PROXY=1 node scripts/prepare-textbook-test.mjs /tmp/mnm-textbook-test-build --create-web-app
+```
+
+스크립트는 연결된 Firebase 인증이나 보안 변수 `MNM_FIREBASE_SERVICE_ACCOUNT_JSON`을 사용한다. 후자의 경우 테스트 프로젝트 서비스 계정만 허용하며 CLI 인증 파일은 임시 디렉터리에 생성하고 작업 종료 시 제거한다. Firestore 규칙 게시에도 동일한 테스트 프로젝트 인증을 사용한다.
+
+수동 패키징이 필요한 경우 `/tmp` 등 작업 트리 밖에 아래 형식의 JSON을 저장한다. 예시 값을 실제 테스트 자원으로 바꾼다.
 
 ```json
 {
@@ -55,6 +73,8 @@ node scripts/build-textbook-preview.mjs /tmp/mnm-textbook-test.json /tmp/mnm-tex
 패키지는 새 디렉터리에만 생성된다. 생성 스크립트는 운영 Firebase 값이나 Worker·버킷 이름을 거부하고, 규칙과 Worker의 테스트 프로젝트를 고정한다. R2 바인딩에 실제 어떤 버킷이 붙었는지는 Cloudflare 대시보드에서도 확인한다. 테스트 프로젝트의 규칙 게시 권한과 테스트 Worker 수정 권한을 연결한 뒤 아래 명령을 실행한다.
 
 ```bash
+npx wrangler r2 bucket dev-url get mnm-textbook-test
+npx wrangler r2 bucket domain list mnm-textbook-test
 firebase deploy --only firestore:rules --project mnm-textbook-test --config /tmp/mnm-textbook-test-build/firebase/firebase.json
 npx wrangler deploy --dry-run --config /tmp/mnm-textbook-test-build/wrangler.json
 npx wrangler deploy --config /tmp/mnm-textbook-test-build/wrangler.json
@@ -74,4 +94,6 @@ npx wrangler deploy --config /tmp/mnm-textbook-test-build/wrangler.json
 
 2026-11-30 기준 운영 공개 상태와 분류체계 페이지의 공개 소스를 확인했다. Chromium·Firestore Emulator·Miniflare에서 합성 PDF 검사 20건과 실제 본질잡다 교사용 PDF를 포함한 검사 20건을 각각 통과했다. 기존 개발 브랜치의 합성 자료 통합 회귀 검사 55건도 통과했다. Wrangler 4.169.1의 `deploy --dry-run`은 테스트 바인딩과 정적 자산을 확인했다. 실제 테스트 계정의 인증과 R2 대시보드 접근은 연결 대기다. 프리뷰에서 원본 보관·재다운로드·권한·비공개 설정을 확인한 뒤 운영 적용 범위를 보고하고 별도 승인을 받는다.
 
-테스트 자원 제공 후 실제 Worker 주소를 공유 Chrome에서 열어 `environment=test`, `r2Binding=true`, `status=ready`를 확인했다. HTTP `/health`와 `/pdf-imports`는 모두 같은 준비 상태 JSON과 200을 반환했다. 기존 앱이 올라가면 `/`는 교재 서재가 있는 HTML을 제공하고 비로그인 `/pdf-imports`는 401을 반환해야 한다. `TEXTBOOK_BUCKET → mnm-textbook-test` 모의 배포와 바인딩 변경 후 로컬 통합 검사 20건이 통과했다. 실제 배포 및 로그인 검증에는 테스트 Firebase Web 설정·원장 UID, 테스트 자원 배포 및 R2 설정 조회 권한, 원장·학생 앱 로그인 연결이 필요하다.
+테스트 자원 제공 후 실제 Worker 주소를 공유 Chrome에서 열어 `environment=test`, `r2Binding=true`, `status=ready`를 확인했다. HTTP `/health`와 `/pdf-imports`는 모두 같은 준비 상태 JSON과 200을 반환했다. 기존 앱이 올라가면 `/`는 교재 서재가 있는 HTML을 제공하고 비로그인 `/pdf-imports`는 401을 반환해야 한다. `TEXTBOOK_BUCKET → mnm-textbook-test` 모의 배포와 바인딩 변경 후 로컬 통합 검사 20건이 통과했다.
+
+2026-12-01 재확인에서 공개 Worker 세 경로는 같은 준비 상태 JSON을 유지했다. 인증 바인딩은 비어 있었다. CLI와 테스트 원장 로그인으로 Web 설정 및 원장 UID를 가져오는 패키지 준비 절차를 추가했다. 모의 인증으로 기존 앱 재사용, 신규 앱 선택, 프로젝트 불일치 거부 및 비밀값 제외를 확인했고 Wrangler 모의 배포도 재검증했다. 실제 검사 전 테스트 자원 인증과 앱 로그인을 연결한다.
