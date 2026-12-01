@@ -1,6 +1,7 @@
 /* Live acceptance test. Only uses synthetic PDFs and the named Cloudflare test Worker. */
 const assert = require('node:assert/strict');
 const {createHash, randomUUID} = require('node:crypto');
+const {existsSync} = require('node:fs');
 const {readFile} = require('node:fs/promises');
 const path = require('node:path');
 const {chromium} = require('playwright');
@@ -175,13 +176,17 @@ async function checkStudent(browser, stored) {
 }
 
 (async () => {
-  const browser = await chromium.launch({executablePath:process.env.MNM_CHROMIUM || '/usr/bin/chromium',args:['--no-sandbox'],
+  const executablePath = process.env.MNM_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
+  const browser = await chromium.launch({executablePath,args:['--no-sandbox'],
     ...(process.env.MNM_BROWSER_PROXY ? {proxy:{server:process.env.MNM_BROWSER_PROXY}} : {})});
   try {
     const probePage = await newPage(browser);
     const ready = await probe(probePage);
     await probePage.context().close();
-    if (process.argv.includes('--probe')) return;
+    if (process.argv.includes('--probe')) {
+      if (!ready && process.argv.includes('--require-deployed')) process.exitCode = 1;
+      return;
+    }
     if (!ready || !process.env.MNM_TEST_DIRECTOR_EMAIL || !process.env.MNM_TEST_DIRECTOR_PASSWORD) {
       console.log('대기 · 테스트 Worker·Firebase 배포와 원장 로그인 연결 필요');
       process.exitCode = 2;

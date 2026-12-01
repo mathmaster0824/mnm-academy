@@ -26,7 +26,7 @@ async function firebase(cwd, env, action, ...args) {
 async function firebaseEnvironment(scratch) {
   const {
     MNM_TEST_DIRECTOR_EMAIL, MNM_TEST_DIRECTOR_PASSWORD, MNM_TEST_STUDENT_CODE, MNM_TEST_STUDENT_PIN,
-    CLOUDFLARE_API_TOKEN, MNM_FIREBASE_SERVICE_ACCOUNT_JSON: credentials, ...env
+    MNM_FIREBASE_ACCESS_TOKEN, CLOUDFLARE_API_TOKEN, MNM_FIREBASE_SERVICE_ACCOUNT_JSON: credentials, ...env
   } = process.env;
   if (!credentials || env.GOOGLE_APPLICATION_CREDENTIALS) return env;
   let account;
@@ -58,12 +58,34 @@ async function directorUid(config, email, password) {
   return localId;
 }
 
+async function verifyDirectorUid(uid, accessToken) {
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(uid) || !accessToken) {
+    throw new Error('Set the test director UID and the short-lived Google access token.');
+  }
+  const response = await fetch(`https://identitytoolkit.googleapis.com/v1/projects/${project}/accounts:lookup`, {
+    method:'POST', redirect:'error', signal:AbortSignal.timeout(20000),
+    headers:{authorization:`Bearer ${accessToken}`,'content-type':'application/json'},
+    body:JSON.stringify({localId:[uid]}),
+  });
+  if (!response.ok) throw new Error(`Firebase test director lookup failed (HTTP ${response.status}).`);
+  const {users} = await response.json().catch(() => ({}));
+  if (users?.length !== 1 || users[0].localId !== uid || users[0].disabled) {
+    throw new Error('The director UID must belong to an enabled user in the test project.');
+  }
+  return uid;
+}
+
 async function prepare(output, createApp) {
+  const requestedUid = process.env.MNM_TEST_DIRECTOR_UID;
+  const accessToken = process.env.MNM_FIREBASE_ACCESS_TOKEN;
   const email = process.env.MNM_TEST_DIRECTOR_EMAIL;
   const password = process.env.MNM_TEST_DIRECTOR_PASSWORD;
-  if (!email || !password) throw new Error('Connect the test director email and password through environment secrets.');
+  if (!requestedUid && (!email || !password)) {
+    throw new Error('Set the test director UID for OIDC or connect the test director login.');
+  }
   const scratch = await mkdtemp(join(tmpdir(), 'mnm-textbook-test-config-'));
   try {
+    const verifiedUid = requestedUid ? await verifyDirectorUid(requestedUid, accessToken) : null;
     const env = await firebaseEnvironment(scratch);
     const apps = await firebase(scratch,env,'apps:list','WEB');
     let app = apps.find(entry => entry.displayName === appName);
@@ -74,7 +96,7 @@ async function prepare(output, createApp) {
     if (config?.projectId !== project || config.appId !== app.appId || !config.apiKey) {
       throw new Error('Firebase returned settings for an unexpected Web app or project.');
     }
-    const uid = await directorUid(config,email,password);
+    const uid = verifiedUid ?? await directorUid(config,email,password);
     const input = join(scratch,'config.json');
     await writeFile(input, JSON.stringify({firebase:config,directorUid:uid,workerName,bucketName:project}), {mode:0o600,flag:'wx'});
     const target = resolve(output);

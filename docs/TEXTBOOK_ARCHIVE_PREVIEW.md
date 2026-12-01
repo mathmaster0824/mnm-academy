@@ -23,6 +23,8 @@ Firestore Spark와 기존 Cloudflare 계정의 Workers Free·R2 Standard 한도�
 
 ## 원장 권한이 필요한 초기 설정
 
+안드로이드 태블릿에서 진행할 때는 [GitHub Actions 및 OIDC 설정](TEXTBOOK_TEST_GITHUB_ACTIONS.md)을 사용한다. 아래 표는 현재 Codex 세션에 직접 배포용 인증을 연결할 수 있는 경우의 절차다.
+
 현재 테스트 프로젝트, Worker와 버킷은 준비돼 있다. 아래 권한과 로그인만 보안 연결로 제공한다. Firebase Web 앱 설정과 원장 UID는 연결된 Firebase CLI와 테스트 원장 로그인으로 가져온다.
 
 | 연결 | 소유자가 제공할 항목 |
