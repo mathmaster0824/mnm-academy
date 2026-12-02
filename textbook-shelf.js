@@ -152,13 +152,16 @@ async function generateTextbookCover(sourceId){
   });
 }
 
-async function persistTextbookPdfSource(job,sourceMeta={}){
+async function persistTextbookPdfSource(job,sourceMeta){
   if(session?.mode!=='director'||!job.textbookId)return;
   const ref=fsdb.collection('problemSources').doc('pdfjob_'+job.id);
   const states={archived:'archived',stored:'stored',imported:'complete'};
   const state=states[job.status];
   const known=textbookShelf.sources.find(row=>row.id===ref.id);
-  if(known&&known.textbookId===job.textbookId&&known.backgroundImportState===state&&known.sourceUploaded===job.sourceUploaded)return;
+  const hasPageCount=Number.isInteger(job.pageCount);
+  const needsPageCount=row=>hasPageCount&&!Number.isInteger(row.pageCount);
+  if(known&&known.textbookId===job.textbookId&&known.backgroundImportState===state&&known.sourceUploaded===job.sourceUploaded&&!needsPageCount(known))return;
+  if(!sourceMeta&&!known)sourceMeta=(await pdfBackgroundApi('/'+job.id+'/resume')).sourceMeta;
   const changed=await fsdb.runTransaction(async tx=>{
     const snap=await tx.get(ref),existing=snap.data();
     if(existing?.textbookId&&existing.textbookId!==job.textbookId)throw new Error('이 PDF는 다른 교재에 연결되어 있습니다.');
@@ -166,12 +169,13 @@ async function persistTextbookPdfSource(job,sourceMeta={}){
       const patch={};
       if(!existing.textbookId)Object.assign(patch,{textbookId:job.textbookId,assetKind:job.assetKind});
       if((job.sourceUploaded||job.originalChecked)&&existing.sourceUploaded!==job.sourceUploaded)patch.sourceUploaded=job.sourceUploaded;
+      if(needsPageCount(existing))patch.pageCount=job.pageCount;
       if(state&&existing.backgroundImportState!==state&&!['complete','partial'].includes(existing.backgroundImportState))patch.backgroundImportState=state;
       if(!Object.keys(patch).length)return false;
       tx.set(ref,patch,{merge:true});
     }else{
       tx.set(ref,{...sourceMeta,textbookId:job.textbookId,assetKind:job.assetKind,title:job.fileName.replace(/\.pdf$/i,''),fileName:job.fileName,
-        fileHash:job.fileHash,pageCount:job.pageCount,problemCount:job.problemCount||0,sourceType:'pdf',ingestMethod:'server-background-v1',
+        fileHash:job.fileHash,pageCount:job.pageCount??null,problemCount:job.problemCount||0,sourceType:'pdf',ingestMethod:'server-background-v1',
         backgroundJobId:job.id,sourceUploaded:job.sourceUploaded,backgroundImportState:state||'writing',createdAt:job.createdAt||new Date().toISOString()});
     }
     return true;
@@ -214,7 +218,7 @@ async function linkExistingTextbookPdf(book,hash){
     const row=doc.data();
     return row.textbookId===book.id&&row.backgroundJobId&&!['answers','teacher'].includes(row.assetKind)&&['complete','partial','stored'].includes(row.backgroundImportState);
   });
-  if(existing)return true;
+  if(existing)return existing.data().pageCount!==null;
   const legacy=snap.docs.filter(doc=>{
     const row=doc.data();
     return !row.textbookId&&row.backgroundJobId&&row.backgroundImportState==='complete';
@@ -542,11 +546,12 @@ function renderTextbookFiles(book){
   const sources=textbookSources(book.id),problems=sources.filter(row=>row.assetKind==='problems'&&row.backgroundImportState==='complete'),answers=sources.filter(row=>['answers','teacher'].includes(row.assetKind)&&row.backgroundImportState==='archived');
   const analysisEnabled=pdfBackgroundState.archiveOnly===false;
   const kind={problems:'문제',answers:'정답·해설',teacher:'교사용'};
-  const renderRow=row=>`<li><b>${escapeHtml(row.fileName)}</b> · ${kind[row.assetKind]||'자료'} PDF · ${Number(row.pageCount)}쪽 · ${row.backgroundImportState==='complete'?`${Number(row.problemCount||0)}문항 분리`:row.backgroundImportState==='partial'?`${Number(row.problemCount||0)}문항 보존 · 일부 쪽 검수 필요`:row.backgroundImportState==='stored'?'원본 보관 · 분리 대기':row.backgroundImportState==='archived'?'원장 전용 원본 보관':'처리 대기'}
+  const renderRow=row=>`<li><b>${escapeHtml(row.fileName)}</b> · ${kind[row.assetKind]||'자료'} PDF · ${row.pageCount===null?'페이지 확인 필요':Number(row.pageCount)+'쪽'} · ${row.backgroundImportState==='complete'?`${Number(row.problemCount||0)}문항 분리`:row.backgroundImportState==='partial'?`${Number(row.problemCount||0)}문항 보존 · 일부 쪽 검수 필요`:row.backgroundImportState==='stored'?'원본 보관 · 분리 대기':row.backgroundImportState==='archived'?'원장 전용 원본 보관':'처리 대기'}
     ${row.unsegmentedPages?.length?`<small> 영역 검수 ${row.unsegmentedPages.map(Number).join(', ')}쪽</small>`:''}
     ${row.sourceUploaded?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTextbookOriginal(this.dataset.id)">원본 열람</button> <button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="downloadTextbookPdf(this.dataset.id)">비공개 원본 받기</button>`:''}
-    ${row.assetKind==='problems'?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="reviewTextbookPdf(this.dataset.id)">공작소에서 검수</button> <button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTextbookPage(this.dataset.id)">페이지 구조</button>`:''}
-    ${analysisEnabled&&answers.includes(row)?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTextbookPage(this.dataset.id)">정답 페이지 구조</button>`:''}
+    ${row.sourceUploaded&&row.pageCount===null?`<button class="btn sm outline" data-job="${escapeHtml(row.backgroundJobId)}" onclick="retryTextbookPdfPageCount(this.dataset.job)">페이지 정보 다시 확인</button>`:''}
+    ${row.assetKind==='problems'&&row.pageCount!==null?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="reviewTextbookPdf(this.dataset.id)">공작소에서 검수</button> <button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTextbookPage(this.dataset.id)">페이지 구조</button>`:''}
+    ${analysisEnabled&&row.pageCount!==null&&answers.includes(row)?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTextbookPage(this.dataset.id)">정답 페이지 구조</button>`:''}
     ${analysisEnabled&&textbookAutoAuditSource(row.id)?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTextbookAutoAudit(this.dataset.id)">자동 검수</button> <button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTextbookAutoAudit(this.dataset.id,true)">최근 검수 이력</button>`:''}
     ${row.assetKind==='problems'&&row.sourceUploaded&&!book.coverUpdatedAt?`<button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="generateTextbookCover(this.dataset.id)">PDF 첫 쪽으로 표지 만들기</button>`:''}
     ${analysisEnabled&&row.assetKind==='teacher'&&row.sourceUploaded&&row.backgroundImportState==='archived'?`<details><summary>이전 교사용 검수 도구</summary><button class="btn sm outline" data-id="${escapeHtml(row.id)}" onclick="openTeacherAnnotationReview(this.dataset.id)">정답 제거 검수</button></details>`:''}
@@ -607,7 +612,7 @@ function renderTextbookAnswerSuggestion(draft){
 function renderTextbookAnswerPreview(){
   const preview=textbookShelf.answerPreview;
   if(!preview)return '';
-  const summary=preview.sourceId?`${preview.eligible}문항 중 ${preview.matches.length}건 매칭`:`원장 전용 후보 ${preview.matches.length}건`;
+  const summary=preview.sourceId?`${preview.eligible}문항 중 ${preview.matches.length}건 매칭 후보 · 원장 검수 전`:`원장 전용 후보 ${preview.matches.length}건`;
   const size=20,pages=Math.max(1,Math.ceil(preview.matches.length/size));
   const page=Math.max(1,Math.min(pages,preview.page||1)),start=(page-1)*size;
   return `<section class="card"><h3>정답·해설 후보 검토</h3><p>${summary}</p>${!preview.sourceId?'<p>학생용 문항을 연결하기 전에는 원본과 후보를 원장만 열람할 수 있습니다.</p>':''}

@@ -32,6 +32,28 @@ function png(c,width=8,height=8,filter=0){
 }
 const auth={role:'director',uid:'director-test'};
 async function call(r,path='',body,raw){const request=new Request('https://example.test/pdf-imports'+path,body===undefined?{}:{method:'POST',body:raw?body:JSON.stringify(body)});const res=await r.c.api(request,r.env,new URL(request.url),auth);return {status:res.status,data:await res.json()};}
+test('textbook archive precedes page parsing and page metadata can be retried without replacing the original',async()=>{
+ const bucket=new Bucket(),r=runtime(bucket);
+ const bytes=new TextEncoder().encode('%PDF-test-page-metadata');
+ const fileHash=Buffer.from(await webcrypto.subtle.digest('SHA-256',bytes)).toString('hex');
+ const input={fileName:'archive-first.pdf',fileHash,pageCount:null,textbookId:'first-book',assetKind:'problems'};
+ const {data:{job}}=await call(r,'',input);
+ const path='/'+job.id;
+ assert.equal(job.pageCount,null);
+ assert.equal((await call(r,path+'/source-pages',{pageCount:2})).status,409);
+ await call(r,path+'/source-init',{size:bytes.length});
+ assert.equal((await call(r,path+'/source-part/1',bytes,true)).status,200);
+ assert.equal((await call(r,path+'/source-complete',{})).data.job.sourceFingerprintVerified,true);
+ assert.equal((await call(r,path+'/archive-original',{})).data.job.status,'stored');
+ assert.equal((await call(r,path+'/start',{})).status,409);
+ assert.equal((await call(r,path+'/source-pages',{pageCount:601})).status,400);
+ assert.equal((await call(r,path+'/source-pages',{pageCount:2})).data.job.pageCount,2);
+ assert.equal((await call(r,path+'/source-pages',{pageCount:2})).status,200);
+ assert.equal((await call(r,path+'/source-pages',{pageCount:3})).status,409);
+ assert.equal((await call(r,'',{...input,fileName:'renamed.pdf'})).data.job.id,job.id);
+ const sourceKey=[...bucket.data.keys()].find(key=>key.endsWith('/source.pdf'));
+ assert.deepEqual(bucket.data.get(sourceKey).bytes,bytes);
+});
 async function stage(r,count=2){
  const made=await call(r,'',{fileHash:'a'.repeat(64),fileName:'test.pdf',pageCount:count,sourceMeta:{materialKind:'exam'},answerMap:[],allowVision:true});const id=made.data.job.id;
  await call(r,'/'+id+'/source',new Blob(['%PDF-test']),true);

@@ -404,6 +404,47 @@ function pdfAnswerTable() {
       check('여러 교재와 역할별 PDF를 한 번에 등록',added.length===2&&(await listing()).jobs.some(job=>job.textbookId===added.find(doc=>doc.data().title.endsWith('A')).id&&job.assetKind==='problems')&&
         (await listing()).jobs.some(job=>job.textbookId===added.find(doc=>doc.data().title.endsWith('B')).id&&job.assetKind==='answers'));
       check('일괄 등록 중 실패한 파일만 재시도해 성공 파일의 ID 유지',dropped&&firstJob&&(await listing()).jobs.some(job=>job.id===firstJob.id));
+      const interruptedName='metadata-recovery.pdf';
+      const recoverable=Buffer.concat([problems,Buffer.from('\n% metadata retry fixture\n')]);
+      await page.evaluate(()=>{
+        window.originalPdfOpener=openBackgroundPdf;
+        openBackgroundPdf=async()=>{throw new Error('Synthetic PDF parser outage');};
+      });
+      await upload('정답 PDF 일괄 등록',file(interruptedName,recoverable));
+      const pending=(await listing()).jobs.find(job=>job.fileName===interruptedName);
+      const pendingPath='/pdf-imports/'+pending.id;
+      const pendingSource=owner.doc('problemSources/pdfjob_'+pending.id);
+      check('PDF 해석 실패 뒤에도 원본이 검증된 채 보관되고 페이지 확인만 대기',
+        pending.pageCount===null&&pending.sourceFingerprintVerified&&pending.status==='archived'&&
+        (await pendingSource.get()).data().pageCount===null&&
+        Buffer.from(await (await request(pendingPath+'/source')).arrayBuffer()).equals(recoverable));
+      await page.evaluate(()=>{openBackgroundPdf=window.originalPdfOpener;delete window.originalPdfOpener;});
+      const pendingRow=page.locator('#textbookShelfFiles li').filter({hasText:interruptedName});
+      await pendingRow.getByRole('button',{name:'페이지 정보 다시 확인'}).click();
+      await page.waitForFunction(name=>textbookShelf.sources.some(row=>row.fileName===name&&row.pageCount>0),interruptedName);
+      const resolved=(await listing()).jobs.find(job=>job.fileName===interruptedName);
+      check('보관 원본에서 페이지 정보만 복구하고 기존 파일과 작업 ID 유지',
+        resolved.id===pending.id&&resolved.fileHash===pending.fileHash&&resolved.pageCount>0&&
+        (await pendingSource.get()).data().pageCount===resolved.pageCount);
+      const temporarilyUnlinked='catalog-recovery.pdf';
+      const retained=Buffer.concat([problems,Buffer.from('\n% catalog retry fixture\n')]);
+      await page.evaluate(()=>{
+        window.originalFirestoreTransaction=fsdb.runTransaction;
+        fsdb.runTransaction=async()=>{throw new Error('Synthetic Firestore write outage');};
+      });
+      await page.getByLabel('정답 PDF 일괄 등록').setInputFiles(file(temporarilyUnlinked,retained));
+      await page.waitForFunction(()=>!textbookShelf.busy&&textbookShelf.notice.startsWith('0/1'));
+      const unlinked=(await listing()).jobs.find(job=>job.fileName===temporarilyUnlinked);
+      const unlinkedSource=owner.doc('problemSources/pdfjob_'+unlinked.id);
+      check('Firestore 연결 실패 뒤에도 R2 보관과 원본 바이트 유지',unlinked.sourceFingerprintVerified&&
+        !(await unlinkedSource.get()).exists&&
+        Buffer.from(await (await request('/pdf-imports/'+unlinked.id+'/source')).arrayBuffer()).equals(retained));
+      await page.evaluate(()=>{fsdb.runTransaction=window.originalFirestoreTransaction;delete window.originalFirestoreTransaction;});
+      await page.getByRole('button',{name:'진행 확인',exact:true}).click();
+      await page.waitForFunction(name=>textbookShelf.sources.some(row=>row.fileName===name&&row.sourceUploaded),temporarilyUnlinked);
+      check('원본 재전송 없이 작업 목록에서 교재 서재 연결 복구',
+        (await unlinkedSource.get()).data().backgroundJobId===unlinked.id&&
+        (await listing()).jobs.filter(job=>job.fileName===temporarilyUnlinked).length===1);
       check('원본만 보관할 때 AI 호출 0건',aiCalls===0);
       return;
     }
@@ -691,10 +732,12 @@ function pdfAnswerTable() {
     await teacherCard.getByRole('button',{name:'입력란에 복사'}).click();
     await teacherCard.getByRole('button',{name:'정답 확인 저장'}).click();
     await page.waitForFunction(id=>problemStore.ingest.drafts.find(row=>row.id===id)?.answerMethod==='director-review',draftRef.id);
+    const originalDraft=(await draftRef.get()).data();
     const classifiedAt=new Date().toISOString();
     await draftRef.update({imageSourceVerified:true,grade:'중2',semester:'1학기',majorUnit:'합성',middleUnit:'합성',curriculumId:'fixture',
       primaryUnitId:'fixture-unit',primaryTypeId:'fixture-type',problemTypeName:'합성',difficultyConfirmed:'2',
-      taxonomyReviewStatus:'confirmed',taxonomyReviewedAt:classifiedAt,updatedAt:classifiedAt,solutionSkills:['합성 풀이']});
+      taxonomyReviewStatus:'confirmed',taxonomyReviewedAt:classifiedAt,updatedAt:classifiedAt,solutionSkills:['합성 풀이'],
+      textbookLearning:{typeIds:['fixture-type'],skillIds:['fixture-skill'],stageId:'fixture-stage',learningAreaIds:['fixture-area']}});
     await page.waitForFunction(() => !problemStore.ingest.loading);
     const publication=await page.evaluate(async id=>{
       await loadProblemIngestQueue(true);
@@ -710,6 +753,13 @@ function pdfAnswerTable() {
       privateKey.verification==='director-confirmed-v1'&&privateKey.answerEvidence.page===privateKey.answerSourcePage&&
       !Object.hasOwn(publicProblem,'teacherExplanation')&&!Object.hasOwn(publicProblem,'answerSuggestion')&&!Object.hasOwn(publicProblem,'verifiedMaterialExplanation')&&
       !Object.hasOwn(publicProblem,'answer')&&!Object.hasOwn(publicProblem,'answerEvidence'));
+    const [occurrence]=publicProblem.sourceOccurrences;
+    check('정식 문항에 초안 ID, 교재 ID, 원본 쪽·번호·좌표와 전달받은 학습 영역 ID 보존',
+      occurrence.occurrenceId===draftRef.id&&occurrence.textbookId===bookId&&occurrence.sourcePage===originalDraft.page&&
+      occurrence.sourceProblemNo===originalDraft.originalPrintedLabel&&occurrence.originalRegion.left===originalDraft.originalRegion.left&&
+      occurrence.originalRegion.bottom===originalDraft.originalRegion.bottom&&occurrence.textbookLearning.typeIds[0]==='fixture-type'&&
+      occurrence.textbookLearning.skillIds[0]==='fixture-skill'&&occurrence.textbookLearning.stageId==='fixture-stage'&&
+      occurrence.textbookLearning.learningAreaIds[0]==='fixture-area');
     await assertFails(kid.doc(keyRef.path).get());
     await page.evaluate(()=>goto('textbookShelf'));
     const colorFixture='sample-teacher-annotations.pdf';

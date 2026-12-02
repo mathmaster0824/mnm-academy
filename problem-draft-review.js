@@ -23,8 +23,18 @@ function problemReviewNumber(value){
   return problemPdfAnswerNoKey(label) || normalizeProblemNo(label).replace(/\s+/g,'').toLowerCase();
 }
 function problemSourceOccurrence(d){
+  const region=d.originalRegion;
+  const originalRegion=problemCropBoxIsValid(region)?{left:region.left,top:region.top,right:region.right,bottom:region.bottom}:null;
+  const validId=id=>typeof id==='string'&&/^[A-Za-z0-9_:-]{1,80}$/.test(id);
+  const ids=values=>Array.isArray(values)?[...new Set(values.filter(validId))]:[];
+  const learning=d.textbookLearning;
+  const learningAreaIds=ids(learning?.learningAreaIds),skillIds=ids(learning?.skillIds),typeIds=ids(learning?.typeIds);
+  const stageId=validId(learning?.stageId)?learning.stageId:'';
+  const textbookLearning=d.textbookId&&(typeIds.length||skillIds.length||learningAreaIds.length||stageId)
+    ?{typeIds,skillIds,stageId,learningAreaIds}:null;
   return {sourceId:d.sourceId,sourceName:d.sourceName||'',sourcePage:problemSourcePage(d),sourceProblemNo:problemSourceNumber(d),
-    ...(d.textbookId?{textbookId:d.textbookId}:{}),...(d.numberingSection?{numberingSection:d.numberingSection}:{}),...(d.labelOrigin?{labelOrigin:d.labelOrigin}:{})};
+    ...(d.textbookId?{textbookId:d.textbookId}:{}),...(d.textbookId&&d.id?{occurrenceId:d.id}:{}),...(originalRegion?{originalRegion}:{}),
+    ...(textbookLearning?{textbookLearning}:{}),...(d.numberingSection?{numberingSection:d.numberingSection}:{}),...(d.labelOrigin?{labelOrigin:d.labelOrigin}:{})};
 }
 async function saveVerifiedPdfDraft(d,publicData){
   const problems=fsdb.collection('problems'), drafts=fsdb.collection('problemDrafts');
