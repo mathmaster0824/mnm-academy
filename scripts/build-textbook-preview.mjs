@@ -10,6 +10,7 @@ const productionProject = 'math-master-6a888';
 const productionWorker = 'mnm-photo-api';
 const productionBucket = 'mnm-private-photos';
 const previewBinding = 'TEXTBOOK_BUCKET';
+const catalogAssets = new Set(['book-tracker.js','textbook-shelf.js','textbook-catalog.js']);
 const storageName = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
 const webFields = ['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId', 'measurementId'];
 const run = promisify(execFile);
@@ -65,7 +66,10 @@ async function build(configPath, outputPath) {
   const safeWebConfig = JSON.stringify(webConfig, null, 2).replaceAll('<', '\\u003c');
   const app = index.replace(productionWebPattern, () => `const firebaseConfig = ${safeWebConfig};`)
     .replace(`const DIRECTOR_UID = '${productionUid}';`, `const DIRECTOR_UID = '${directorUid}';`)
-    .replace(`const PHOTO_API_BASE = '${productionApi}';`, 'const PHOTO_API_BASE = window.location.origin;');
+    .replace(`const PHOTO_API_BASE = '${productionApi}';`, 'const PHOTO_API_BASE = window.location.origin;')
+    .replace(/<script src="textbook-shelf\.js[^\"]*"><\/script>/,
+      '<script src="textbook-shelf.js?v=2026-12-02-catalog"></script>\n<script src="textbook-catalog.js"></script>')
+    .replace(/<script src="book-tracker\.js[^\"]*"><\/script>/, '<script src="book-tracker.js?v=20261202"></script>');
   const workerSource = workerBuffer.toString();
   const jobTextbook = "const textbookId=body.textbookId||'';";
   if (!workerSource.includes(jobTextbook)) throw new Error('The pinned Worker textbook route is missing.');
@@ -124,8 +128,9 @@ export default {
       vars: { FIREBASE_PROJECT_ID: projectId, TEXTBOOK_ARCHIVE_ONLY: '1' },
     }, null, 2) + '\n',
   };
-  const assets = [...index.matchAll(/<script src="([\w.-]+\.js)(?:\?[^"\s]+)?"/g)].map(match => match[1]);
-  const assetFiles = await Promise.all([...new Set([...assets, 'thumb_base.png'])].map(async file => [`public/${file}`, await source(file)]));
+  const assets = [...app.matchAll(/<script src="([\w.-]+\.js)(?:\?[^"\s]+)?"/g)].map(match => match[1]);
+  const assetFiles = await Promise.all([...new Set([...assets, 'thumb_base.png'])].map(async file =>
+    [`public/${file}`, catalogAssets.has(file) ? readFileSync(resolve(repo,file)) : await source(file)]));
   mkdirSync(output);
   mkdirSync(resolve(output, 'public'));
   mkdirSync(resolve(output, 'firebase'));

@@ -1,11 +1,11 @@
 const textbookShelf={books:[],sources:[],selected:'',loaded:false,loading:false,busy:false,error:'',notice:'',
   filters:{grade:'',semester:'',publisher:'',curriculum:'',edition:''},editing:false,sourceId:'',page:1,pageInfo:null,pageRequest:0,
-  covers:new Map(),coverRequests:new Set(),generation:0,answerPreview:null,legacySearch:null,autoAudit:null,batchFailures:[]};
+  covers:new Map(),coverRequests:new Set(),generation:0,answerPreview:null,legacySearch:null,autoAudit:null,batchFailures:[],catalog:null};
 
 function clearTextbookShelf(){
   for(const cover of textbookShelf.covers.values())URL.revokeObjectURL(cover.url);
   textbookShelf.covers.clear();textbookShelf.coverRequests.clear();textbookShelf.generation++;
-  Object.assign(textbookShelf,{books:[],sources:[],selected:'',loaded:false,loading:false,busy:false,editing:false,sourceId:'',page:1,pageInfo:null,answerPreview:null,legacySearch:null,autoAudit:null,batchFailures:[],error:'',notice:''});
+  Object.assign(textbookShelf,{books:[],sources:[],selected:'',loaded:false,loading:false,busy:false,editing:false,sourceId:'',page:1,pageInfo:null,answerPreview:null,legacySearch:null,autoAudit:null,batchFailures:[],catalog:null,error:'',notice:''});
 }
 function textbookRow(snap){return {...snap.data(),id:snap.id};}
 function textbookSelected(){return textbookShelf.books.find(book=>book.id===textbookShelf.selected);}
@@ -97,7 +97,7 @@ async function saveTextbook(form){
 
 function selectTextbook(id){
   if(textbookShelf.busy)return;
-  Object.assign(textbookShelf,{selected:id,editing:false,sourceId:'',pageInfo:null,answerPreview:null,legacySearch:null,autoAudit:null,error:'',notice:''});
+  Object.assign(textbookShelf,{selected:id,editing:false,sourceId:'',pageInfo:null,answerPreview:null,legacySearch:null,autoAudit:null,catalog:null,error:'',notice:''});
   textbookShelf.pageRequest++;render();loadTextbookCovers();refreshPdfBackgroundJobs();
 }
 async function loadTextbookCovers(){
@@ -636,12 +636,12 @@ function renderTextbookShelf(){
     <button class="btn gold" onclick="editTextbook('new')" ${shelf.busy?'disabled':''}>교재 등록</button><button class="btn outline" onclick="editTextbook('batch')" ${shelf.busy?'disabled':''}>교재 일괄 등록</button><button class="btn outline" onclick="loadTextbookShelf()">새로고침</button></div>
     <p id="textbookShelfStatus" role="status" style="white-space:pre-line;">${escapeHtml([shelf.notice,shelf.error].filter(Boolean).join('\n')||(shelf.loading?'교재 불러오는 중…':''))}</p>
     ${shelf.batchFailures.length?`<button class="btn outline" ${shelf.busy?'disabled':''} onclick="runTextbookBatch(textbookShelf.batchFailures)">일괄 등록 실패 항목만 다시 시도</button>`:''}${renderTextbookEditor()}<div id="textbookShelfCards" class="textbook-grid">${renderTextbookCards()}</div>
-    ${book?`<section class="card"><div class="row between"><h3>${escapeHtml(book.title)}</h3><button class="btn sm outline" data-id="${escapeHtml(book.id)}" onclick="editTextbook(this.dataset.id)">정보 수정</button></div>
+    ${book?`<section class="card"><div class="row between"><h3>${escapeHtml(book.title)}</h3><div class="row"><button class="btn sm outline" onclick="openTextbookCatalog()">분류·소분</button><button class="btn sm outline" data-id="${escapeHtml(book.id)}" onclick="editTextbook(this.dataset.id)">정보 수정</button></div></div>
       <div class="textbook-fields"><label>표지 이미지<input type="file" accept="image/png,image/jpeg,image/webp" onchange="uploadTextbookCover(this)"></label>
       <label>문제 PDF 일괄 등록<input type="file" multiple accept="application/pdf,.pdf" onchange="uploadTextbookPdfs(this,'problems')"></label>
       ${textbookAnswerKindPicker('shelfAnswerKind')}<label>정답 PDF 일괄 등록<input type="file" multiple accept="application/pdf,.pdf" onchange="uploadTextbookPdfs(this,this.parentElement.parentElement.querySelector('[name=shelfAnswerKind]').value)"></label></div>
       ${book.coverSource==='pdf-first-page'?'<small>표지는 문제 PDF 첫 쪽으로 생성했습니다.</small>':''}
       <div id="problemPdfAutoStatus" role="status">${escapeHtml(pdfBackgroundState.message)}</div><div id="textbookShelfFiles">${renderTextbookFiles(book)}</div>
       ${renderTextbookLegacyJobs(book)}
-      <div id="pdfBackgroundJobs" data-textbook-id="${escapeHtml(book.id)}">${renderPdfBackgroundJobs(book.id)}</div></section>`:''}${renderTextbookPage()}${renderTextbookAnswerPreview()}${renderTextbookAutoAudit()}`;
+      <div id="pdfBackgroundJobs" data-textbook-id="${escapeHtml(book.id)}">${renderPdfBackgroundJobs(book.id)}</div></section>`:''}${renderTextbookCatalog(book)}${renderTextbookPage()}${renderTextbookAnswerPreview()}${renderTextbookAutoAudit()}`;
 }

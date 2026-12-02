@@ -70,9 +70,13 @@ async function upload(page, label, file, succeeds = true) {
   await page.locator('#textbookShelfStatus').filter({hasText:succeeds ? /^1\/1/ : /^0\/1/}).waitFor();
 }
 
+async function downloadPreviewPath(page, filename) {
+  const [result] = await Promise.all([page.waitForEvent('download'),fileRow(page,filename).getByRole('button',{name:'비공개 원본 받기'}).click()]);
+  return result.path();
+}
+
 async function download(page, file) {
-  const [result] = await Promise.all([page.waitForEvent('download'),fileRow(page,file.name).getByRole('button',{name:'비공개 원본 받기'}).click()]);
-  const received = await readFile(await result.path());
+  const received = await readFile(await downloadPreviewPath(page,file.name));
   assert(received.equals(file.buffer) && sha256(received)===sha256(file.buffer));
 }
 
@@ -175,10 +179,16 @@ async function checkStudent(browser, stored) {
   console.log('PASS 학생의 Worker 정답 PDF와 Firestore 교재·원본 메타데이터 접근 차단');
 }
 
-(async () => {
+function launchPreviewBrowser() {
   const executablePath = process.env.MNM_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
-  const browser = await chromium.launch({executablePath,args:['--no-sandbox'],
+  return chromium.launch({executablePath,args:['--no-sandbox'],
     ...(process.env.MNM_BROWSER_PROXY ? {proxy:{server:process.env.MNM_BROWSER_PROXY}} : {})});
+}
+
+module.exports = {launchPreviewBrowser,newPage,probe,openDirector,upload,downloadPreviewPath};
+
+if (require.main === module) (async () => {
+  const browser = await launchPreviewBrowser();
   try {
     const probePage = await newPage(browser);
     const ready = await probe(probePage);

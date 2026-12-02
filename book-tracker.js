@@ -24,6 +24,31 @@ function card(t,student){let z=size(t),color=palette[t.color]||palette['남색']
 return '<article class="btcard" style="width:'+widths[z]+'mm;color:'+color+'"><small>완북 트래커</small><h2>'+esc(t.book)+'</h2><b>'+esc(t.courseName||courseById(t.course)?.name||'')+'</b><p>이름: '+esc(student)+'</p><p>이 책을 통해 무엇을 배우고 싶나요?</p><div class="btline"></div><div class="btline"></div><p>어떤 마음가짐으로 공부할 건가요?</p><div class="btline"></div><div class="btline"></div><p>시작: ________ 목표: ________</p>'+(t.condition?'<p>'+esc(t.condition)+'</p>':'')+groups.map(g=>'<section><b>'+esc(g.unit)+'</b><div class="btgrid" style="grid-template-columns:repeat('+cols[z]+',10mm)">'+g.rows.map(r=>'<div><i></i><span>'+esc(r.label||r.name)+'</span></div>').join('')+'</div></section>').join('')+'<p>이 책을 통해 무엇을 배웠나요?</p><div class="btline"></div><div class="btline"></div><p>완북일: __________</p><p>스스로에게 주는 별점 ☆☆☆☆☆</p></article>';}
 const css='.btcard{box-sizing:border-box;height:195mm;border:0.35mm solid currentColor;padding:3mm;background:white;font:9pt sans-serif;overflow:hidden;flex:none}.btcard h2{font-size:16pt;margin:1mm 0;line-height:1.1}.btcard p{margin:1.5mm 0;font-size:8pt}.btcard section{margin:1mm 0}.btcard section b{font-size:8pt}.btline{height:4mm;border-bottom:0.2mm solid currentColor}.btgrid{display:grid;gap:1mm;justify-content:start}.btgrid>div{text-align:center;min-width:0}.btgrid i{display:block;width:10mm;height:10mm;border:0.25mm solid currentColor;border-radius:50%;box-sizing:border-box}.btgrid span{display:block;font-size:6pt;line-height:1.1;overflow-wrap:anywhere}.btpage{display:flex;gap:4mm;width:297mm;height:210mm;box-sizing:border-box;padding:7.5mm 8.5mm;break-after:page;align-items:start}.btpage:last-child{break-after:auto}';
 const BT=window.BT={
+catalogBooks:books,
+async linkTextbookOutline(book,alias,revision){
+  if(session?.mode!=='director'||!book.courseId||!books(book.courseId).includes(alias))throw new Error('이 교재의 과정과 배정 교재명을 확인해주세요.');
+  const bookRef=fsdb.collection('textbooks').doc(book.id);
+  const settingsRef=fsdb.collection('meta').doc('settings');
+  const templateId=key(book.courseId,alias);
+  await fsdb.runTransaction(async tx=>{
+    const [currentBook,outline,settings]=await Promise.all([
+      tx.get(bookRef),tx.get(bookRef.collection('catalog').doc('outline')),tx.get(settingsRef),
+    ]);
+    const saved=outline.data();
+    if(currentBook.data()?.courseId!==book.courseId||!saved?.reviewed||saved.revision!==revision||!saved.rows?.length){
+      throw new Error('현재 교재의 소분을 저장하고 검수 완료로 표시해주세요.');
+    }
+    const tracker=settings.data()?.bookTrackerV1||{};
+    const existing=tracker.templates?.[templateId];
+    if(existing&&existing.catalogTextbookId!==book.id)throw new Error('해당 배정 교재명에 이미 별도 책갈피 설정이 있습니다.');
+    if(existing?.catalogRevision===revision)return;
+    const template={...seed(book.courseId,alias),verified:true,source:'교재 서재 검수 소분',catalogTextbookId:book.id,catalogRevision:revision,
+      rows:saved.rows.map(row=>({unit:row.unit,name:row.typeName||row.concept,label:row.typeName||row.concept,
+        range:row.printedRange||(row.firstPage===row.lastPage?`PDF ${row.firstPage}쪽`:`PDF ${row.firstPage}–${row.lastPage}쪽`)}))};
+    const bookTrackerV1={...tracker,templates:{...tracker.templates,[templateId]:template}};
+    if(settings.exists)tx.update(settingsRef,{bookTrackerV1});else tx.set(settingsRef,{bookTrackerV1});
+  });
+},
 choose(c,b){state.course=c;state.book=b||books(c)[0]||'';load();render();},
 field:saveField,
 row(i,f,v){state.draft.rows[i][f]=v;state.draft.verified=false;const e=document.getElementById('btVerified');if(e)e.checked=false;},
@@ -31,7 +56,7 @@ add(){state.draft.verified=false;state.draft.rows.push({unit:state.draft.rows.at
 del(i){state.draft.verified=false;state.draft.rows.splice(i,1);render();},
 move(i,d){let a=state.draft.rows;if(a[i+d]){state.draft.verified=false;[a[i],a[i+d]]=[a[i+d],a[i]];render();}},
 merge(i){let a=state.draft.rows;if(i>0&&a[i].unit===a[i-1].unit){state.draft.verified=false;for(const f of ['name','label','range'])a[i-1][f]=[a[i-1][f],a[i][f]].filter(Boolean).join(' / ');a.splice(i,1);render();}},
-async save(){let t=state.draft;if(!t.rows.length||t.rows.some(r=>!r.name.trim()||!r.unit.trim()))return alert('단원명과 유형명을 입력하세요.');if(await write('templates',key(t.course,t.book),t)){alert('교재 설정 저장 완료');render();}},
+async save(){let t=state.draft;if(!t.rows.length||t.rows.some(r=>!r.name.trim()||!r.unit.trim()))return alert('단원명과 유형명을 입력하세요.');const {catalogTextbookId,catalogRevision,...manual}=t;if(catalogTextbookId)manual.source='원장 교재 설정';if(await write('templates',key(t.course,t.book),manual)){alert('교재 설정 저장 완료');render();}},
 student(v){state.student=v;render();},
 async queue(){let t=state.draft,s=studentById(state.student);if(!s||!t.rows.length||t.rows.some(r=>!r.name.trim()||!r.unit.trim()))return alert('학생과 유효한 단원·유형을 입력하세요.');if(!t.verified)return alert('교재 분량 검수 완료를 체크하세요.');let id=uid('bt');if(await write('cards',id,{...JSON.parse(JSON.stringify(t)),courseName:courseById(t.course)?.name||'',student:s.name,studentId:s.id,createdAt:new Date().toISOString()})){state.selected.add(id);render();}},
 select(id,v){v?state.selected.add(id):state.selected.delete(id);},
