@@ -128,3 +128,4 @@ DB-01 검증에는 실제 교사용 PDF와 합성 자료를 사용했다. 검증
 | 2026-12-01 | DB-01 | 테스트 Worker의 공개 응답과 현재 세션의 클라우드 권한 상태를 재확인했다. Firebase Web 앱 설정 및 테스트 원장 UID 조회를 자동화했다. 테스트 플랫폼 접근 및 원장·학생 로그인 연결 후 원본 등록 인수 검사를 진행한다. |
 | 2026-12-01 | DB-01 | 개발 브랜치 전용 GitHub Actions 검증 및 OIDC 테스트 배포를 추가했다. 테스트 R2의 공개 설정 및 대상 Worker 검사, 원장 UID 확인, 브라우저 공개 검사와 원장 설정 절차를 마련했다. [GitHub Actions 및 OIDC 설정](TEXTBOOK_TEST_GITHUB_ACTIONS.md) |
 | 2026-12-02 | DB-01, DB-02, LR-03 | GitHub 테스트 환경의 승인 규칙을 확인하고 [클라우드 검증](https://github.com/mathmaster0824/mnm-academy/actions/runs/46780414591)을 열었다. 대화 첨부를 원장용 서재의 기존 업로드로 전달하는 절차, 교재 분류 및 신규 배정 책갈피 연동을 추가했다. 로컬 브라우저에서 실제 PDF 보관·해시와 분리, 합성 분류·책갈피를 검증했다. |
+| 2026-12-02 | DB-01 | 승인된 [테스트 실행](https://github.com/mathmaster0824/mnm-academy/actions/runs/46789026407)에서 Cloudflare 인증과 실제 테스트 Worker·R2 비공개 설정 검사를 통과했다. Google 테스트 서비스 계정 단기 토큰 발급이 403으로 중단되어 저장소 주체의 IAM 연결을 확인한다. [복구 절차](TEXTBOOK_TEST_GITHUB_ACTIONS.md#테스트-서비스-계정-토큰-발급-403-복구) |

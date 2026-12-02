@@ -44,3 +44,18 @@
 4. 배포 작업은 테스트 설정, 기존 Worker와 비공개 R2를 먼저 확인하고 교재 서재 패키지를 만든다. Firebase 배포는 테스트 Firestore 규칙으로 제한한다. Worker 배포 뒤 Chromium에서 교재 앱 HTML, 테스트 `/health`, 비로그인 `/pdf-imports`의 `401` 응답을 확인한다.
 
 Chromium의 공개 확인과 로그인 기반 인수 시험은 별개다. 테스트 원장·학생 세션의 실제 PDF 저장, SHA-256 확인, 교사용 자료 접근 차단은 [프리뷰 인수 항목](TEXTBOOK_ARCHIVE_PREVIEW.md#실제-프리뷰-인수-항목)에 따라 별도로 검증한다.
+
+## 테스트 서비스 계정 토큰 발급 403 복구
+
+[실행 46789026407](https://github.com/mathmaster0824/mnm-academy/actions/runs/46789026407)에서 Cloudflare 인증, 기존 테스트 Worker 바인딩 및 테스트 R2 비공개 설정 확인은 통과했다. 이후 Google `generateAccessToken`에서 `iam.serviceAccounts.getAccessToken`이 거부되어 Firebase 규칙 게시와 Worker 배포는 대기 중이다.
+
+1. [테스트 프로젝트 서비스 계정](https://console.cloud.google.com/iam-admin/serviceaccounts?project=mnm-textbook-test) → `mnm-test-deploy@mnm-textbook-test.iam.gserviceaccount.com` → **Permissions → Grant access**를 연다. 계정이 사용 설정 상태인지 확인한다.
+2. **New principals**에 아래 값을 붙여 넣고, **Role**에서 **Workload Identity User** (`roles/iam.workloadIdentityUser`)를 선택해 저장한다. 바인딩은 이 서비스 계정의 권한 탭에서 확인한다.
+
+   ```text
+   principalSet://iam.googleapis.com/projects/1017808787832/locations/global/workloadIdentityPools/mnm-textbook-ci/attribute.repository_id/1344754964
+   ```
+
+3. 위 바인딩이 이미 있는 경우 [테스트 Workload Identity 제공업체](https://console.cloud.google.com/iam-admin/workload-identity-pools?project=mnm-textbook-test)의 `mnm-textbook-ci` → `github` → **Attribute mapping**에서 `attribute.repository_id = assertion.repository_id`인지 확인한다. 기존 CEL 조건을 사용한다. IAM 설정이 반영되면 실패한 배포 작업을 재실행한다. GitHub가 새 환경 승인을 요청하는 경우 해당 테스트 실행에서 승인한다.
+
+`1017808787832`는 실패한 실행의 제공업체 리소스 이름에서 확인한 풀 프로젝트 번호다. 기존 `Firebase Develop Admin`은 Firebase 작업에 쓰이는 서비스 계정의 역할이며, 위 역할은 GitHub 주체가 그 계정의 단기 토큰을 받도록 서비스 계정에 부여한다. [서비스 계정에 대한 권한 관리](https://docs.cloud.google.com/iam/docs/manage-access-service-accounts)
