@@ -26,6 +26,8 @@ Chromium과 테스트 배포용 로컬 번들에서 A4 PDF 크기, 페이지 수
 
 이전 테스트 배포에서 원장 태블릿으로 중1-1 승인 영역 28개 저장과 미배정 익힘책 생성까지 확인했습니다. [이전 테스트 배포](https://github.com/mathmaster0824/mnm-academy/actions/runs/47048071867)
 
+세로형 양식 커밋 `e8595ee`의 테스트 배포에서 Firebase 테스트 프로젝트 인증, 테스트 Firestore 규칙 게시 및 Worker 배포가 통과했습니다. 실제 테스트 서버에서 받은 책갈피 스크립트 3개가 커밋과 일치했고 Worker의 테스트 R2 상태는 `ready`였습니다. 이 스크립트를 사용한 Chromium A4 PDF 검사 4건이 통과했습니다. 학생 배정 연동 검증은 격리 Firestore의 합성 학생 기록을 사용했습니다. [세로형 테스트 배포](https://github.com/mathmaster0824/mnm-academy/actions/runs/47083652313)
+
 ## 테스트 실행
 
 ```sh
