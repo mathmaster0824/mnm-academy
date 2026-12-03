@@ -40,9 +40,19 @@ async function build(configPath, outputPath) {
   ]);
   const index = html.toString();
   const liveIndex = readFileSync(resolve(repo,'index.html'),'utf8');
-  const bulkAssignment = /async function applyBulkTrack\(clsId, btn\)\{[\s\S]*?(?=async function applyBulk\()/;
-  const currentAssignment = liveIndex.match(bulkAssignment)?.[0];
-  if (!currentAssignment || !bulkAssignment.test(index)) throw new Error('The class book assignment entry point is missing.');
+  const assignmentSections = [
+    /  <div class="card">\n    <h3[^>]*>📖 반 전체 교재 일괄 등록<\/h3>[\s\S]*?(?=\n\n  <div class="card">)/,
+    /function renderAddTrackForm\(stuId\)\{[\s\S]*?(?=async function toggleTrackUnit\()/,
+    /async function applyBulkTrack\(clsId, btn\)\{[\s\S]*?(?=async function applyBulk\()/,
+  ];
+  let assignmentIndex = index;
+  for (const section of assignmentSections) {
+    const current = liveIndex.match(section)?.[0];
+    if (!current || !section.test(index)) throw new Error('A book assignment section is missing.');
+    assignmentIndex = assignmentIndex.replace(section, () => current);
+  }
+  const bookmarkScripts = liveIndex.match(/<script src="book-tracker-areas\.js"><\/script>\n<script src="book-tracker-print\.js[^"]*"><\/script>\n<script src="book-tracker\.js[^"]*"><\/script>/)?.[0];
+  if (!bookmarkScripts) throw new Error('The current bookmark scripts are missing.');
   const productionWebPattern = /const firebaseConfig = \{[\s\S]*?\n\};/;
   const productionWeb = index.match(productionWebPattern)?.[0];
   const productionUid = index.match(/const DIRECTOR_UID = '([^']+)';/)?.[1];
@@ -69,15 +79,14 @@ async function build(configPath, outputPath) {
   }
 
   const safeWebConfig = JSON.stringify(webConfig, null, 2).replaceAll('<', '\\u003c');
-  const app = index.replace(bulkAssignment, () => currentAssignment)
+  const app = assignmentIndex
     .replace(productionWebPattern, () => `const firebaseConfig = ${safeWebConfig};`)
     .replace(`const DIRECTOR_UID = '${productionUid}';`, `const DIRECTOR_UID = '${directorUid}';`)
     .replace(`const PHOTO_API_BASE = '${productionApi}';`, 'const PHOTO_API_BASE = window.location.origin;')
     .replace(/<script src="textbook-shelf\.js[^\"]*"><\/script>/,
       '<script src="textbook-shelf.js?v=2026-12-03-approved"></script>\n<script src="textbook-catalog.js"></script>')
     .replace(/<script src="pdf-background-import\.js[^\"]*"><\/script>/, '<script src="pdf-background-import.js?v=2026-12-02-archive"></script>')
-    .replace(/<script src="book-tracker\.js[^\"]*"><\/script>/,
-      '<script src="book-tracker-areas.js"></script>\n<script src="book-tracker-print.js"></script>\n<script src="book-tracker.js?v=20261203-empty-course"></script>');
+    .replace(/<script src="book-tracker\.js[^"]*"><\/script>/, () => bookmarkScripts);
   const workerSource = workerBuffer.toString();
   const jobTextbook = "const textbookId=body.textbookId||'';";
   if (!workerSource.includes(jobTextbook)) throw new Error('The pinned Worker textbook route is missing.');

@@ -121,6 +121,20 @@ function preparedExistingTargets(){
   const tracker=data();
   return currentTrackTargets().filter(({track})=>!tracker.cards?.['track_'+track.id]&&automaticTemplate(tracker,track));
 }
+function printDetails(id,record,progress){
+  const tracks=progress?.tracks||[];
+  const trackId=id.startsWith('track_')?id.slice('track_'.length):'';
+  const matches=trackId?tracks.filter(track=>track.id===trackId):
+    tracks.filter(track=>track.courseId===record.course&&norm(track.book)===norm(record.book));
+  const track=matches.length===1?matches[0]:null;
+  const name=courseById(track?.courseId||record.course)?.name||record.courseName||'';
+  const term=bookTrackerAreas.courseKey(name).match(/^bm-([em])(\d)-(\d)$/);
+  const dates=track||record;
+  return {...record,ink:palette[record.color],book:track?.book||record.book,
+    courseName:term?(term[1]==='e'?'초':'중')+term[2]+'-'+term[3]:name.replace(/^\[(?:초등|중등|고등)\]\s*/,''),
+    student:record.textbookId&&!record.studentId?'':studentById(record.studentId)?.name||record.student||'',
+    startDate:dates.startDate||'',targetDate:dates.targetDate||''};
+}
 async function openPrint(records){
   if(!records.length)return alert('출력할 카드 또는 학습 영역을 선택하세요.');
   const popup=window.open('','_blank');
@@ -128,16 +142,16 @@ async function openPrint(records){
   popup.document.write('<!doctype html><html lang="ko"><meta charset="utf-8"><title>책갈피 인쇄 미리보기</title><body></body></html>');
   popup.document.close();
   try{
-    const resolved=await Promise.all(records.map(getCardRows));
-    await bookTrackerPrint.render(popup.document,resolved.map(record=>({...record,ink:palette[record.color],
-      courseName:record.courseName||courseById(record.course)?.name||''})),{onPrint:()=>popup.print()});
+    const ids=new Set(records.map(([,record])=>record.studentId).filter(Boolean));
+    const [progress,resolved]=await Promise.all([
+      Promise.all([...ids].map(async id=>[id,(await fsdb.collection('practiceProgress').doc(id).get()).data()])),
+      Promise.all(records.map(async ([id,record])=>[id,await getCardRows(record)])),
+    ]);
+    const byStudent=new Map(progress);
+    const printable=resolved.map(([id,record])=>printDetails(id,record,byStudent.get(record.studentId)));
+    await bookTrackerPrint.render(popup.document,printable,{onPrint:()=>popup.print()});
   }catch(error){if(!popup.document.body.textContent)popup.document.body.textContent=error.message;}
 }
-const widths={S:67,M:90,L:137},cols={S:5,M:7,L:10};
-function size(t){if(t.size!=='auto')return t.size;let groups=[];for(const r of t.rows){let g=groups[groups.length-1];if(!g||g.unit!==r.unit){g={unit:r.unit,n:0};groups.push(g);}g.n++;}return ['S','M','L'].find(z=>groups.reduce((sum,g)=>sum+Math.ceil(g.n/cols[z])*16+5,0)<=112)||'L';}
-function card(t,student){let z=size(t),color=palette[t.color]||palette['남색'];let groups=[];for(const r of t.rows){let g=groups[groups.length-1];if(!g||g.unit!==r.unit){g={unit:r.unit,rows:[]};groups.push(g);}g.rows.push(r);}
-return '<article class="btcard" style="width:'+widths[z]+'mm;color:'+color+'"><small>완북 트래커</small><h2>'+esc(t.book)+'</h2><b>'+esc(t.courseName||courseById(t.course)?.name||'')+'</b><p>이름: '+esc(student)+'</p><p>이 책을 통해 무엇을 배우고 싶나요?</p><div class="btline"></div><div class="btline"></div><p>어떤 마음가짐으로 공부할 건가요?</p><div class="btline"></div><div class="btline"></div><p>시작: ________ 목표: ________</p>'+(t.condition?'<p>'+esc(t.condition)+'</p>':'')+groups.map(g=>'<section><b>'+esc(g.unit)+'</b><div class="btgrid" style="grid-template-columns:repeat('+cols[z]+',10mm)">'+g.rows.map(r=>'<div><i></i><span>'+esc(r.label||r.name)+'</span></div>').join('')+'</div></section>').join('')+'<p>이 책을 통해 무엇을 배웠나요?</p><div class="btline"></div><div class="btline"></div><p>완북일: __________</p><p>스스로에게 주는 별점 ☆☆☆☆☆</p></article>';}
-const css='.btcard{box-sizing:border-box;height:195mm;border:0.35mm solid currentColor;padding:3mm;background:white;font:9pt sans-serif;overflow:hidden;flex:none}.btcard h2{font-size:16pt;margin:1mm 0;line-height:1.1}.btcard p{margin:1.5mm 0;font-size:8pt}.btcard section{margin:1mm 0}.btcard section b{font-size:8pt}.btline{height:4mm;border-bottom:0.2mm solid currentColor}.btgrid{display:grid;gap:1mm;justify-content:start}.btgrid>div{text-align:center;min-width:0}.btgrid i{display:block;width:10mm;height:10mm;border:0.25mm solid currentColor;border-radius:50%;box-sizing:border-box}.btgrid span{display:block;font-size:6pt;line-height:1.1;overflow-wrap:anywhere}.btpage{display:flex;gap:4mm;width:297mm;height:210mm;box-sizing:border-box;padding:7.5mm 8.5mm;break-after:page;align-items:start}.btpage:last-child{break-after:auto}';
 const BT=window.BT={
 catalogBooks:books,
 async importApprovedAreas(input){
@@ -188,11 +202,10 @@ async createSelected(form){
 },
 preview(){
   const template=state.draft;
-  return openPrint(template?.rows?.length?[{...template,student:studentById(state.student)?.name||''}]:[]);
+  return openPrint(template?.rows?.length?[['',{...template,studentId:state.student}]]:[]);
 },
 printAdaptive(){
-  const records=Object.entries(data().cards||{}).filter(([id])=>state.selected.has(id)).map(([,record])=>record);
-  return openPrint(records);
+  return openPrint(Object.entries(data().cards||{}).filter(([id])=>state.selected.has(id)));
 },
 async linkTextbookOutline(book,alias,revision){
   if(session?.mode!=='director'||!book.courseId||!books(book.courseId).includes(alias))throw new Error('이 교재의 과정과 배정 교재명을 확인해주세요.');
@@ -231,32 +244,6 @@ async queue(){let t=state.draft,s=studentById(state.student);if(!s||!t.rows.leng
 select(id,v){v?state.selected.add(id):state.selected.delete(id);},
 async remove(id){if(confirm('출력 보관함에서 삭제할까요?')&&await write('cards',id,null)){state.selected.delete(id);render();}},
 
-async print(){
-  const records=Object.entries(data().cards||{}).filter(([id])=>state.selected.has(id)).map(([,record])=>record);
-  if(!records.length)return alert('출력할 카드를 선택하세요.');
-  const win=window.open('','_blank');
-  if(!win)return alert('팝업을 허용하세요.');
-  let cards;
-  try{cards=await Promise.all(records.map(getCardRows));}
-  catch(error){win.document.body.textContent=error.message;return;}
-  const pages=[];
-  let page=[],width=0;
-  for(const record of cards){
-    const cardWidth=widths[size(record)];
-    if(width+cardWidth+(page.length?4:0)>280){pages.push(page);page=[];width=0;}
-    width+=cardWidth+(page.length?4:0);
-    page.push(record);
-  }
-  if(page.length)pages.push(page);
-  win.document.write('<!doctype html><html lang="ko"><meta charset="utf-8"><style>@page{size:A4 landscape;margin:0}body{margin:0}'+css+'</style><body>'+
-    pages.map(records=>'<div class="btpage">'+records.map(record=>card(record,record.student)).join('')+'</div>').join('')+'</body></html>');
-  win.document.close();
-  await win.document.fonts.ready;
-  if([...win.document.querySelectorAll('.btcard')].some(node=>node.scrollHeight>node.clientHeight+1||node.scrollWidth>node.clientWidth+1)){
-    win.alert('카드가 기존 크기를 초과했습니다. 선택 카드 인쇄 미리보기를 이용하세요.');
-  }else win.print();
-}
-
 };
 function renderTrackerInner(){
   if(session?.mode!=='director')return '';
@@ -289,7 +276,7 @@ function renderTrackerInner(){
   const printQueue='<div class="card" style="padding:12px"><h3>출력 보관함</h3>'+Object.entries(tracker.cards||{}).map(([id,c])=>'<p><label><input type="checkbox" '+
     (state.selected.has(id)?'checked':'')+' onchange="BT.select('+esc(JSON.stringify(id))+',this.checked)"> '+esc([c.student||'교재용',c.courseName,c.book].filter(Boolean).join(' · '))+
     '</label> '+btn('삭제','BT.remove('+JSON.stringify(id)+')')+'</p>').join('')+btn('선택 카드 인쇄 미리보기','BT.printAdaptive()')+
-    ' '+btn('기존 크기로 인쇄','BT.print()')+'</div>';
+    '</div>';
   if(!courses.length)return approvalPanel+
     '<p>교재용 책갈피는 교재 서재에서 학년·학기를 지정해 만들 수 있습니다. 학생별 배정을 편집하려면 커리큘럼 설정에 과정을 등록해 주세요.</p>'+
     '<p>'+btn('교재 서재 열기',"goto('textbookShelf')")+'</p>'+printQueue;
@@ -304,7 +291,7 @@ function renderTrackerInner(){
     '<div class="card" style="padding:12px"><label>과정 <select onchange="BT.choose(this.value)">'+courses.map(c=>opt(c.id,c.name,state.course)).join('')+
     '</select></label> <label>교재 <select onchange="BT.choose(BTcourse(),this.value)">'+books(state.course).map(b=>opt(b,b,state.book)).join('')+'</select></label>'+
     '<p>색상 <select onchange="BT.field(\'color\',this.value)">'+Object.keys(palette).map(c=>opt(c,c,t.color)).join('')+
-    '</select> 크기 <select onchange="BT.field(\'size\',this.value)">'+['auto','S','M','L'].map(c=>opt(c,c,t.size)).join('')+'</select></p>'+
+    '</select></p>'+
     '<p>완북 조건 <input value="'+esc(t.condition)+'" onchange="BT.field(\'condition\',this.value)"></p>'+
     '<div style="overflow:auto"><table style="width:100%"><thead><tr><th>단원</th><th>학습 영역</th><th>출력 키워드</th><th>범위</th><th>편집</th></tr></thead><tbody>'+
     t.rows.map((r,i)=>'<tr>'+['unit','name','label','range'].map(f=>'<td>'+input(i,f)+'</td>').join('')+
