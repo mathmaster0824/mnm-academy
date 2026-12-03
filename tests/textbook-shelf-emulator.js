@@ -177,6 +177,10 @@ function pdfAnswerTable() {
     await tick();
     browser=await chromium.launch({args:['--no-sandbox','--no-proxy-server'],...(process.env.MNM_CHROMIUM?{executablePath:process.env.MNM_CHROMIUM}:{})});
     page=await openBrowser();
+    if(process.env.MNM_BOOKMARK_APPROVED_FIXTURE){
+      await require('./bookmark-approved-integration.cjs')({page,owner,kid,anon,assertFails,check});
+      return;
+    }
     await page.getByRole('button',{name:'교재 등록',exact:true}).click();
     for(const [label,value] of Object.entries({교재명:'합성 교재',학년:'중2',학기:'1학기',출판사:'검증 출판',시리즈:'검증 시리즈',교육과정:'2022 개정',개정판:'2026', '단계별 기본 분량':'A=5\nB=4'})){
       await page.locator('form').getByLabel(label,{exact:true}).fill(value);

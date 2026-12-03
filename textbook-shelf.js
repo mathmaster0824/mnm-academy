@@ -67,12 +67,27 @@ async function registerTextbook(book,editId='new'){
     const ref=books.doc(id);
     const stored=await fsdb.runTransaction(async tx=>{
       const existing=await tx.get(ref);
-      if(existing.exists)return existing.data().catalogKey===catalogKey?textbookRow(existing):null;
+      if(existing.exists)return existing.data().catalogKey===catalogKey?{book:textbookRow(existing),created:false}:null;
       tx.set(ref,{...book,catalogKey,updatedAt:now,createdAt:now});
-      return {...book,id};
+      return {book:{...book,id},created:true};
     });
-    if(stored)return stored;
+    if(stored){
+      if(stored.created&&window.BT?.createTextbookBookmark){
+        try{await window.BT.createTextbookBookmark(stored.book);}
+        catch(error){textbookShelf.notice='교재는 등록했습니다. 책갈피 생성은 서재에서 다시 시도할 수 있습니다.';console.warn('교재 책갈피',error);}
+      }
+      return stored.book;
+    }
   }
+}
+async function createShelfTextbookBookmark(){
+  const book=textbookSelected();
+  if(!book||!window.BT?.createTextbookBookmark)return;
+  await textbookAction(async()=>{
+    const result=await window.BT.createTextbookBookmark(book);
+    textbookShelf.notice={created:'교재용 책갈피를 출력 보관함에 추가했습니다.',exists:'이미 교재용 책갈피가 있습니다.',
+      pending:'이 학년·학기에 승인된 학습 영역이 없습니다.'}[result];
+  });
 }
 async function saveTextbook(form){
   const data=new FormData(form), editId=textbookShelf.editing;
@@ -641,7 +656,7 @@ function renderTextbookShelf(){
     <button class="btn gold" onclick="editTextbook('new')" ${shelf.busy?'disabled':''}>교재 등록</button><button class="btn outline" onclick="editTextbook('batch')" ${shelf.busy?'disabled':''}>교재 일괄 등록</button><button class="btn outline" onclick="loadTextbookShelf()">새로고침</button></div>
     <p id="textbookShelfStatus" role="status" style="white-space:pre-line;">${escapeHtml([shelf.notice,shelf.error].filter(Boolean).join('\n')||(shelf.loading?'교재 불러오는 중…':''))}</p>
     ${shelf.batchFailures.length?`<button class="btn outline" ${shelf.busy?'disabled':''} onclick="runTextbookBatch(textbookShelf.batchFailures)">일괄 등록 실패 항목만 다시 시도</button>`:''}${renderTextbookEditor()}<div id="textbookShelfCards" class="textbook-grid">${renderTextbookCards()}</div>
-    ${book?`<section class="card"><div class="row between"><h3>${escapeHtml(book.title)}</h3><div class="row"><button class="btn sm outline" onclick="openTextbookCatalog()">분류·소분</button><button class="btn sm outline" data-id="${escapeHtml(book.id)}" onclick="editTextbook(this.dataset.id)">정보 수정</button></div></div>
+    ${book?`<section class="card"><div class="row between"><h3>${escapeHtml(book.title)}</h3><div class="row"><button class="btn sm outline" onclick="openTextbookCatalog()">분류·소분</button><button class="btn sm outline" onclick="createShelfTextbookBookmark()">교재용 책갈피 생성</button><button class="btn sm outline" data-id="${escapeHtml(book.id)}" onclick="editTextbook(this.dataset.id)">정보 수정</button></div></div>
       <div class="textbook-fields"><label>표지 이미지<input type="file" accept="image/png,image/jpeg,image/webp" onchange="uploadTextbookCover(this)"></label>
       <label>문제 PDF 일괄 등록<input type="file" multiple accept="application/pdf,.pdf" onchange="uploadTextbookPdfs(this,'problems')"></label>
       ${textbookAnswerKindPicker('shelfAnswerKind')}<label>정답 PDF 일괄 등록<input type="file" multiple accept="application/pdf,.pdf" onchange="uploadTextbookPdfs(this,this.parentElement.parentElement.querySelector('[name=shelfAnswerKind]').value)"></label></div>

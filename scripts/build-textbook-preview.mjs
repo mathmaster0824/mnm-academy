@@ -10,7 +10,8 @@ const productionProject = 'math-master-6a888';
 const productionWorker = 'mnm-photo-api';
 const productionBucket = 'mnm-private-photos';
 const previewBinding = 'TEXTBOOK_BUCKET';
-const previewAssets = new Set(['book-tracker.js','textbook-shelf.js','textbook-catalog.js','pdf-background-import.js']);
+const previewAssets = new Set(['book-tracker.js','book-tracker-areas.js','book-tracker-print.js',
+  'textbook-shelf.js','textbook-catalog.js','pdf-background-import.js']);
 const storageName = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
 const webFields = ['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId', 'measurementId'];
 const run = promisify(execFile);
@@ -38,6 +39,10 @@ async function build(configPath, outputPath) {
     source('index.html'), readFileSync(resolve(repo,'worker/mnm-photo-api.js')), source('firestore.rules'),
   ]);
   const index = html.toString();
+  const liveIndex = readFileSync(resolve(repo,'index.html'),'utf8');
+  const bulkAssignment = /async function applyBulkTrack\(clsId, btn\)\{[\s\S]*?(?=async function applyBulk\()/;
+  const currentAssignment = liveIndex.match(bulkAssignment)?.[0];
+  if (!currentAssignment || !bulkAssignment.test(index)) throw new Error('The class book assignment entry point is missing.');
   const productionWebPattern = /const firebaseConfig = \{[\s\S]*?\n\};/;
   const productionWeb = index.match(productionWebPattern)?.[0];
   const productionUid = index.match(/const DIRECTOR_UID = '([^']+)';/)?.[1];
@@ -64,13 +69,15 @@ async function build(configPath, outputPath) {
   }
 
   const safeWebConfig = JSON.stringify(webConfig, null, 2).replaceAll('<', '\\u003c');
-  const app = index.replace(productionWebPattern, () => `const firebaseConfig = ${safeWebConfig};`)
+  const app = index.replace(bulkAssignment, () => currentAssignment)
+    .replace(productionWebPattern, () => `const firebaseConfig = ${safeWebConfig};`)
     .replace(`const DIRECTOR_UID = '${productionUid}';`, `const DIRECTOR_UID = '${directorUid}';`)
     .replace(`const PHOTO_API_BASE = '${productionApi}';`, 'const PHOTO_API_BASE = window.location.origin;')
     .replace(/<script src="textbook-shelf\.js[^\"]*"><\/script>/,
-      '<script src="textbook-shelf.js?v=2026-12-02-archive"></script>\n<script src="textbook-catalog.js"></script>')
+      '<script src="textbook-shelf.js?v=2026-12-03-approved"></script>\n<script src="textbook-catalog.js"></script>')
     .replace(/<script src="pdf-background-import\.js[^\"]*"><\/script>/, '<script src="pdf-background-import.js?v=2026-12-02-archive"></script>')
-    .replace(/<script src="book-tracker\.js[^\"]*"><\/script>/, '<script src="book-tracker.js?v=20261202"></script>');
+    .replace(/<script src="book-tracker\.js[^\"]*"><\/script>/,
+      '<script src="book-tracker-areas.js"></script>\n<script src="book-tracker-print.js"></script>\n<script src="book-tracker.js?v=20261203-approved"></script>');
   const workerSource = workerBuffer.toString();
   const jobTextbook = "const textbookId=body.textbookId||'';";
   if (!workerSource.includes(jobTextbook)) throw new Error('The pinned Worker textbook route is missing.');

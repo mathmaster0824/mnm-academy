@@ -3831,8 +3831,13 @@ async function applyBulkTrack(clsId, btn){
     const newTracks = bundle.filter(b=>!existing.has(b)).map(b=>({id:uid('trk'), book:b, courseId, completedUnits:[], done:false}));
     if(newTracks.length){
       const tracks = [...(rec.tracks||[]), ...newTracks];
-      await fsSet('practiceProgress', s.id, {tracks});
-      count++;
+      if(await fsSet('practiceProgress',s.id,{tracks})){
+        count++;
+        if(typeof window.BTassigned==='function'){
+          try{await window.BTassigned(s.id,newTracks,{offerSetup:false});}
+          catch(error){console.error('완북 트래커 자동 생성 실패',error);}
+        }
+      }
     }
   }
   btn.textContent = `✅ ${count}명에게 등록됨`;
@@ -12721,9 +12726,11 @@ initFirebase();
 <script src="problem-auto-audit.js"></script>
 <script src="textbook-answer-material.js"></script>
 <script src="textbook-teacher-annotations.js"></script>
-<script src="textbook-shelf.js?v=2026-12-02-archive"></script>
+<script src="textbook-shelf.js?v=2026-12-03-approved"></script>
 <script src="textbook-catalog.js"></script>
-<script src="book-tracker.js?v=20261202"></script>
+<script src="book-tracker-areas.js"></script>
+<script src="book-tracker-print.js"></script>
+<script src="book-tracker.js?v=20261203-approved"></script>
 </body>
 </html>
 
