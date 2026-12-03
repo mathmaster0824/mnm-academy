@@ -1978,7 +1978,7 @@ function weekDates(weekStart){
    휴대폰은 앱 탭을 며칠씩 열어 둔 채로 쓰기 때문에, 고친 버전이 올라가도 예전 화면이 계속 돌 수 있다.
    예전 화면은 지금 보안 규칙과 맞지 않아 저장이 막힐 수 있으므로, 새 버전이 올라오면 새로 고침을 안내한다.
    (배포할 때마다 APP_BUILD 값을 바꾼다) */
-const APP_BUILD='2026-12-03c';
+const APP_BUILD='2026-12-03d';
 let newVersionReady=false, versionCheckAt=0;
 async function checkAppVersion(force){
   if(location.protocol==='file:') return false;
@@ -7479,9 +7479,27 @@ async function saveAnswerPhotosToLibrary(q,answerPhotos,opts={}){
   }
   return saved;
 }
+let answerBusy={};
 async function answerQuestion(qId){
+  if(answerBusy[qId]){ showSpToast('답변 등록 중이에요. 잠시만 기다려 주세요.',true); return; }
+  answerBusy[qId]=true;
+  const btn=document.querySelector(`[onclick="answerQuestion('${qId}')"]`); const btnText=btn?btn.textContent:'';
+  if(btn){ btn.disabled=true; btn.textContent='등록 중...'; }
+  try{
+    const done=await answerQuestionInner(qId);
+    if(done) showSpToast('✅ 답변을 등록했어요. 답변완료로 옮겨져서 "답변·확인 대기"에서는 사라지고 "전체" 탭에서 볼 수 있어요.',true);
+    else showSpToast('답변을 저장하지 못했어요. 입력한 내용은 그대로 두었으니 다시 눌러 주세요.',false);
+  }catch(e){
+    console.error('[답변 등록]',e);
+    showSpToast('답변 등록 중 오류가 났어요. 화면을 새로고침한 뒤 확인하고, 안 되면 이 문구를 알려주세요: '+String(e&&e.message||e).slice(0,80),false);
+  }finally{
+    answerBusy[qId]=false;
+    const b=document.querySelector(`[onclick="answerQuestion('${qId}')"]`); if(b){ b.disabled=false; b.textContent=btnText||'답변 등록'; }
+  }
+}
+async function answerQuestionInner(qId){
   const q = db.questions.find(x=>x.id===qId);
-  if(!q||q.splitQuestionIds?.length||questionProblemNumbers(q).length>1){alert('문항별로 분리한 뒤 각각 답변해주세요.');return;}
+  if(!q||q.splitQuestionIds?.length||questionProblemNumbers(q).length>1){alert('문항별로 분리한 뒤 각각 답변해주세요.');return false;}
   const answerText = document.getElementById('ans_'+qId).value;
   const pastExam=!!document.getElementById('ansTag_'+qId+'_past')?.checked;
   const majorQuestion=!!document.getElementById('ansTag_'+qId+'_major')?.checked;
@@ -7490,7 +7508,7 @@ async function answerQuestion(qId){
   const photosInput = document.getElementById('ansPhoto_'+qId);
   const answerPhotos = [...(q.answerPhotos||[])];
   await handleMultiPhotoInput(photosInput, (durl)=>answerPhotos.push(durl), 1000, 0.7);
-  if(embeddedPhotoLimitExceeded({...q, answerText, answerPhotos}, 950)){ alert('답변 사진 용량이 너무 커요. 사진 개수를 줄여서 다시 시도해주세요.'); return; }
+  if(embeddedPhotoLimitExceeded({...q, answerText, answerPhotos}, 950)){ alert('답변 사진 용량이 너무 커요. 사진 개수를 줄여서 다시 시도해주세요.'); return false; }
   const ok=await fsUpdate('questions', qId, {answerText, answerPhotos, ...tags, status:'답변완료', autoAnswerSeen:true, autoAnswerSeenAt:new Date().toISOString()});
   if(ok){
     Object.assign(q||{},tags,{answerText,answerPhotos,status:'답변완료'});
@@ -7515,7 +7533,9 @@ async function answerQuestion(qId){
     if(n||marked){
       alert([n?`답변 사진 ${n}장을 학습보관함에도 저장했어요.\n같은 문제를 또 물어보면 자동으로 답변돼요.`:'',marked?`⭐ 주요문항 표시를 ${wantKey?'기록':'해제'}했어요.`:''].filter(Boolean).join('\n'));
     }
+    return true;
   }
+  return false;
 }
 
 /* ---------------- FEEDBACK ---------------- */
