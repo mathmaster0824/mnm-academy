@@ -77,7 +77,7 @@ async function build(configPath, outputPath) {
       '<script src="textbook-shelf.js?v=2026-12-03-approved"></script>\n<script src="textbook-catalog.js"></script>')
     .replace(/<script src="pdf-background-import\.js[^\"]*"><\/script>/, '<script src="pdf-background-import.js?v=2026-12-02-archive"></script>')
     .replace(/<script src="book-tracker\.js[^\"]*"><\/script>/,
-      '<script src="book-tracker-areas.js"></script>\n<script src="book-tracker-print.js"></script>\n<script src="book-tracker.js?v=20261203-approved"></script>');
+      '<script src="book-tracker-areas.js"></script>\n<script src="book-tracker-print.js"></script>\n<script src="book-tracker.js?v=20261203-empty-course"></script>');
   const workerSource = workerBuffer.toString();
   const jobTextbook = "const textbookId=body.textbookId||'';";
   if (!workerSource.includes(jobTextbook)) throw new Error('The pinned Worker textbook route is missing.');

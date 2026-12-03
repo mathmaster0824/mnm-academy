@@ -23,7 +23,7 @@ module.exports = async function checkApprovedBookmarks({page, owner, kid, anon, 
     render();
   });
   await page.evaluate(({course,student,newlyAssigned,classStudent,existingProgress})=>{
-    db.courses=[{id:course,name:'[중등] 중1-1학기',steps:[]}];
+    db.courses=[];
     db.students=[student,newlyAssigned,classStudent].map((id,i)=>({id,name:'합성 학생 '+i,grade:'중1'}));
     db.practiceProgress={[student]:existingProgress};
     db.classes=[{id:'synthetic-bookmark-class',studentIds:[classStudent]}];
@@ -42,10 +42,13 @@ module.exports = async function checkApprovedBookmarks({page, owner, kid, anon, 
     await page.waitForFunction(title=>!textbookShelf.busy&&textbookSelected()?.title===title,title);
     return page.evaluate(()=>textbookSelected().id);
   }
-  const existingBook=await register('연산책');
+  const existingBook=await register('연산책','1학기',false);
   check('승인 소분이 없으면 교재 원본 등록만 완료',!(await saved()).cards['textbook_'+existingBook]);
   await page.evaluate(()=>goto('bookTracker'));
   const input=page.getByLabel('승인 영역 JSON 불러오기',{exact:true});
+  await input.waitFor({state:'visible',timeout:8000});
+  check('교육과정이 비어 있어도 공통 소분 가져오기와 출력 보관함을 표시',
+    (await owner.collection('courses').get()).empty&&await page.getByRole('heading',{name:'출력 보관함'}).isVisible());
   const upload=async value=> input.setInputFiles({name:'approved-fixture.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(value))});
   const mixed=structuredClone(fixture);
   mixed.courses[0].units[0].areas[0].status='draft';
@@ -56,6 +59,7 @@ module.exports = async function checkApprovedBookmarks({page, owner, kid, anon, 
   await upload(fixture);
   await page.getByText('승인 영역 28개를 공통 기준으로 저장했습니다.',{exact:true}).waitFor();
   await sync();
+  await page.getByText('저장된 승인 영역 28개',{exact:true}).waitFor();
   const imported=await saved(), version=imported.approvedAreaVersion;
   const versionPath='meta/bookmark_'+version;
   const versioned=async()=> (await owner.doc(versionPath).get()).data();
@@ -65,8 +69,25 @@ module.exports = async function checkApprovedBookmarks({page, owner, kid, anon, 
   await Promise.all([assertFails(kid.doc('meta/settings').get()),assertFails(anon.doc('meta/settings').get()),
     assertFails(kid.doc(versionPath).get()),assertFails(anon.doc(versionPath).get())]);
 
-  const workbookId=await register('익힘책');
   const ilpumId=await register('일품','1학기',false);
+  await sync();
+  await page.evaluate(()=>goto('bookTracker'));
+  const blankCourseCard=page.getByLabel(/교재용 .*일품/);
+  await blankCourseCard.check();
+  const [blankCoursePrint]=await Promise.all([page.waitForEvent('popup'),
+    page.getByRole('button',{name:'선택 카드 인쇄 미리보기'}).click()]);
+  await blankCoursePrint.getByText(/A4 가로 .*10mm 스티커/).waitFor();
+  check('교육과정이 비어 있어도 학년과 학기로 교재용 책갈피를 만들고 인쇄 가능',
+    await blankCoursePrint.locator('.bt-grid [data-area-id]').count()===28&&
+    await blankCoursePrint.getByRole('heading',{name:'일품',exact:true}).isVisible());
+  await blankCoursePrint.close();
+  await blankCourseCard.uncheck();
+  await page.evaluate(course=>{
+    db.courses=[{id:course,name:'[중등] 중1-1학기',steps:[]}];
+    render();
+  },course);
+
+  const workbookId=await register('익힘책');
   const draftCourseId=await register('다른 학기 교재','2학기',false);
   const books=(await saved()).cards;
   const workbook=books['textbook_'+workbookId], ilpum=books['textbook_'+ilpumId];

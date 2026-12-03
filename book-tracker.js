@@ -261,8 +261,7 @@ async print(){
 function renderTrackerInner(){
   if(session?.mode!=='director')return '';
   const courses=sortedCourses();
-  if(!courses.length)return '교육과정 없음';
-  if(!state.course||!courses.some(c=>c.id===state.course)){
+  if(courses.length&&(!state.course||!courses.some(c=>c.id===state.course))){
     state.course=(courses.find(c=>curriculumRows(c.id))||courses[0]).id;
     state.book=books(state.course)[0]||'';
     load();
@@ -271,7 +270,7 @@ function renderTrackerInner(){
   if(version&&!currentAreas(tracker)&&!areaLoads.has(version)){
     const pending=loadAreaVersion(version).then(()=>{
       if(currentView==='bookTracker'&&data().approvedAreaVersion===version){
-        if(state.draft===t)load();
+        if(courses.length&&state.draft===t)load();
         render();
       }
     }).catch(error=>{
@@ -280,15 +279,27 @@ function renderTrackerInner(){
     });
     areaLoads.set(version,pending);
   }
+  const snapshot=currentAreas(tracker);
+  const summary=courses.length
+    ? '선택 과정 승인 영역 '+bookTrackerAreas.rowsFor(snapshot,bookTrackerAreas.courseKey(courseById(state.course)?.name)).length+'개'
+    : '저장된 승인 영역 '+(snapshot?.courses.reduce((total,course)=>total+bookTrackerAreas.rowsFor(snapshot,course.id).length,0)??0)+'개';
+  const approvalPanel='<h2>완북공작소</h2><section class="card" style="padding:12px"><h3>학년·학기 공통 책갈피 소분</h3>'+
+    '<label>승인 영역 JSON 불러오기 <input type="file" accept=".json,application/json" onchange="BT.importApprovedAreas(this)"></label>'+
+    '<p role="status">'+esc(state.approvedNotice||'')+'</p><p>'+summary+'</p></section>';
+  const printQueue='<div class="card" style="padding:12px"><h3>출력 보관함</h3>'+Object.entries(tracker.cards||{}).map(([id,c])=>'<p><label><input type="checkbox" '+
+    (state.selected.has(id)?'checked':'')+' onchange="BT.select('+esc(JSON.stringify(id))+',this.checked)"> '+esc([c.student||'교재용',c.courseName,c.book].filter(Boolean).join(' · '))+
+    '</label> '+btn('삭제','BT.remove('+JSON.stringify(id)+')')+'</p>').join('')+btn('선택 카드 인쇄 미리보기','BT.printAdaptive()')+
+    ' '+btn('기존 크기로 인쇄','BT.print()')+'</div>';
+  if(!courses.length)return approvalPanel+
+    '<p>교재용 책갈피는 교재 서재에서 학년·학기를 지정해 만들 수 있습니다. 학생별 배정을 편집하려면 커리큘럼 설정에 과정을 등록해 주세요.</p>'+
+    '<p>'+btn('교재 서재 열기',"goto('textbookShelf')")+'</p>'+printQueue;
+
   const input=(i,f)=>'<input style="width:100%;min-width:0" value="'+esc(t.rows[i][f])+'" onchange="BT.row('+i+',\''+f+'\',this.value)">';
   const eligible=preparedExistingTargets().filter(({track})=>track.courseId===state.course);
   const existing='<form onsubmit="event.preventDefault();BT.createSelected(this)" style="margin:8px 0">'+
     (eligible.length?eligible.map(({student,track})=>'<div><label><input type="checkbox" name="track" value="'+esc(track.id)+'"> '+esc(student.name+' · '+track.book)+'</label></div>').join('')+
       '<button class="btn outline" type="submit">선택한 진행 교재 책갈피 생성</button>':'<p>이 과정에 생성할 진행 중 교재가 없습니다.</p>')+'</form>';
-  const approved=bookTrackerAreas.rowsFor(currentAreas(tracker),bookTrackerAreas.courseKey(courseById(state.course)?.name));
-  return '<h2>완북공작소</h2><section class="card" style="padding:12px"><h3>학년·학기 공통 책갈피 소분</h3>'+
-    '<label>승인 영역 JSON 불러오기 <input type="file" accept=".json,application/json" onchange="BT.importApprovedAreas(this)"></label>'+
-    '<p role="status">'+esc(state.approvedNotice||'')+'</p><p>선택 과정 승인 영역 '+approved.length+'개</p></section>'+
+  return approvalPanel+
     '<details><summary>설정 필요 교재 '+BT.pending().length+'건</summary>'+BT.pending().slice(0,100).map(p=>'<div>'+esc(p.student+' · '+(courseById(p.course)?.name||'')+' · '+p.book)+' '+btn('설정','BT.choose('+JSON.stringify(p.course)+','+JSON.stringify(p.book)+')')+'</div>').join('')+'</details>'+
     '<div class="card" style="padding:12px"><label>과정 <select onchange="BT.choose(this.value)">'+courses.map(c=>opt(c.id,c.name,state.course)).join('')+
     '</select></label> <label>교재 <select onchange="BT.choose(BTcourse(),this.value)">'+books(state.course).map(b=>opt(b,b,state.book)).join('')+'</select></label>'+
@@ -302,11 +313,7 @@ function renderTrackerInner(){
     ' onchange="BT.field(\'verified\',this.checked)"> 교재 설정 검수 완료</label> '+btn('교재 설정 저장','BT.save()')+
     '<hr><label>학생 <select onchange="BT.student(this.value)"><option value="">학생 선택</option>'+sortedStudents().map(s=>opt(s.id,s.name,state.student)).join('')+
     '</select></label> '+btn('출력 보관함 추가','BT.queue()')+' '+btn('카드 인쇄 미리보기','BT.preview()')+
-    '<details><summary>기존 진행 교재 책갈피 생성 ('+eligible.length+'건)</summary>'+existing+'</details></div>'+
-    '<div class="card" style="padding:12px"><h3>출력 보관함</h3>'+Object.entries(tracker.cards||{}).map(([id,c])=>'<p><label><input type="checkbox" '+
-    (state.selected.has(id)?'checked':'')+' onchange="BT.select('+esc(JSON.stringify(id))+',this.checked)"> '+esc([c.student||'교재용',c.courseName,c.book].filter(Boolean).join(' · '))+
-    '</label> '+btn('삭제','BT.remove('+JSON.stringify(id)+')')+'</p>').join('')+btn('선택 카드 인쇄 미리보기','BT.printAdaptive()')+
-    ' '+btn('기존 크기로 인쇄','BT.print()')+'</div>';
+    '<details><summary>기존 진행 교재 책갈피 생성 ('+eligible.length+'건)</summary>'+existing+'</details></div>'+printQueue;
 }
 window.renderBookTracker=function(){try{return renderTrackerInner();}catch(e){console.error('완북공작소',e);return '<div class="card" style="padding:20px"><h3>완북공작소 오류</h3><p>'+esc(e.message)+'</p><button onclick="BT.reset()">초기화 후 다시 시도</button></div>';}};
 BT.reset=function(){state.course='';state.book='';state.draft=null;render();};
