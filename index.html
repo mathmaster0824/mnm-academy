@@ -1978,7 +1978,7 @@ function weekDates(weekStart){
    휴대폰은 앱 탭을 며칠씩 열어 둔 채로 쓰기 때문에, 고친 버전이 올라가도 예전 화면이 계속 돌 수 있다.
    예전 화면은 지금 보안 규칙과 맞지 않아 저장이 막힐 수 있으므로, 새 버전이 올라오면 새로 고침을 안내한다.
    (배포할 때마다 APP_BUILD 값을 바꾼다) */
-const APP_BUILD='2026-12-03b';
+const APP_BUILD='2026-12-03c';
 let newVersionReady=false, versionCheckAt=0;
 async function checkAppVersion(force){
   if(location.protocol==='file:') return false;
@@ -7852,6 +7852,7 @@ function latestKmmForStudent(stuId){
 }
 function isKmmMakeupActive(latest){
   if(!latest) return false;
+  if(latest.makeupDismissed) return false;   // 원장이 '삭제'로 보강 목록에서 뺀 학생 (점수 기록은 그대로 남아 있음)
   if(latest.score >= 70) return false;
   if(latest.retryScore!=null && latest.retryScore>=70) return false;
   return true;
@@ -8420,6 +8421,10 @@ function renderKmmMakeup(){
     .map(s=>({s, latest: latestKmmForStudent(s.id)}))
     .filter(x=>x.latest && x.latest.score<70 && x.latest.retryScore!=null && x.latest.retryScore>=70)
     .sort((a,b)=> (b.latest.retryDate||'').localeCompare(a.latest.retryDate||''));
+  // 보강 목록에서 뺀 학생 (점수 기록은 그대로, 언제든 되돌릴 수 있음)
+  const dismissed = db.students
+    .map(s=>({s, latest: latestKmmForStudent(s.id)}))
+    .filter(x=>x.latest && x.latest.makeupDismissed && x.latest.score<70 && !(x.latest.retryScore!=null && x.latest.retryScore>=70));
 
   const groups = {};
   active.forEach(x=>{ const g=x.s.grade||'기타'; groups[g]=groups[g]||[]; groups[g].push(x); });
@@ -8446,7 +8451,33 @@ function renderKmmMakeup(){
       </div>
     </div>`).join('')}
   ` : ''}
+  ${dismissed.length ? `
+    <h3 style="margin:22px 0 8px;color:#8a8674;">🗑 보강 목록에서 뺀 학생</h3>
+    <div style="font-size:11px;color:#9c9880;margin-bottom:6px;">KMM 점수 기록은 그대로 남아 있어요. 다시 보강 대상으로 넣으려면 "되돌리기"를 누르세요.</div>
+    ${dismissed.map(({s, latest})=>`<div class="card" style="opacity:.8;padding:10px 14px;" data-kmm-dismissed="${s.id}">
+      <div class="row between">
+        <div style="font-size:12.5px;"><b>${s.name}</b> <span class="badge gray" style="font-size:9px;">${s.grade||''}</span> — 최근 ${latest.score}점 (${fmtDate(latest.date)})${s.status==='withdrawn'?' · 퇴원':''}</div>
+        <button class="btn sm outline" onclick="restoreKmmMakeup('${s.id}','${latest.id}', this)">되돌리기</button>
+      </div>
+    </div>`).join('')}
+  ` : ''}
   `;
+}
+async function dismissKmmMakeup(stuId, kmmId, btn){
+  const s=studentById(stuId); const row=db.kmm.find(k=>k.id===kmmId);
+  if(!s||!row) return;
+  if(!confirm(`${s.name} 학생을 KMM 보강 목록에서 삭제할까요?\n\n· 목록에서만 빠지고, KMM 점수 기록은 지워지지 않아요.\n· 아래 "보강 목록에서 뺀 학생"에서 언제든 되돌릴 수 있어요.\n· 이후 새 KMM 점수가 70점 미만이면 다시 목록에 올라와요.`)) return;
+  if(btn){ btn.disabled=true; btn.textContent='처리 중...'; }
+  const ok=await fsUpdate('kmm', kmmId, {makeupDismissed:true, makeupDismissedAt:new Date().toISOString()});
+  if(ok){ row.makeupDismissed=true; render(); }
+  else if(btn){ btn.disabled=false; btn.textContent='삭제'; }
+}
+async function restoreKmmMakeup(stuId, kmmId, btn){
+  const row=db.kmm.find(k=>k.id===kmmId); if(!row) return;
+  if(btn){ btn.disabled=true; btn.textContent='처리 중...'; }
+  const ok=await fsUpdate('kmm', kmmId, {makeupDismissed:false});
+  if(ok){ row.makeupDismissed=false; render(); }
+  else if(btn){ btn.disabled=false; btn.textContent='되돌리기'; }
 }
 function renderKmmGradeGroup(grade, list){
   // 이 학년 안에서 이미 입력된 범위가 있으면 그걸 기본값으로 보여줌 (다들 같은 시험 범위라서)
@@ -8468,7 +8499,7 @@ function renderKmmGradeGroup(grade, list){
           <td style="text-align:center;"><b style="color:var(--red);">${latest.score}</b><div style="font-size:9.5px;color:#9c9880;">${fmtDate(latest.date)}</div></td>
           <td style="text-align:center;"><input type="number" id="kmmRetryScore_${latest.id}" style="width:56px;font-size:12px;text-align:center;" value="${latest.retryScore ?? ''}"></td>
           <td><input type="text" id="kmmNote_${s.id}" placeholder="해야 할 학습" style="width:100%;font-size:11.5px;" value="${s.kmmMakeupNote||''}"></td>
-          <td><button class="btn sm gold" style="font-size:10.5px;padding:4px 8px;white-space:nowrap;" onclick="saveKmmRowCompact('${s.id}','${latest.id}', this)">저장</button></td>
+          <td><button class="btn sm gold" style="font-size:10.5px;padding:4px 8px;white-space:nowrap;" onclick="saveKmmRowCompact('${s.id}','${latest.id}', this)">저장</button> <button class="btn sm outline" data-kmm-del="${s.id}" style="font-size:10.5px;padding:4px 8px;white-space:nowrap;color:#b3382c;" onclick="dismissKmmMakeup('${s.id}','${latest.id}', this)">삭제</button></td>
         </tr>
         ${latest.retryScore!=null && latest.retryScore<70 ? `<tr><td colspan="5" style="font-size:10.5px;color:#8a8674;padding-top:0;">↳ 최근 재도전 ${latest.retryScore}점 (${fmtDate(latest.retryDate)}) — 아직 기준 미달, 보강 계속</td></tr>` : ''}`;
       }).join('')}
