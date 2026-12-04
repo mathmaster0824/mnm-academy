@@ -13,6 +13,7 @@ const check = (name, ok, detail) => {
 (async () => {
   const browser = await chromium.launch({ args: ['--no-sandbox'] });
   const page = await browser.newPage();
+  await page.clock.setFixedTime(new Date('2026-10-26T03:00:00.000Z'));
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   await page.route(/gstatic\.com\/firebasejs/, r => r.fulfill({ contentType: 'application/javascript', body: STUB }));

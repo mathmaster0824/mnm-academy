@@ -23,4 +23,4 @@ MNM_BOOKMARK_APPROVED_FIXTURE=/path/to/approved-export.json node tests/bookmark-
 
 두 번째 테스트는 `127.0.0.1:18182`의 Firestore Emulator, 프로젝트 `demo-mnm-bookmark-release` 및 `demo-mnm-bookmark-restore`, Playwright, Firebase JS SDK와 `@firebase/rules-unit-testing`을 사용한다. 앱 배정 함수·인쇄 UI로 책갈피를 검증하고, 기존 JSON 내보내기 결과의 책갈피·진도 문서를 다른 데모 프로젝트로 복원하여 ID와 연결을 대조한다. 학생은 합성 자료를 사용한다.
 
-2026-12-04 기준 책갈피 통합 검증 10건과 A4 인쇄 4건이 통과했다. 기존 회귀 테스트 53건 중 51건이 통과했다. `key-problem-mark.test.js`의 체크박스 탐색 오류와 `weekend-study-review.test.js`의 조회 단언 실패는 동일한 테스트 환경에서 수정 전 운영 리비전에서도 재현됐다.
+2026-12-04 기준 책갈피 통합 검증 10건과 A4 인쇄 4건이 통과했다. 주요문항 테스트는 현재 질문 화면의 체크박스와 전체 탭을 사용하고, 주말학습 테스트는 가상 자료와 같은 주로 브라우저 시계를 맞췄다. 문제저장소 PDF 테스트는 실제 파일 선택의 서버 대기열 등록까지 확인하도록 가상 Worker를 보완했다. 수정한 세 테스트는 책갈피 변경을 적용하기 전의 운영 소스에도 통과했다.
