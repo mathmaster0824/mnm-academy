@@ -11881,7 +11881,7 @@ async function composeExamFromFilters(){
   render();
 }
 function examMakerDateLabel(dateISO){if(!dateISO)return '';const d=new Date(dateISO+'T00:00:00');return `${d.getFullYear()}년 ${d.getMonth()+1}월 ${d.getDate()}일`;}
-function startNewExamMaker(){examMakerStore.selectedExamId='';examMakerStore.items=[];examMakerStore.title='';examMakerStore.grade='';examMakerStore.range='';examMakerStore.examDate=todayISO();examMakerStore.duration='50분';examMakerStore.instructions='문항별 배점을 확인하고 답을 작성하세요. 서술형은 풀이 과정을 함께 적으세요.';render();}
+function startNewExamMaker(){examMakerStore.selectedExamId='';examMakerStore.restoration=null;examMakerStore.items=[];examMakerStore.title='';examMakerStore.grade='';examMakerStore.range='';examMakerStore.examDate=todayISO();examMakerStore.duration='50분';examMakerStore.instructions='문항별 배점을 확인하고 답을 작성하세요. 서술형은 풀이 과정을 함께 적으세요.';render();}
 async function saveExamMakerDraft(){
   if(!session||session.mode!=='director'){alert('원장 모드에서만 저장할 수 있어요.');return;}
   const title=String(examMakerStore.title||'').trim();
@@ -11895,7 +11895,13 @@ async function saveExamMakerDraft(){
     (oldItems?.docs||[]).forEach(d=>{if(!keepItemIds.has(d.id))batch.delete(d.ref);});
     const existing=examMakerStore.exams.find(x=>x.id===examId);
     const exam={title,grade:examMakerStore.grade||'',range:examMakerStore.range||'',examDate:examMakerStore.examDate||todayISO(),duration:examMakerStore.duration||'',instructions:examMakerStore.instructions||'',itemCount:examMakerStore.items.length,totalPoints:examMakerStore.items.reduce((n,x)=>n+Number(x.points||0),0),status:'draft',createdAt:existing?.createdAt||now,updatedAt:now,createdByMode:'director',schemaVersion:1};
-    batch.set(examRef,exam);
+    const restoration=examMakerStore.restoration;
+    if(restoration){
+      const ordered=examMakerStore.items.length===restoration.expected&&examMakerStore.items.every(({problemSnapshot},index)=>
+        problemSnapshot.examOrigin?.sourceId===restoration.sourceId&&Number(problemSnapshot.examOrigin.originalNumber)===index+1);
+      exam.restoration={...restoration,status:ordered?'complete':'edited'};
+    }
+    batch.set(examRef,exam,{merge:true});
     examMakerStore.items.forEach((item,index)=>{
       const itemId=examId+'_'+String(index+1).padStart(3,'0');
       batch.set(fsdb.collection('exam_items').doc(itemId),{examId,problemId:item.problemId,itemOrder:index+1,points:Number(item.points||0),problemVersion:item.problemSnapshot.updatedAt||'',problemSnapshot:item.problemSnapshot,createdAt:now});
@@ -11912,6 +11918,7 @@ async function openSavedExam(id){
     const snap=await fsdb.collection('exam_items').where('examId','==',id).get();
     examMakerStore.items=snap.docs.map(d=>d.data()).sort((a,b)=>Number(a.itemOrder||0)-Number(b.itemOrder||0)).map(x=>({problemId:x.problemId,points:Number(x.points||0),problemSnapshot:x.problemSnapshot||{}}));
     const exam=examMakerStore.exams.find(x=>x.id===id);if(exam){examMakerStore.title=exam.title||'';examMakerStore.grade=exam.grade||'';examMakerStore.range=exam.range||'';examMakerStore.examDate=exam.examDate||todayISO();examMakerStore.duration=exam.duration||'';examMakerStore.instructions=exam.instructions||'';}
+    examMakerStore.restoration=exam?.restoration||null;
     examMakerStore.selectedExamId=id;render();
   }catch(e){console.error('exam item load',e);alert('시험지 문항을 불러오지 못했어요.');}
 }

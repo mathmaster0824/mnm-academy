@@ -1,0 +1,7 @@
+#exam-integration-panel form, #exam-integration-panel .exam-integration-results { margin: 12px 0; }
+#exam-integration-panel form { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+#exam-integration-panel label>select, #exam-integration-panel label>textarea { display: block; max-width: min(100%, 34rem); }
+#exam-integration-panel input[type=number] { width: 6rem; }
+#exam-integration-panel .exam-integration-prompt { white-space: pre-wrap; overflow-wrap: anywhere; }
+#exam-integration-panel .exam-integration-results { border-top: 1px solid var(--line); padding-top: 10px; }
+#exam-integration-panel small { display: block; }

@@ -37,6 +37,9 @@ const email = 'preview-director@example.invalid';
 const password = 'synthetic-emulator-password-123';
 const oldProgress = {studentId, tracks:[{id:'existing-track',completedUnits:['existing-unit'],bookTrackerCardId:'existing-bookmark'}]};
 const oldAnswer = {studentId,assignmentId:'existing-assignment',originalAnswers:['existing'],wrongReasons:{}};
+const originalExam = {status:'active',materialKind:'exam',pastExam:true,primaryTypeId:'A',type:'short',
+  problemText:'7 + 8의 값을 구하시오.',sourceName:'합성 기출 PDF',sourcePage:1,sourceProblemNo:'01',updatedAt:'2026-12-04'};
+const examBox = {left:.1,top:.2,right:.7,bottom:.4};
 
 async function createDirector() {
   const response = await fetch(authOrigin+'/identitytoolkit.googleapis.com/v1/projects/'+projectId+'/accounts',{
@@ -62,6 +65,7 @@ async function main() {
       const db = context.firestore();
       await Promise.all(Object.entries({
         ['students/'+studentId]:{name:'합성 학생',grade:'중1',classId:'class-synthetic',status:'active',code:'1001'},
+        'students/synthetic-second-student':{name:'두 번째 합성 학생',grade:'중1',classId:'class-synthetic',status:'active'},
         'classes/class-synthetic':{name:'합성 반',grade:'중1'},
         'studentSessions/synthetic-student-auth':{studentId,code:'1001',pin:'1234'},
         'studentCodes/1001':{studentId,status:'active'},
@@ -82,6 +86,7 @@ async function main() {
       args:['--no-sandbox','--disable-dev-shm-usage']});
     tab = await browser.newPage({serviceWorkers:'block', viewport:{width:1200,height:860}});
     tab.setDefaultTimeout(12000);
+    tab.on('dialog',dialog=>dialog.accept());
     tab.on('pageerror',error=>browserErrors.push(error.message));
     tab.on('console',message=>{ if(message.text().startsWith('Auth emulator diagnostic')) authErrors.push(message.text()); });
     await tab.route('**/*',async route=>{
@@ -144,6 +149,11 @@ async function main() {
       buffer:Buffer.from(JSON.stringify(catalog))});
     await status('승인 분류를 저장했습니다.');
     assert.equal((await db.collection('typeLearningPreview/catalog/versions').get()).size,1);
+    assert.equal((await db.doc('typeLearningPreview/catalog').get()).data().versionId,oldVersion);
+    const rejected={...catalog,records:catalog.records.map((row,i)=>i===0?{...row,status:'candidate'}:row)};
+    await tab.getByLabel('승인 분류 JSON 불러오기').setInputFiles({name:'rejected.json',mimeType:'application/json',
+      buffer:Buffer.from(JSON.stringify(rejected))});
+    await status('승인 상태, 학습 단계, 과정 ID를 확인하세요.');
     assert.equal((await db.doc('typeLearningPreview/catalog').get()).data().versionId,oldVersion);
     pass('실제 Auth 에뮬레이터 로그인과 승인 JSON 중복 없는 저장');
 
@@ -214,12 +224,19 @@ async function main() {
     assert.equal(events.get('similar').relationEvidence,'director-confirmed');
     await field('item').selectOption('0');
     await field('outcome').selectOption('correct');
+    await tab.evaluate(()=>render());
+    assert.equal(await field('outcome').inputValue(),'correct');
     await form.getByRole('button',{name:'풀이 결과 저장'}).click();
     await status('이미 이 문항의 풀이 기록이 있습니다.');
     assert.equal((await people.collection('attempts').get()).size,3);
     pass('최초·오답 재시험·유사 풀이 각각 저장, 최초 풀이 중복 거부');
 
     step = 'reload and legacy regression';
+    await tab.locator('#tl-student').selectOption('synthetic-second-student');
+    await tab.getByText('이 학생의 저장된 학습지가 없습니다.').waitFor();
+    await light('합성 개념').click();
+    await tab.getByText('이 기능에 저장된 풀이가 없습니다.').waitFor();
+    assert.equal(await tab.locator('#tl-sheet').count(),0);
     await tab.reload();
     await nav('유형별 학습완성도');
     await chooseStudent();
@@ -233,7 +250,7 @@ async function main() {
     await nav('완북공작소');
     await tab.getByText('완북공작소',{exact:true}).last().waitFor();
     assert.deepEqual(browserErrors,[]);
-    pass('브라우저 재접속, 기존 진도·답지 보존, 교재 서재·완북공작소 회귀');
+    pass('두 학생의 학습지·풀이 분리, 브라우저 재접속, 기존 진도·답지·서재·완북공작소 회귀');
 
     step = 'security boundary';
     const session = (await kid.doc('studentSessions/synthetic-student-auth').get()).data();
@@ -250,6 +267,108 @@ async function main() {
     await assertFails(db.doc(attempts.docs[0].ref.path).update({outcome:'correct'}));
     await assertFails(db.doc(snapshot.docs[0].ref.path).delete());
     pass('학생·비로그인 접근 차단, 원장도 기존 풀이 수정 및 학습지 삭제 차단');
+
+    if (process.env.MNM_EXAM_INTEGRATION_TEST==='1') {
+      step = 'exam restoration with existing records';
+      await Promise.all(Object.entries({
+        'problemSources/exam-source':{materialKind:'exam',sourceType:'pdf',title:'합성 기출 PDF',
+          school:'합성 학교',examYear:2026,problemCount:2,pageCount:1,fileHash:'1'.repeat(64)},
+        'problemDrafts/exam-original-1':{sourceId:'exam-source',status:'saved',imageSourceVerified:true,
+          canonicalProblemId:'official-exam-1',originalPrintedLabel:'01',page:1,originalRegion:examBox,points:3},
+        'problemDrafts/exam-original-2':{sourceId:'exam-source',status:'saved',imageSourceVerified:true,
+          canonicalProblemId:'official-exam-2',originalPrintedLabel:'02',page:1,originalRegion:examBox,points:4},
+        'problems/official-exam-1':originalExam,
+        'problems/official-exam-2':{...originalExam,primaryTypeId:'B',problemText:'9 + 2의 값을 구하시오.',sourceProblemNo:'02'},
+        'problemKeys/official-exam-1':{verification:'director-confirmed-v1',verifiedAt:'2026-12-04',answer:'15'}
+      }).map(([id,data])=>db.doc(id).set(data)));
+      await nav('시험지 만들기');
+      const panel = tab.locator('#exam-integration-panel');
+      const feedback = phrase => panel.locator('[role=status]').filter({hasText:phrase}).waitFor();
+      await panel.locator('select[name=source] option[value=exam-source]').waitFor({state:'attached'});
+      await panel.locator('select[name=source]').selectOption('exam-source');
+      await panel.locator('input[name=expected]').fill('3');
+      await panel.getByRole('button',{name:'복원 가능 문항 확인'}).click();
+      await panel.getByText('3번 · 번호 누락').waitFor();
+      assert.equal(await panel.getByRole('button',{name:'새 시험지에 복원'}).count(),0);
+      await panel.locator('input[name=expected]').fill('2');
+      await panel.getByRole('button',{name:'복원 가능 문항 확인'}).click();
+      await panel.getByRole('button',{name:'새 시험지에 복원'}).click();
+      await tab.getByRole('button',{name:'시험지 저장',exact:true}).click();
+      await panel.locator('#exam-integration-item').waitFor();
+      const examId = await tab.evaluate(()=>examMakerStore.selectedExamId);
+      const examRef = db.doc('exams/'+examId);
+      const exam = (await examRef.get()).data();
+      assert.equal(exam.restoration.status,'complete');
+      assert.equal(exam.restoration.sourceId,'exam-source');
+      assert.equal(exam.totalPoints,7);
+      const items = await db.collection('exam_items').where('examId','==',examId).get();
+      assert.equal(items.size,2);
+      const firstItem = items.docs.find(doc=>doc.data().problemId==='official-exam-1').data();
+      assert.deepEqual(firstItem.problemSnapshot.examOrigin,{
+        sourceId:'exam-source',draftId:'exam-original-1',sourcePage:1,originalNumber:'01',region:examBox});
+      const [restoredPrint] = await Promise.all([tab.waitForEvent('popup'),tab.getByRole('button',{name:'학생용 미리보기',exact:true}).click()]);
+      await restoredPrint.locator('.questions article').first().waitFor();
+      const examPdf = path.join(path.dirname(output),'restored-exam.pdf');
+      await restoredPrint.pdf({path:examPdf,preferCSSPageSize:true});
+      const stripSpace = value=>value.replace(/\s+/g,'');
+      const examText = stripSpace(execFileSync('pdftotext',['-layout',examPdf,'-'],{encoding:'utf8'}));
+      assert(examText.includes(stripSpace(originalExam.problemText)));
+      assert(examText.includes(stripSpace('9 + 2의 값을 구하시오.')));
+      assert(!examText.includes('정답및해설'));
+      assert.match(execFileSync('pdfinfo',[examPdf],{encoding:'utf8'}),/Page size:.*\(A4\)/);
+      await restoredPrint.close();
+      pass('문항 누락 확인, 기존 원본·문항 ID와 원본 좌표로 시험지 복원');
+
+      step = 'exam analysis and comparison';
+      await panel.locator('#exam-integration-item').selectOption('official-exam-1');
+      await panel.getByText('계산 검산 일치',{exact:false}).waitFor();
+      await panel.locator('select[name=typeId]').selectOption('A');
+      await panel.getByRole('checkbox',{name:'합성 선수기술'}).check();
+      await panel.locator('select[name=difficulty]').selectOption('3');
+      await panel.locator('textarea[name=intent]').fill('덧셈의 이해');
+      await panel.getByRole('button',{name:'분석 저장',exact:true}).click();
+      await feedback('문항 분석을 저장했습니다.');
+      const review = (await examRef.collection('itemAnalysis').doc('official-exam-1').get()).data();
+      assert.equal(review.typeId,'A');
+      assert.deepEqual(review.skillIds,['S']);
+      assert.equal(review.answerCheck,'matched');
+      assert.equal(review.difficulty,3);
+      await panel.getByRole('button',{name:'같은 TYPE 문제 비교'}).click();
+      await panel.getByText('공개 저장소 문제: 5 + 6의 값을 구하세요.').waitFor();
+      pass('승인 TYPE·SKILL·난이도 저장과 원본 검산, 문제저장소 비교');
+
+      step = 'exam variant sandbox';
+      await panel.getByRole('button',{name:'수치 변형 생성'}).click();
+      await feedback('수치 변형 후보를 만들었습니다.');
+      await panel.getByRole('button',{name:'비공개 변형안 저장'}).click();
+      await feedback('변형안을 비공개 검수에 저장했습니다.');
+      const variants = db.collection('problemDrafts').where('variantExamId','==',examId);
+      const pending = (await variants.get()).docs[0];
+      assert.equal(pending.data().status,'exam-variant-review');
+      assert.equal((await db.collection('problems').where('sourceType','==','exam-variant').get()).size,0);
+      await assertFails(kid.doc(pending.ref.path).get());
+      await panel.getByRole('button',{name:'검산 수치 변형 승인'}).click();
+      await feedback('검산 변형을 문제저장소에 등록했습니다.');
+      const promotedId = (await pending.ref.get()).data().canonicalProblemId;
+      const publicVariant = (await db.doc('problems/'+promotedId).get()).data();
+      assert.equal(publicVariant.examVariant.originalProblemId,'official-exam-1');
+      assert.equal(publicVariant.primaryTypeId,'A');
+      assert.equal(publicVariant.pastExam,false);
+      assert.equal(publicVariant.answer,undefined);
+      const privateKey = db.doc('problemKeys/'+promotedId);
+      assert.equal((await privateKey.get()).data().answer,'16');
+      await assertFails(kid.doc(privateKey.path).get());
+      await panel.locator('select[name=kind]').selectOption('condition');
+      await panel.locator('textarea[name=prompt]').fill('두 양의 정수의 합이 15일 때 가능한 경우를 쓰시오.');
+      await panel.locator('input[name=answer]').fill('7가지');
+      await panel.getByRole('button',{name:'비공개 변형안 저장'}).click();
+      await feedback('변형안을 비공개 검수에 저장했습니다.');
+      assert.equal(await panel.getByRole('button',{name:'검산 수치 변형 승인'}).count(),0);
+      assert.equal((await variants.get()).docs.find(doc=>doc.data().variantKind==='condition').data().verification,'pending');
+      assert.deepEqual((await db.doc('problems/official-exam-1').get()).data(),originalExam);
+      assert.deepEqual((await db.doc('practiceProgress/'+studentId).get()).data(),oldProgress);
+      pass('변형 검수 전 비공개, 승인 후 원본 연결·정답 분리, 수동 변형 대기, 기존 기록 보존');
+    }
   } catch(error) {
     console.error('Browser diagnostic',browserErrors,authErrors,await tab?.evaluate(()=>({
       loading:document.getElementById('loadingScreen')?.textContent.trim(),

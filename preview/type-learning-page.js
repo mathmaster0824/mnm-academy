@@ -4,7 +4,7 @@
   const core = scope.TypeLearningCore;
   const store = scope.openTypeLearningStore(fsdb,firebase);
   const state = {catalog:null, loaded:false, busy:false, studentId:'', courseId:'', data:null,
-    typeId:'', picks:new Map(), sheetId:'', item:0, kind:'first', message:'', shortage:[]};
+    typeId:'', picks:new Map(), sheetId:'', item:0, kind:'first', message:'', shortage:[], attemptDraft:{}};
   const labels = (entries,selected) => entries.map(([value,label]) =>
     '<option value="'+escapeHtml(value)+'"'+(value===selected?' selected':'')+'>'+escapeHtml(label)+'</option>').join('');
   const esc = escapeHtml;
@@ -56,6 +56,7 @@
     state.sheetId = '';
     state.item = 0;
     state.kind = 'first';
+    state.attemptDraft = {};
     if (state.studentId) state.data = await store.learning(state.studentId);
     state.sheetId = state.data?.sheets[0]?.id || '';
   }
@@ -161,6 +162,7 @@
   function renderSaved(disabled) {
     const sheet = worksheet();
     const item = sheet?.items[state.item];
+    const draft = state.attemptDraft;
     const possible = !item || state.kind==='first'?[]:state.data.attempts.filter(attempt=>
       currentId(attempt.typeId)===currentId(item.typeId) && (state.kind==='retest'?
         attempt.outcome==='wrong' && attempt.problemId===item.problemId:attempt.problemId!==item.problemId));
@@ -174,11 +176,11 @@
           <label>문항<select name="item" onchange="typeLearningPage.selectItem(this.value)"${disabled}>
             ${labels(sheet.items.map((row,i)=>[String(i),`${i+1}. ${row.typeName}`]),String(state.item))}</select></label>
           <label>풀이 구분<select name="kind" onchange="typeLearningPage.selectKind(this.value)"${disabled}>${labels(Object.entries(core.kinds),state.kind)}</select></label>
-          <label>결과<select name="outcome" required${disabled}>${labels([['','선택'],...Object.entries(core.outcomes)],'')}</select></label>
-          <label>도움 여부<select name="help"${disabled}>${labels([['unknown','미기록'],['independent','독립 풀이'],['helped','도움 사용']],'unknown')}</select></label>
-          ${state.kind==='first'?'':`<label>연결할 이전 풀이<select name="related" required${disabled}>
-            ${labels([['','이전 풀이 선택'],...possible.map(row=>[row.id,`${renderDate(row.recordedAt)} · ${core.kinds[row.kind]} · ${core.outcomes[row.outcome]} · ${row.problemId}`])],'')}</select></label>
-            ${state.kind==='similar'?'<label><input type="checkbox" name="confirmedSimilar" required> 원문항과의 유사 관계 확인</label>':''}`}
+          <label>결과<select name="outcome" required onchange="typeLearningPage.attemptField(this.name,this.value)"${disabled}>${labels([['','선택'],...Object.entries(core.outcomes)],draft.outcome||'')}</select></label>
+          <label>도움 여부<select name="help" onchange="typeLearningPage.attemptField(this.name,this.value)"${disabled}>${labels([['unknown','미기록'],['independent','독립 풀이'],['helped','도움 사용']],draft.help||'unknown')}</select></label>
+          ${state.kind==='first'?'':`<label>연결할 이전 풀이<select name="related" required onchange="typeLearningPage.attemptField(this.name,this.value)"${disabled}>
+            ${labels([['','이전 풀이 선택'],...possible.map(row=>[row.id,`${renderDate(row.recordedAt)} · ${core.kinds[row.kind]} · ${core.outcomes[row.outcome]} · ${row.problemId}`])],draft.related||'')}</select></label>
+            ${state.kind==='similar'?`<label><input type="checkbox" name="confirmedSimilar" required onchange="typeLearningPage.attemptField(this.name,this.checked)"${draft.confirmedSimilar?' checked':''}${disabled}> 원문항과의 유사 관계 확인</label>`:''}`}
           <button class="btn gold" type="submit"${disabled}>풀이 결과 저장</button>
         </form>`:'<p>이 학생의 저장된 학습지가 없습니다.</p>'}
       </section>`;
@@ -264,9 +266,10 @@
         setTimeout(()=>document.getElementById('tl-sheet')?.scrollIntoView({block:'center'}),0);
       });
     },
-    selectSheet(id) { state.sheetId = id; state.item = 0; state.kind = 'first'; screenRender(); },
-    selectItem(index) { state.item = Number(index); screenRender(); },
-    selectKind(kind) { state.kind = kind; screenRender(); },
+    selectSheet(id) { state.sheetId = id; state.item = 0; state.kind = 'first'; state.attemptDraft = {}; screenRender(); },
+    selectItem(index) { state.item = Number(index); state.attemptDraft = {}; screenRender(); },
+    selectKind(kind) { state.kind = kind; state.attemptDraft = {}; screenRender(); },
+    attemptField(name,value) { state.attemptDraft[name] = value; },
     record(form) {
       const values = new FormData(form);
       const sheetId = state.sheetId;
@@ -276,6 +279,7 @@
           confirmedSimilar:values.has('confirmedSimilar'), aliases:state.catalog?.data.mergedIds || {}});
         state.data = await store.learning(state.studentId);
         state.kind = 'first';
+        state.attemptDraft = {};
         state.message = '풀이 결과를 저장했습니다.';
         if (!state.typeId) state.typeId = worksheet()?.items[state.item]?.typeId || '';
       });

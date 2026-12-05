@@ -13,6 +13,8 @@ const previewBinding = 'TEXTBOOK_BUCKET';
 const previewAssets = new Set(['book-tracker.js','book-tracker-areas.js','book-tracker-print.js',
   'textbook-shelf.js','textbook-catalog.js','pdf-background-import.js']);
 const typeLearningScripts = ['type-learning-core.js','type-learning-store.js','type-learning-page.js'];
+const examIntegrationScripts = ['exam-integration-core.js','exam-integration-store.js','exam-integration-page.js'];
+const previewScripts = [...typeLearningScripts,...examIntegrationScripts];
 const storageName = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
 const webFields = ['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId', 'measurementId'];
 const run = promisify(execFile);
@@ -45,6 +47,7 @@ async function build(configPath, outputPath) {
     /  <div class="card">\n    <h3[^>]*>📖 반 전체 교재 일괄 등록<\/h3>[\s\S]*?(?=\n\n  <div class="card">)/,
     /function renderAddTrackForm\(stuId\)\{[\s\S]*?(?=async function toggleTrackUnit\()/,
     /async function applyBulkTrack\(clsId, btn\)\{[\s\S]*?(?=async function applyBulk\()/,
+    /function startNewExamMaker\(\)\{[\s\S]*?(?=function printExamPaper\()/,
   ];
   let assignmentIndex = index;
   for (const section of assignmentSections) {
@@ -82,7 +85,8 @@ async function build(configPath, outputPath) {
   const safeWebConfig = JSON.stringify(webConfig, null, 2).replaceAll('<', '\\u003c');
   const navAnchor = "  {id:'bookTracker',";
   const viewAnchor = "      case 'bookTracker':";
-  if (!assignmentIndex.includes(navAnchor) || !assignmentIndex.includes(viewAnchor)) {
+  const examView = "      case 'examMaker': html+=renderExamMaker(); break;";
+  if (![navAnchor,viewAnchor,examView].every(anchor=>assignmentIndex.includes(anchor))) {
     throw new Error('The preview Type learning navigation target is missing.');
   }
   const app = assignmentIndex
@@ -95,9 +99,10 @@ async function build(configPath, outputPath) {
     .replace(/<script src="book-tracker\.js[^"]*"><\/script>/, () => bookmarkScripts)
     .replace(navAnchor, `  {id:'typeLearning', label:'유형별 학습완성도', icon:'🚦', group:'자료'},\n${navAnchor}`)
     .replace(viewAnchor, `      case 'typeLearning': html+=window.typeLearningPage?.render() || ''; break;\n${viewAnchor}`)
-    .replace('</head>', '<link rel="stylesheet" href="type-learning.css">\n</head>')
+    .replace(examView, "      case 'examMaker': html+=renderExamMaker()+(window.examIntegration?.render() || ''); break;")
+    .replace('</head>', '<link rel="stylesheet" href="type-learning.css">\n<link rel="stylesheet" href="exam-integration.css">\n</head>')
     .replace(/<\/body>\s*<\/html>\s*$/, end =>
-      typeLearningScripts.map(file=>`<script src="${file}"></script>`).join('\n')+'\n'+end);
+      previewScripts.map(file=>`<script src="${file}"></script>`).join('\n')+'\n'+end);
   const workerSource = workerBuffer.toString();
   const jobTextbook = "const textbookId=body.textbookId||'';";
   if (!workerSource.includes(jobTextbook)) throw new Error('The pinned Worker textbook route is missing.');
@@ -163,9 +168,11 @@ export default {
   };
   const assets = [...app.matchAll(/<script src="([\w.-]+\.js)(?:\?[^"\s]+)?"/g)].map(match => match[1]);
   const assetFiles = await Promise.all([...new Set([...assets, 'thumb_base.png'])].map(async file =>
-    [`public/${file}`, typeLearningScripts.includes(file) ? readFileSync(resolve(repo,'preview',file)) :
+    [`public/${file}`, previewScripts.includes(file) ? readFileSync(resolve(repo,'preview',file)) :
       previewAssets.has(file) ? readFileSync(resolve(repo,file)) : await source(file)]));
-  assetFiles.push(['public/type-learning.css',readFileSync(resolve(repo,'preview/type-learning.css'))]);
+  for (const file of ['type-learning.css','exam-integration.css']) {
+    assetFiles.push([`public/${file}`,readFileSync(resolve(repo,'preview',file))]);
+  }
   mkdirSync(output);
   mkdirSync(resolve(output, 'public'));
   mkdirSync(resolve(output, 'firebase'));
