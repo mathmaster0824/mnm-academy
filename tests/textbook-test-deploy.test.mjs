@@ -78,6 +78,8 @@ console.log(JSON.stringify({status:'success',result}));
   assert.match(rules,/coll != 'typeLearningPreview'/);
   assert.match(html,/<script src="type-learning-page\.js"><\/script>/);
   assert.match(html,/<script src="exam-integration-page\.js"><\/script>\s*<\/body>/);
+  assert.match(html,/function problemPdfCompactChoiceAnswerTable\(/);
+  assert.match(html,/function problemPdfExamRegionTop\(/);
   for (const [,inline] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Script(inline);
   assert.equal(worker.name,'mnm-textbook-test-api');
   assert.deepEqual(worker.r2_buckets,[{binding:'TEXTBOOK_BUCKET',bucket_name:'mnm-textbook-test'}]);

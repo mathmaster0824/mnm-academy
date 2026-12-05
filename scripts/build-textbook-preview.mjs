@@ -43,16 +43,20 @@ async function build(configPath, outputPath) {
   ]);
   const index = html.toString();
   const liveIndex = readFileSync(resolve(repo,'index.html'),'utf8');
-  const assignmentSections = [
+  const applicationSections = [
     /  <div class="card">\n    <h3[^>]*>📖 반 전체 교재 일괄 등록<\/h3>[\s\S]*?(?=\n\n  <div class="card">)/,
     /function renderAddTrackForm\(stuId\)\{[\s\S]*?(?=async function toggleTrackUnit\()/,
     /async function applyBulkTrack\(clsId, btn\)\{[\s\S]*?(?=async function applyBulk\()/,
     /function startNewExamMaker\(\)\{[\s\S]*?(?=function printExamPaper\()/,
+    /function (?:problemPdfExamRegionTop\(plan,label\)\{[\s\S]*?\nfunction )?problemPdfBuildRegions\(plans\)\{[\s\S]*?(?=function problemPdfConceptExamples\()/,
+    /async function problemPdfPagePlan\(page,pageNo\)\{[\s\S]*?(?=async function problemPdfPlanDocument\()/,
+    /function problemPdfGroupAnswerRows\(items\)\{[\s\S]*?(?=\/\/ 한 칸의 답이 여러 text item)/,
+    /async function problemPdfExtractAnswerCandidates\(pdf,[\s\S]*?(?=function problemPdfPairedRole\()/,
   ];
   let assignmentIndex = index;
-  for (const section of assignmentSections) {
+  for (const section of applicationSections) {
     const current = liveIndex.match(section)?.[0];
-    if (!current || !section.test(index)) throw new Error('A book assignment section is missing.');
+    if (!current || !section.test(index)) throw new Error(`A preview application section is missing (${section.source}).`);
     assignmentIndex = assignmentIndex.replace(section, () => current);
   }
   const bookmarkScripts = liveIndex.match(/<script src="book-tracker-areas\.js"><\/script>\n<script src="book-tracker-print\.js[^"]*"><\/script>\n<script src="book-tracker\.js[^"]*"><\/script>/)?.[0];

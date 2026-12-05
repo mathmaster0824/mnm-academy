@@ -644,6 +644,24 @@ const check = (name, ok, detail) => { results.push(ok); console.log(`PROBLEM-REP
     });
     check('왼쪽 안내문과 오른쪽 끝 라벨은 다른 덩어리로 나뉘어 안내문이 제목으로 오인되지 않음, 제목+오른쪽 머리글은 제목 인정, 맞붙은 글자 조각은 한 줄 유지, 글 폭 정보가 없으면 종전처럼 한 줄', rL.noteLines === 2 && rL.noteIsAnswerPage === false && rL.headLines === 2 && rL.headIsAnswerPage === true && rL.glyphLines === 1 && rL.glyphIsAnswerPage === true && rL.noWLines === 1, JSON.stringify(rL));
 
+    const rSchool = await page.evaluate(async () => {
+      const word=(str,x,y,width=12)=>({str,transform:[12,0,0,12,x,y],width,height:12});
+      const heading=word('정답',95,740,24);
+      const answers=[1,2,3,4].flatMap((no,i)=>[word(`${no}.`,30,690-i*28),word('④',49,690-i*28)]);
+      const spread=[word('중학교 시험',260,785,80),heading,...answers,word('5.',350,662),word('x',371,662),word('=2',384,662)];
+      const makePage=items=>({getViewport:()=>({width:600,height:800}),getTextContent:async()=>({items})});
+      const plan=await problemPdfPagePlan(makePage(spread),1);
+      const answerMap=await problemPdfExtractAnswerCandidates({numPages:1,getPage:async()=>makePage(spread)},{plans:[plan]});
+      const withPrompts=[heading,...[1,2,3,4].flatMap((no,i)=>[
+        word(`${no}.`,30,690-i*34),word('④',48,690-i*34),word('다음 값을 구하시오.',64,690-i*34,85)
+      ])];
+      const mixed=await problemPdfPagePlan(makePage([word('중학교 시험',260,785,80),...withPrompts]),2);
+      return {answerPage:plan.isAnswerPage, promptsAreTable:mixed.isAnswerPage,
+        cropped:problemPdfBuildRegions([plan]).regions.length, chosen:[...answerMap.values()].map(row=>row.answer),
+        hasComplex:answerMap.has('05')};
+    });
+    check('시험 머리글 뒤 정답 구획에서 객관식만 읽고 본문 분리에서 제외, 서답형 수식과 보기가 있는 본문은 오인하지 않음', rSchool.answerPage && !rSchool.promptsAreTable && rSchool.cropped===0 && rSchool.chosen.join('')==='④④④④' && !rSchool.hasComplex, JSON.stringify(rSchool));
+
     // 꼬리말 구역 규칙 단위 시험
     const rFt = await page.evaluate(() => {
       const H = 842, reg = { x0: 0, x1: 595, y0: 100 };

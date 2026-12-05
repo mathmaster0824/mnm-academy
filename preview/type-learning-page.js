@@ -155,7 +155,7 @@
       ${state.picks.size ? `<div class="tl-line">${[...state.picks].map(([id,count])=>`<label>${esc(title.get(id))} 문항 수
         <input type="number" min="1" max="10" step="1" value="${count}" data-id="${esc(id)}" oninput="typeLearningPage.count(this.dataset.id,this.value)"${disabled}></label>`).join('')}</div>
         <button class="btn gold" onclick="typeLearningPage.createSheet()"${disabled}>학습지 만들기</button>`:'<p>신호등 옆 학습지 체크박스에서 TYPE을 선택하세요.</p>'}
-      ${state.shortage.length?`<ul>${state.shortage.map(row=>`<li>${esc(title.get(row.typeId))} · 요청 ${row.requested}문항 · 확보 ${row.available}문항</li>`).join('')}</ul>`:''}
+      ${state.shortage.length?`<ul>${state.shortage.map(row=>`<li>${esc(title.get(row.typeId))} · 요청 ${row.requested}문항 · 확보 ${row.available}문항 · 부족 ${row.requested-row.available}문항</li>`).join('')}</ul>`:''}
       </section>`;
   }
 

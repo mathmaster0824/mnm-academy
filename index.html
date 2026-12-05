@@ -10361,11 +10361,25 @@ function problemPdfAdvancedRegions(plans,numbered){
     };
   });
 }
+function problemPdfExamRegionTop(plan,label){
+  let top=plan.height-label.y-14;
+  for(const item of plan.items||[]){
+    const [,,,,x,y]=item.transform||[];
+    if(x>label.x+6&&x<label.x+plan.width*.45&&y>label.y+3&&y<label.y+20&&/^[\uE000-\uF8FF]+$/.test(String(item.str).trim())){
+      top=Math.min(top,plan.height-y-Math.min(14,Math.abs(item.height||0))-2);
+    }
+  }
+  const heading=problemPdfJoinedTextLines(plan.items.map(item=>({text:item.str,x:item.transform?.[4],y:item.transform?.[5],w:item.width,h:item.height})))
+    .find(line=>Math.abs(line.x-label.x)<=6&&line.y>label.y+8&&line.y<label.y+32&&/^\[?(?:서답형|서술형)\d{1,2}\]?$/.test(problemPdfDecodeText(line.text).replace(/\s+/g,'')));
+  if(heading) top=Math.min(top,plan.height-heading.y-14);
+  return Math.max(0,top);
+}
 function problemPdfBuildRegions(plans){
   const rails=problemPdfClusterRails(plans);
   const seq=problemPdfSequentialLabels(plans,rails);
   const all=[], hasDuplicatePrinted=seq.labels.some((x,i,a)=>a.findIndex(y=>y.n===x.n)!==i);
   const layoutByPage=new Map(plans.filter(p=>!p.isAnswerPage).map(p=>[p.pageNo,problemPdfLayoutLines(p.items)]));
+  const schoolExam=plans.some(p=>p.items.some(it=>p.height-Number(it.transform?.[5])<p.height*.12&&/^(?:중간|기말)\s*고사$/.test(String(it.str).trim())));
 
   for(let i=0;i<seq.labels.length;i++){
     const label=seq.labels[i], p=plans.find(x=>x.pageNo===label.page); if(!p) continue;
@@ -10378,7 +10392,7 @@ function problemPdfBuildRegions(plans){
       else{x0=p.width*.495;x1=p.width;}
     }
     const markerTop=p.height-label.y;
-    const top=Math.max(0,markerTop-14);
+    const top=schoolExam?problemPdfExamRegionTop(p,label):Math.max(0,markerTop-14);
     const bottom=next?problemPdfRegionBottom(p,x0,x1,top,p.height-next.y):p.height;
     const printedNo=String(label.n).padStart(2,'0');
     const problemNo=hasDuplicatePrinted?String(i+1).padStart(3,'0'):printedNo;
@@ -10422,6 +10436,7 @@ function problemPdfBuildRegions(plans){
       }
     }
     const headings=(layoutByPage.get(p.pageNo)||[]).filter(line=>line.kind==='head');
+    const closing=schoolExam?p.items.find(it=>/^수고하셨습니다[.!。]?$/.test(String(it.str).trim())):null;
     for(const r of pageRegions){
       for(const line of headings){
         const x=Number(line.x), cut=p.height-Number(line.y)-14;
@@ -10429,6 +10444,12 @@ function problemPdfBuildRegions(plans){
       }
       for(const later of pageRegions){
         if(later.column===r.column && later.y0>r.markerY+4 && later.y0<r.y1) r.y1=later.y0;
+      }
+      if(closing){
+        const x=Number(closing.transform?.[4]), cut=p.height-Number(closing.transform?.[5])-26;
+        const hasLaterText=p.items.some(it=>Number(it.transform?.[4])>=r.x0+18&&Number(it.transform?.[4])<r.x1&&
+          Number(it.transform?.[5])<Number(closing.transform?.[5])-5&&/[가-힣A-Za-z\uE000-\uF8FF]/.test(String(it.str)));
+        if(x>r.x0&&x<r.x1&&cut>r.markerY+90&&cut<r.y1&&!hasLaterText) r.y1=cut;
       }
     }
   }
@@ -10782,9 +10803,10 @@ function problemPdfIsAnswerPageText(pageText,lines){
 async function problemPdfPagePlan(page,pageNo){
   const viewport=page.getViewport({scale:1}), tc=await page.getTextContent();
   const items=tc.items||[], pageText=items.map(x=>String(x.str||'')).join(' ');
+  const answerItems=items.map(x=>({text:x.str,x:x.transform?.[4],y:x.transform?.[5],w:x.width,h:x.height}));
   return {
     pageNo,width:viewport.width,height:viewport.height,items,pageText,
-    isAnswerPage:problemPdfIsAnswerPageText(pageText,problemPdfAnswerTextLines(items.map(x=>({text:x.str,x:x.transform?.[4],y:x.transform?.[5],w:x.width,h:x.height})))),
+    isAnswerPage:problemPdfIsAnswerPageText(pageText,problemPdfAnswerTextLines(answerItems))||problemPdfCompactChoiceAnswerTable(answerItems,viewport.height).size>0,
     candidates:problemPdfDetectNumberItems(items,viewport)
   };
 }
@@ -10975,6 +10997,33 @@ function problemPdfGroupAnswerRows(items){
   rows.forEach(r=>r.items.sort((a,b)=>a.x-b.x));
   return rows.sort((a,b)=>b.y-a.y);
 }
+function problemPdfCompactChoiceAnswerTable(items,pageHeight){
+  const out=new Map();
+  if(!problemPdfJoinedTextLines(items).some(line=>line.y>pageHeight*.75&&/^(?:정답|답안)$/.test(line.text))) return out;
+  const matches=[];
+  for(const row of problemPdfGroupAnswerRows(items)){
+    for(const [index,item] of row.items.entries()){
+      const combined=item.text.match(/^([1-9]\d{0,2})[.．]\s*([①②③④⑤])$/);
+      const number=combined?.[1]||item.text.match(/^([1-9]\d{0,2})[.．]$/)?.[1];
+      if(!number) continue;
+      const next=row.items[index+1];
+      const answer=combined?.[2]||((next&&item.w!==null&&next.x-item.x-item.w<=18&&Math.abs(next.y-item.y)<=3)?problemPdfChoiceAnswer(next.text):'');
+      if(!answer) continue;
+      const following=row.items[index+(combined?1:2)], last=combined?item:next;
+      if(following&&last.w!==null&&following.x-last.x-last.w<=18) continue;
+      matches.push({number:Number(number),answer});
+    }
+  }
+  const numbers=new Set(matches.map(match=>match.number));
+  // 번호와 선택지 기호만 짝지어진 연속 행이 있어야 시험 범위나 안내 상자를 정답표로 오인하지 않는다.
+  if(!matches.some(({number})=>numbers.has(number+1)&&numbers.has(number+2)&&numbers.has(number+3))) return out;
+  for(const {number,answer} of matches){
+    const key=problemPdfAnswerNoKey(number), old=out.get(key);
+    if(old){ if(old.answer!==answer) old.conflict=true; continue; }
+    out.set(key,{answer,confidence:1,method:'answer-table-choice',basis:`정답표 문항번호 ${key}`});
+  }
+  return out;
+}
 // 한 칸의 답이 여러 text item 으로 쪼개진 경우 이어 붙인다. 앞 글자에 바짝 붙고 더 작고 약간 위에 있는 숫자는 위첨자(cm², x²)로 보고 ²·³ 같은 원래 표기로 되돌린다.
 const PROBLEM_PDF_SUPERSCRIPT_MAP={'0':'\u2070','1':'\u00B9','2':'\u00B2','3':'\u00B3','4':'\u2074','5':'\u2075','6':'\u2076','7':'\u2077','8':'\u2078','9':'\u2079'};
 function problemPdfJoinAnswerCells(cells){
@@ -11157,7 +11206,8 @@ function problemPdfExtractQuickAnswerPairsFromItems(items,{detectConflicts=false
 async function problemPdfExtractAnswerCandidates(pdf,{answerDocument=false,detectConflicts=answerDocument,plans}={}){
   const out=new Map();
   for(let n=1;n<=pdf.numPages;n++){
-    const raw=plans?.[n-1]?.items||((await (await pdf.getPage(n)).getTextContent()).items||[]);
+    const plan=plans?.[n-1], page=plan?null:await pdf.getPage(n);
+    const raw=plan?.items||((await page.getTextContent()).items||[]);
     const items=raw.map(it=>({
       text:String(it.str||'').trim(),
       x:Number(it.transform?.[4]||0),
@@ -11166,8 +11216,9 @@ async function problemPdfExtractAnswerCandidates(pdf,{answerDocument=false,detec
       h:it.height
     }));
     const pageText=items.map(x=>x.text).join(' ');
-    if(!answerDocument&&!problemPdfIsAnswerPageText(pageText,problemPdfAnswerTextLines(items))) continue;
-    const quickPairs=problemPdfExtractQuickAnswerPairsFromItems(items,{detectConflicts});
+    const compactChoices=problemPdfCompactChoiceAnswerTable(items,plan?.height??page.getViewport({scale:1}).height);
+    if(!answerDocument&&!compactChoices.size&&!problemPdfIsAnswerPageText(pageText,problemPdfAnswerTextLines(items))) continue;
+    const quickPairs=compactChoices.size?compactChoices:problemPdfExtractQuickAnswerPairsFromItems(items,{detectConflicts});
     const pairs=quickPairs.size?quickPairs:problemPdfExtractAnswerPairsFromItems(items,{detectConflicts});
     for(const [key,val] of pairs.entries()){
       const old=out.get(key);
