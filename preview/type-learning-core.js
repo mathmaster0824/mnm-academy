@@ -24,7 +24,7 @@
 
   function readApproved(value) {
     if (value?.dataset !== 'mnm-taxonomy-approved-transfer' || value.schemaVersion !== 1 ||
-        value.productionApproved !== false || !validText(value.sourceRevision, 256) ||
+        value.productionApproved !== false || !validText(value.sourceRevision, 4096) ||
         !Array.isArray(value.courses) || !Array.isArray(value.records) || !value.mergedIds ||
         typeof value.mergedIds !== 'object' || Array.isArray(value.mergedIds)) {
       throw Error('통합 검수 페이지의 승인 데이터 내보내기 JSON을 선택하세요.');

@@ -30,7 +30,8 @@ const records = [
     representativeQuestion:{reviewStatus:'pending',prompt:'검수되지 않은 예제'}},
   {id:'S',kind:'skill',name:'합성 선수기술'}
 ].map(record=>({...record,courseId,status:'approved'}));
-const catalog = {dataset:'mnm-taxonomy-approved-transfer',schemaVersion:1,productionApproved:false,sourceRevision:'synthetic-browser-v1',
+const catalog = {dataset:'mnm-taxonomy-approved-transfer',schemaVersion:1,productionApproved:false,
+  sourceRevision:'integration-candidate-1-'+Array.from({length:17},()=> 'a'.repeat(64)).join('.'),
   courses:[{id:courseId,name:'합성 중1-1'}],records,mergedIds:{}};
 const email = 'preview-director@example.invalid';
 const password = 'synthetic-emulator-password-123';

@@ -94,7 +94,7 @@
         <label for="tl-import">승인 분류 JSON 불러오기</label>
         <input id="tl-import" type="file" accept=".json,application/json" onchange="typeLearningPage.importFile(this.files[0])"${disabled}>
         <button class="btn outline" onclick="typeLearningPage.refresh()"${disabled}>새로고침</button>
-        <p role="status">${esc(state.message || (state.busy?'처리 중…':catalog?`승인 TYPE ${catalog.records.filter(row=>row.kind==='type').length}개 · 개정 ${catalog.sourceRevision}`:'통합 검수 페이지에서 승인 분류 JSON을 내보내세요.'))}</p>
+        <p role="status">${esc(state.message || (state.busy?'처리 중…':catalog?`승인 TYPE ${catalog.records.filter(row=>row.kind==='type').length}개 · 승인본 ${state.catalog.id.slice(0,12)}`:'통합 검수 페이지에서 승인 분류 JSON을 내보내세요.'))}</p>
         <div class="tl-line">
           <label>학생<select id="tl-student" onchange="typeLearningPage.selectStudent(this.value)"${disabled}>${labels([['','학생 선택'],...dbStudents.map(row=>[row.id,`${row.name} · ${row.grade||''}`])],state.studentId)}</select></label>
           <label>과정<select id="tl-course" onchange="typeLearningPage.selectCourse(this.value)"${disabled}>${labels(courseOptions.length?courseOptions.map(course=>[course.id,course.name]):[['','승인 과정 없음']],state.courseId)}</select></label>

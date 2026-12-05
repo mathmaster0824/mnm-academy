@@ -3,7 +3,8 @@ const {test} = require('node:test');
 const core = require('../preview/type-learning-core');
 
 function transfer() {
-  return {dataset:'mnm-taxonomy-approved-transfer', schemaVersion:1, productionApproved:false, sourceRevision:'synthetic-review',
+  const sourceRevision = 'integration-candidate-1-'+Array.from({length:17},()=> 'f'.repeat(64)).join('.');
+  return {dataset:'mnm-taxonomy-approved-transfer', schemaVersion:1, productionApproved:false, sourceRevision,
     courses:[{id:'M1-1',name:'합성 중1-1'}], mergedIds:{OLD:'A'},
     records:[
       {id:'A',kind:'type',courseId:'M1-1',name:'개념 A',stage:'개념',status:'approved',bookmarkAreaIds:['bm-A'],
@@ -17,6 +18,7 @@ function transfer() {
 test('imports only approved records and strips answers, solutions and draft prompts',async()=>{
   const source = transfer();
   const data = core.readApproved(source);
+  assert.equal(data.sourceRevision,source.sourceRevision);
   assert.deepEqual(data.records.map(row=>row.id),['A','B','C','S']);
   assert.deepEqual(data.records[0].bookmarkAreaIds,['bm-A']);
   const sampleId = 'representative:' + await core.digest('합성 문항 A');
