@@ -12,6 +12,7 @@ const productionBucket = 'mnm-private-photos';
 const previewBinding = 'TEXTBOOK_BUCKET';
 const previewAssets = new Set(['book-tracker.js','book-tracker-areas.js','book-tracker-print.js',
   'textbook-shelf.js','textbook-catalog.js','pdf-background-import.js']);
+const typeLearningScripts = ['type-learning-core.js','type-learning-store.js','type-learning-page.js'];
 const storageName = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
 const webFields = ['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId', 'measurementId'];
 const run = promisify(execFile);
@@ -79,6 +80,11 @@ async function build(configPath, outputPath) {
   }
 
   const safeWebConfig = JSON.stringify(webConfig, null, 2).replaceAll('<', '\\u003c');
+  const navAnchor = "  {id:'bookTracker',";
+  const viewAnchor = "      case 'bookTracker':";
+  if (!assignmentIndex.includes(navAnchor) || !assignmentIndex.includes(viewAnchor)) {
+    throw new Error('The preview Type learning navigation target is missing.');
+  }
   const app = assignmentIndex
     .replace(productionWebPattern, () => `const firebaseConfig = ${safeWebConfig};`)
     .replace(`const DIRECTOR_UID = '${productionUid}';`, `const DIRECTOR_UID = '${directorUid}';`)
@@ -86,7 +92,12 @@ async function build(configPath, outputPath) {
     .replace(/<script src="textbook-shelf\.js[^\"]*"><\/script>/,
       '<script src="textbook-shelf.js?v=2026-12-03-approved"></script>\n<script src="textbook-catalog.js"></script>')
     .replace(/<script src="pdf-background-import\.js[^\"]*"><\/script>/, '<script src="pdf-background-import.js?v=2026-12-02-archive"></script>')
-    .replace(/<script src="book-tracker\.js[^"]*"><\/script>/, () => bookmarkScripts);
+    .replace(/<script src="book-tracker\.js[^"]*"><\/script>/, () => bookmarkScripts)
+    .replace(navAnchor, `  {id:'typeLearning', label:'유형별 학습완성도', icon:'🚦', group:'자료'},\n${navAnchor}`)
+    .replace(viewAnchor, `      case 'typeLearning': html+=window.typeLearningPage?.render() || ''; break;\n${viewAnchor}`)
+    .replace('</head>', '<link rel="stylesheet" href="type-learning.css">\n</head>')
+    .replace(/<\/body>\s*<\/html>\s*$/, end =>
+      typeLearningScripts.map(file=>`<script src="${file}"></script>`).join('\n')+'\n'+end);
   const workerSource = workerBuffer.toString();
   const jobTextbook = "const textbookId=body.textbookId||'';";
   if (!workerSource.includes(jobTextbook)) throw new Error('The pinned Worker textbook route is missing.');
@@ -97,7 +108,12 @@ async function build(configPath, outputPath) {
     .replaceAll('PHOTOS', previewBinding)
     .replace(`binding: "${previewBinding}",`, `binding: "${previewBinding}",\n        r2Binding: true,\n        status: 'ready',`)
     .replace(jobTextbook, `${jobTextbook}\n    if(!textbookId)return json({ok:false,error:'교재 서재에서 원본을 등록해주세요.'},400,corsHeaders);`);
-  const rules = rulesBuffer.toString().replaceAll(productionUid, directorUid);
+  const fallbackRule = '    match /{coll}/{rest=**} {\n      allow read, write: if isDirector();\n    }';
+  const pinnedRules = rulesBuffer.toString().replaceAll(productionUid, directorUid);
+  if (!pinnedRules.includes(fallbackRule)) throw new Error('The preview Firestore fallback rule has changed.');
+  const previewTypeRules = readFileSync(resolve(repo,'preview/type-learning.rules'),'utf8');
+  const rules = pinnedRules.replace(fallbackRule, () => previewTypeRules +
+    fallbackRule.replace('if isDirector();', "if coll != 'typeLearningPreview' && isDirector();"));
   const wrapper = `import archive from './mnm-photo-api.mjs';
 
 const expectedProject = ${JSON.stringify(projectId)};
@@ -147,7 +163,9 @@ export default {
   };
   const assets = [...app.matchAll(/<script src="([\w.-]+\.js)(?:\?[^"\s]+)?"/g)].map(match => match[1]);
   const assetFiles = await Promise.all([...new Set([...assets, 'thumb_base.png'])].map(async file =>
-    [`public/${file}`, previewAssets.has(file) ? readFileSync(resolve(repo,file)) : await source(file)]));
+    [`public/${file}`, typeLearningScripts.includes(file) ? readFileSync(resolve(repo,'preview',file)) :
+      previewAssets.has(file) ? readFileSync(resolve(repo,file)) : await source(file)]));
+  assetFiles.push(['public/type-learning.css',readFileSync(resolve(repo,'preview/type-learning.css'))]);
   mkdirSync(output);
   mkdirSync(resolve(output, 'public'));
   mkdirSync(resolve(output, 'firebase'));

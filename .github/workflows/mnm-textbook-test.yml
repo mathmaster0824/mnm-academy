@@ -28,7 +28,7 @@ jobs:
         env:
           WRANGLER_SEND_METRICS: 'false'
         run: |
-          node --test tests/textbook-test-deploy.test.mjs
+          node --test tests/textbook-test-deploy.test.mjs tests/type-learning-preview.test.cjs
           node --input-type=module - "$RUNNER_TEMP/textbook-build-config.json" <<'NODE'
           import {writeFileSync} from 'node:fs';
 
@@ -110,4 +110,4 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: wrangler deploy --name mnm-textbook-test-api --config "$RUNNER_TEMP/textbook-test-build/wrangler.json"
       - name: Verify the deployed test Worker in Chromium
-        run: node tests/textbook-preview-live.js --probe --require-deployed
+        run: node tests/textbook-preview-live.js --probe --require-deployed --require-type-learning

@@ -192,6 +192,14 @@ if (require.main === module) (async () => {
   try {
     const probePage = await newPage(browser);
     const ready = await probe(probePage);
+    if (process.argv.includes('--require-type-learning')) {
+      stage = '배포된 유형별 학습완성도 화면';
+      await probePage.waitForFunction(() =>
+        typeof window.typeLearningPage?.render === 'function' &&
+        typeof window.TypeLearningCore?.makeWorksheet === 'function' &&
+        document.querySelector('link[href="type-learning.css"]')?.sheet);
+      console.log('PASS 테스트 Worker에서 학습완성도 화면과 스타일 로드');
+    }
     await probePage.context().close();
     if (process.argv.includes('--probe')) {
       if (!ready && process.argv.includes('--require-deployed')) process.exitCode = 1;

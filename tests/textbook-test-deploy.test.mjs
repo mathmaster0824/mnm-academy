@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {promisify} from 'node:util';
+import {Script} from 'node:vm';
 
 const run = promisify(execFile);
 const cloudflareEnv = {CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_API_TOKEN:'synthetic-cloudflare-token'};
@@ -74,6 +75,9 @@ console.log(JSON.stringify({status:'success',result}));
   const worker = JSON.parse(await readFile(join(bundle,'wrangler.json'),'utf8'));
   assert.match(rules,new RegExp(activeDirector));
   assert.doesNotMatch(rules+html,/synthetic-google-token|math-master-6a888/);
+  assert.match(rules,/coll != 'typeLearningPreview'/);
+  assert.match(html,/<script src="type-learning-page.js"><\/script>\s*<\/body>/);
+  for (const [,inline] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Script(inline);
   assert.equal(worker.name,'mnm-textbook-test-api');
   assert.deepEqual(worker.r2_buckets,[{binding:'TEXTBOOK_BUCKET',bucket_name:'mnm-textbook-test'}]);
   await assert.rejects(withMock('scripts/prepare-textbook-test.mjs',[join(scratch,'rejected')],

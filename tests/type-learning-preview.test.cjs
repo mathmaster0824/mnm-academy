@@ -1,0 +1,100 @@
+const assert = require('node:assert/strict');
+const {test} = require('node:test');
+const core = require('../preview/type-learning-core');
+
+function transfer() {
+  return {dataset:'mnm-taxonomy-approved-transfer', schemaVersion:1, productionApproved:false, sourceRevision:'synthetic-review',
+    courses:[{id:'M1-1',name:'합성 중1-1'}], mergedIds:{OLD:'A'},
+    records:[
+      {id:'A',kind:'type',courseId:'M1-1',name:'개념 A',stage:'개념',status:'approved',bookmarkAreaIds:['bm-A'],
+        skillIds:['S'],prerequisiteTypeIds:['B'],representativeQuestion:{prompt:'합성 문항 A',answer:'비공개 정답',reviewStatus:'approved'}},
+      {id:'B',kind:'type',courseId:'M1-1',name:'유형 B',stage:'유형',status:'approved',prerequisiteTypeIds:['A'],prerequisiteSkillIds:['S']},
+      {id:'C',kind:'type',courseId:'M1-1',name:'심화 C',stage:'심화',status:'approved',representativeQuestion:{prompt:'초안',reviewStatus:'pending'}},
+      {id:'S',kind:'skill',courseId:'M1-1',name:'기술 S',stage:'',status:'approved'}
+    ]};
+}
+
+test('imports only approved records and strips answers, solutions and draft prompts',async()=>{
+  const source = transfer();
+  const data = core.readApproved(source);
+  assert.deepEqual(data.records.map(row=>row.id),['A','B','C','S']);
+  assert.deepEqual(data.records[0].bookmarkAreaIds,['bm-A']);
+  const sampleId = 'representative:' + await core.digest('합성 문항 A');
+  assert.deepEqual(await core.representative(data.records[0]),{id:sampleId,typeIds:['A'],
+    prompt:'합성 문항 A',source:'approved-representative',sourceRef:'A'});
+  assert.equal(await core.representative(data.records[2]),null);
+  for (const change of [v=>v.records[0].status='candidate',v=>v.records[0].stage='기본',
+    v=>v.records[0].prerequisiteTypeIds=['S'],v=>v.records.push(v.records[0]),v=>v.mergedIds.B='A']) {
+    const invalid = transfer();
+    change(invalid);
+    assert.throws(()=>core.readApproved(invalid));
+  }
+  assert.equal(source.records[0].representativeQuestion.answer,'비공개 정답');
+});
+
+test('chunked Korean catalog round trips without broken UTF-8',()=>{
+  const source = transfer();
+  for(let i=0;i<80;i++) source.records.push({...source.records[0],id:'large'+i,
+    representativeQuestion:{prompt:'한글。'.repeat(1400),reviewStatus:'approved'}});
+  const data = core.readApproved(source);
+  const chunks = core.catalogChunks(data);
+  assert.ok(chunks.length>2 && chunks.every(chunk=>Buffer.byteLength(chunk)<=150000));
+  assert.deepEqual(core.readApproved(JSON.parse(chunks.join(''))),data);
+});
+
+test('traffic lights have no scoring calculation and mark manual colors explicitly',()=>{
+  assert.deepEqual(core.signalFor([],null),{status:'unlearned',source:'record-presence'});
+  const history = Array.from({length:80},()=>({outcome:'correct'}));
+  assert.deepEqual(core.signalFor(history,null),{status:'insufficient',source:'record-presence'});
+  assert.deepEqual(core.signalFor(history,'weak'),{status:'weak',source:'manual-preview'});
+  assert.equal(core.signalFor(history,'incorrect-color').status,'insufficient');
+});
+
+test('prerequisites expose approved type and skill paths and stop at cycles',()=>{
+  const data = core.readApproved(transfer());
+  assert.deepEqual(core.prerequisites('A',data).map(({row,path})=>[row.kind,path]),[['type',['A','B']],['skill',['A','B','S']]]);
+  assert.equal(core.resolveId(data.mergedIds,'OLD'),'A');
+  assert.equal(core.resolveId(data.mergedIds,'constructor'),'constructor');
+});
+
+test('worksheet assigns overlaps without duplication and reports shortages',async()=>{
+  const data = core.readApproved(transfer());
+  const choices = [
+    {id:'joint',typeIds:['A','B'],prompt:'joint',source:'repository',sourceRef:'joint'},
+    await core.representative(data.records[0])
+  ];
+  choices.push({...choices[1],id:'different-id',prompt:'합성  문항 A'});
+  const full = core.makeWorksheet([{typeId:'A',count:1},{typeId:'B',count:1}],choices,data);
+  assert.deepEqual(full.items.map(row=>[row.typeId,row.problemId]),[['A',choices[1].id],['B','joint']]);
+  assert.deepEqual(full.items[0].skillIds,['S']);
+  assert.deepEqual(full.shortages,[]);
+  assert.equal(core.makeWorksheet([{typeId:'A',count:3}],choices,data).shortages[0].available,2);
+  assert.throws(()=>core.makeWorksheet([{typeId:'S',count:1}],choices,data));
+});
+
+test('repository prompts require active text, matching IDs and no image dependencies',()=>{
+  const entry = {status:'active',problemText:'합성 문제',primaryTypeId:'A',answer:'보호'};
+  const candidate = core.repositoryProblem('doc_A',entry,['B','A']);
+  assert.deepEqual(candidate,{id:'doc_A',typeIds:['A'],prompt:'합성 문제',source:'repository',sourceRef:'doc_A'});
+  assert.equal(core.repositoryProblem('doc_A',{...entry, imageUrl:'/diagram.png'},['A']),null);
+  assert.equal(core.repositoryProblem('doc_A',{...entry, status:'draft'},['A']),null);
+  assert.equal(core.repositoryProblem('doc_A',entry,['B']),null);
+});
+
+test('attempt types retain independent identities and require related evidence',async()=>{
+  const data = core.readApproved(transfer());
+  const choices = [await core.representative(data.records[0]),{id:'new-A',typeIds:['A'],prompt:'변형',source:'repository',sourceRef:'new-A'}];
+  const items = core.makeWorksheet([{typeId:'A',count:2}],choices,data).items;
+  const sheet = {id:'worksheet',studentId:'student',classId:'class',catalogVersionId:'rev',items};
+  const base = {id:'first-id',sheet,item:items[0],kind:'first',outcome:'wrong',help:'unknown',attempts:[]};
+  const first = core.makeAttempt(base);
+  assert.throws(()=>core.makeAttempt({...base,attempts:[first]}),/이미/);
+  assert.throws(()=>core.makeAttempt({...base,kind:'retest',related:{...first,studentId:'other'}}),/같은 학생/);
+  const retest = core.makeAttempt({...base,id:'retry-id',kind:'retest',outcome:'correct',related:first});
+  assert.equal(retest.relatedAttemptId,first.id);
+  const similar = {...base,id:'similar-id',kind:'similar',item:items[1],outcome:'correct',related:first};
+  assert.throws(()=>core.makeAttempt(similar),/유사 관계/);
+  assert.throws(()=>core.makeAttempt({...similar,item:items[0],confirmedSimilar:true}),/다른 원문항/);
+  assert.equal(core.makeAttempt({...similar,confirmedSimilar:true}).relationEvidence,'director-confirmed');
+  assert.equal(first.outcome,'wrong');
+});

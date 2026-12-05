@@ -1,0 +1,37 @@
+    // Test bundle only. Learning events and the printable material they reference are append-only.
+    match /typeLearningPreview/catalog {
+      allow read, create, update: if isDirector();
+      match /versions/{versionId} {
+        allow read, create: if isDirector();
+        match /chunks/{chunkId} {
+          allow read, create: if isDirector();
+        }
+      }
+    }
+    match /typeLearningPreview/history/students/{studentId} {
+      match /attempts/{eventId} {
+        allow read: if isDirector();
+        allow create: if isDirector()
+          && request.resource.data.studentId == studentId
+          && request.resource.data.id == eventId
+          && request.resource.data.kind in ['first', 'retest', 'similar']
+          && request.resource.data.recordedAt == request.time;
+      }
+      match /worksheets/{sheetId} {
+        allow read: if isDirector();
+        allow create: if isDirector()
+          && request.resource.data.studentId == studentId
+          && request.resource.data.id == sheetId
+          && request.resource.data.createdAt == request.time;
+      }
+      match /problemHistory/{id} {
+        allow read, create: if isDirector();
+      }
+      match /signals/{id} {
+        allow read, delete: if isDirector();
+        allow create, update: if isDirector()
+          && request.resource.data.typeId == id
+          && request.resource.data.source == 'manual-preview'
+          && request.resource.data.color in ['weak', 'developing', 'complete'];
+      }
+    }
