@@ -1068,6 +1068,7 @@ async function logout(){
   loadedViewData.clear();
   const wasStudent = session && session.mode==='student';
   session = null;
+  backupExport = {};
   try{ localStorage.removeItem('mnm_session'); }catch(e){}
   document.getElementById('appShell').style.display='none';
   // 다음 사람이 이 기기에서 이전 사람의 권한을 쓰지 못하도록 Firebase 로그인도 끊고, 화면을 새로 연다.
@@ -2284,6 +2285,7 @@ function renderInner(){
     else html+=renderStudentHome();
   }
   main.innerHTML = html;
+  if(session.mode==='director' && currentView==='backup') paintBackupExport();
 }
 
 /* ---------------- DASHBOARD ---------------- */
@@ -8923,17 +8925,21 @@ function renderBackup(){
     <p style="font-size:12.5px;color:#7a7666;">2026-09-02부터 경고는 관리자가 직접 입력하는 방식으로 바뀌면서, "전체 초기화" 기능은 수동으로 입력해두신 경고까지 한꺼번에 지울 위험이 있어 화면에서 없앴어요. 예전 자동경고 시스템이 남긴 기존 기록을 정리하고 싶으시면 사이드바의 <b>"🔍 경고 오류 점검"</b> 메뉴에서 확인 후 하나씩 선택해서 지워주세요.</p>
   </div>
   <div class="card">
-    <h3 style="margin-top:0;">전체 데이터 내보내기</h3>
-    <p style="font-size:12.5px;color:#7a7666;">지금 이 순간의 전체 데이터를 파일로 저장하거나 텍스트로 복사할 수 있어요.</p>
+    <h3 style="margin-top:0;">데이터 내보내기</h3>
+    <p style="font-size:12.5px;color:#7a7666;">앱에서 백업하는 Firestore 컬렉션을 JSON 파일로 저장하거나 텍스트로 복사할 수 있어요.</p>
     <div class="row">
       <button class="btn gold sm" id="backupPrepareBtn" onclick="downloadBackup()">1. 백업 준비하기</button>
-      <button class="btn gold sm" id="backupSaveBtn" style="display:none;" onclick="saveBackupFile()">2. 파일로 저장하기</button>
+      <button class="btn gold sm" id="backupSaveBtn" hidden onclick="saveBackupFile()">2. 파일로 저장하기</button>
       <button class="btn outline sm" onclick="showBackupText()">텍스트로 보기</button>
+      <button class="btn outline sm" id="backupVerifyBtn" hidden onclick="document.getElementById('backupVerifyFile').click()">3. 저장한 파일 검증하기</button>
+      <input type="file" id="backupVerifyFile" accept=".json,application/json" hidden onchange="const file=this.files[0]; this.value=''; verifyBackupFile(file);">
     </div>
     <div id="backupStatus" style="margin-top:10px;font-size:12.5px;color:#7a7666;"></div>
-    <div id="backupTextArea" style="display:none;margin-top:12px;">
+    <div id="backupVerifyStatus" role="status" style="font-size:12.5px;overflow-wrap:anywhere;"></div>
+    <div id="backupTextArea" hidden style="margin-top:12px;">
+      <p id="backupTextNote" style="font-size:12px;" hidden>큰 파일은 앞부분만 표시해요. 전체 내용은 파일로 저장하거나 복사할 수 있어요.</p>
       <textarea id="backupTextContent" readonly rows="8" style="width:100%;font-size:10px;font-family:monospace;"></textarea>
-      <button class="btn sm gold" style="margin-top:8px;" onclick="copyBackupText()">전체 복사하기</button>
+      <button class="btn sm gold" id="backupCopyBtn" style="margin-top:8px;" onclick="copyBackupText()">전체 복사하기</button>
     </div>
   </div>
   <div class="card">
@@ -8984,10 +8990,29 @@ async function migrateWeekStartBug(){
 // 자동 다운로드를 조용히 막기 때문에, 저장은 반드시 새 버튼 클릭에서 시작한다.
 const BACKUP_ARRAY_COLS=['classes','students','courses','videos','questions','feedbacks','kmm','schoolExams','weekendClasses','solutionPhotos'];
 const BACKUP_MAP_COLS=['classRecords','weeklyPlans','fridaySupp','submissions','practiceProgress','schoolScores','timerState','weekendSubmissions','stadApplications','stadDaily','focusHistory','assignments','answerSubmissions','problems','problemDrafts','problemSources','problemKeys','monthlyReports','weekendSettings','stadSettings','dashHwHidden','meta'];
-let preparedBackup=null;
-function setBackupStatus(text, isError){
-  const el=document.getElementById('backupStatus');
-  if(el){ el.textContent=text; el.style.color=isError?'#a83b32':'#7a7666'; }
+const BACKUP_TEXT_PREVIEW_LIMIT=64000;
+let backupExport={};
+function paintBackupExport(){
+  const status=document.getElementById('backupStatus');
+  if(!status) return;
+  const {file,metadata,busy,message,error,showText,json,checking,verification}=backupExport;
+  status.textContent=message||'';
+  status.style.color=error?'#a83b32':'#7a7666';
+  document.getElementById('backupPrepareBtn').disabled=Boolean(busy);
+  const save=document.getElementById('backupSaveBtn');
+  save.hidden=!file;
+  save.textContent=metadata?.failed.length?'부분 백업 파일 저장':'2. 파일로 저장하기';
+  const verify=document.getElementById('backupVerifyBtn');
+  verify.hidden=!file;
+  verify.disabled=Boolean(checking);
+  document.getElementById('backupVerifyStatus').textContent=verification||'';
+  document.getElementById('backupTextArea').hidden=!showText;
+  if(!showText) return;
+  const preview=document.getElementById('backupTextContent');
+  const text=json===undefined?(message||''):json.slice(0,BACKUP_TEXT_PREVIEW_LIMIT);
+  if(preview.value!==text) preview.value=text;
+  document.getElementById('backupTextNote').hidden=!(json?.length>BACKUP_TEXT_PREVIEW_LIMIT);
+  document.getElementById('backupCopyBtn').disabled=!file;
 }
 async function buildFullBackupSnapshot(onProgress){
   const out={_backupMeta:{createdAt:new Date().toISOString(),version:'v88',source:'Firestore full snapshot',failed:[]}};
@@ -8997,19 +9022,17 @@ async function buildFullBackupSnapshot(onProgress){
     const [col,kind]=all[i];
     if(onProgress) onProgress(`불러오는 중… ${i+1}/${all.length} (${col})`);
     try{
-      const snap=await fsdb.collection(col).get();
-      docCount+=snap.size;
+      const snap=await fsdb.collection(col).get({source:'server'});
       if(kind==='array'){
         out[col]=snap.docs.map(d=>({id:d.id,...d.data()}));
       }else{
-        const m={};
-        snap.docs.forEach(d=>{
+        out[col]=Object.fromEntries(snap.docs.map(d=>{
           const data={...d.data()};
           if(col==='meta') delete data.adminPassword; // 비밀번호는 백업 파일에 남기지 않는다
-          m[d.id]=data;
-        });
-        out[col]=m;
+          return [d.id,data];
+        }));
       }
+      docCount+=snap.size;
     }catch(e){
       console.error('[백업] '+col,e);
       out._backupMeta.failed.push(col);
@@ -9018,46 +9041,91 @@ async function buildFullBackupSnapshot(onProgress){
   out._backupMeta.docCount=docCount;
   return out;
 }
-async function showBackupText(){
-  const area=document.getElementById('backupTextArea'), ta=document.getElementById('backupTextContent');
-  area.style.display='block'; ta.value='전체 데이터를 불러오는 중...';
-  try{ ta.value=JSON.stringify(await buildFullBackupSnapshot(t=>{ ta.value=t; })); }
-  catch(e){ console.error(e); ta.value=''; alert('전체 백업 데이터를 불러오지 못했어요. 연결 상태를 확인해주세요.'); }
+function showBackupText(){
+  if(session?.mode!=='director') return;
+  backupExport.showText=true;
+  if(!backupExport.busy && !backupExport.file) return downloadBackup();
+  paintBackupExport();
 }
-function copyBackupText(){
-  const el = document.getElementById('backupTextContent'); el.select();
-  navigator.clipboard.writeText(el.value).then(()=>{ alert('복사됐어요!'); }).catch(()=>{ alert('자동 복사가 안 됐어요. 텍스트를 길게 눌러 직접 복사해주세요.'); });
+async function copyBackupText(){
+  if(session?.mode!=='director' || !backupExport.file) return;
+  const {json}=backupExport;
+  try{
+    await navigator.clipboard.writeText(json);
+    alert('복사됐어요!');
+  }catch(e){
+    if(json.length<=BACKUP_TEXT_PREVIEW_LIMIT) document.getElementById('backupTextContent')?.select();
+    alert(json.length>BACKUP_TEXT_PREVIEW_LIMIT?'전체 내용을 보관하려면 파일로 저장해주세요.':'자동 복사가 안 됐어요. 표시된 텍스트를 직접 복사하거나 파일로 저장해주세요.');
+  }
 }
 async function downloadBackup(){
-  const prepBtn=document.getElementById('backupPrepareBtn');
-  const saveBtn=document.getElementById('backupSaveBtn');
-  preparedBackup=null;
-  if(saveBtn) saveBtn.style.display='none';
-  if(prepBtn) prepBtn.disabled=true;
+  if(session?.mode!=='director' || backupExport.busy) return;
+  const state=backupExport={showText:backupExport.showText,busy:true};
+  paintBackupExport();
   try{
-    const full=await buildFullBackupSnapshot(t=>setBackupStatus(t));
-    preparedBackup=full;
-    const failed=full._backupMeta.failed;
-    const msg=`준비 완료: 문서 ${full._backupMeta.docCount.toLocaleString()}개. 아래 "2. 파일로 저장하기"를 눌러주세요.`;
-    setBackupStatus(failed.length? `${msg} (읽지 못한 항목: ${failed.join(', ')})` : msg, failed.length>0);
-    if(saveBtn) saveBtn.style.display='';
+    const full=await buildFullBackupSnapshot(message=>{
+      if(backupExport!==state) return;
+      state.message=message;
+      paintBackupExport();
+    });
+    if(backupExport!==state) return;
+    const {failed,docCount}=full._backupMeta;
+    if(failed.length===BACKUP_ARRAY_COLS.length+BACKUP_MAP_COLS.length) throw new Error('All backup reads failed');
+    const json=JSON.stringify(full,null,2);
+    state.file=new Blob([json],{type:'application/json'});
+    state.json=json;
+    state.metadata=full._backupMeta;
+    state.error=failed.length>0;
+    state.message=state.error
+      ?`부분 백업 · 문서 ${docCount.toLocaleString()}개. 읽지 못한 항목: ${failed.join(', ')}. 전체 백업은 준비를 다시 눌러주세요.`
+      :`준비 완료 · 문서 ${docCount.toLocaleString()}개. 파일을 저장한 뒤 이 화면에서 저장한 파일을 검증해주세요.`;
   }catch(e){
     console.error(e);
-    setBackupStatus('백업 준비에 실패했어요. 인터넷 연결을 확인한 뒤 다시 눌러주세요.', true);
+    state.error=true;
+    state.message='백업 준비에 실패했어요. 연결과 로그인 상태를 확인한 뒤 다시 눌러주세요.';
   }finally{
-    if(prepBtn) prepBtn.disabled=false;
+    state.busy=false;
+    if(backupExport===state) paintBackupExport();
   }
 }
 function saveBackupFile(){
-  if(!preparedBackup){ setBackupStatus('먼저 "1. 백업 준비하기"를 눌러주세요.', true); return; }
-  const name=`mnm_backup_${todayISO()}.json`;
-  const blob=new Blob([JSON.stringify(preparedBackup,null,2)], {type:'application/json'});
-  const url=URL.createObjectURL(blob);
+  if(session?.mode!=='director' || !backupExport.file) return;
+  const partial=backupExport.metadata.failed.length>0;
+  const name=`mnm_backup_${todayISO()}${partial?'_partial':''}.json`;
+  const url=URL.createObjectURL(backupExport.file);
   const a=document.createElement('a');
   a.href=url; a.download=name;
   document.body.appendChild(a); a.click(); document.body.removeChild(a);
   setTimeout(()=>URL.revokeObjectURL(url), 60000);
-  setBackupStatus(`"${name}" 저장을 시작했어요. 태블릿은 '파일' 앱의 다운로드 폴더를 확인해주세요.`);
+  if(!partial) backupExport.message=`"${name}" 저장을 시작했어요. 다운로드 폴더를 확인해주세요.`;
+  paintBackupExport();
+}
+async function verifyBackupFile(file){
+  const state=backupExport;
+  if(session?.mode!=='director' || !file || !state.file || state.checking) return;
+  state.checking=true;
+  state.verification='저장한 파일을 확인하는 중…';
+  paintBackupExport();
+  try{
+    if(state.metadata.failed.length){
+      state.verification='부분 백업이라 전체 백업 검사를 통과할 수 없어요. 백업을 다시 준비해주세요.';
+    }else if(file.size!==state.file.size){
+      state.verification='파일 크기 불일치. 이번에 내려받은 JSON 파일을 다시 선택해주세요.';
+    }else{
+      state.sha256 ||= await sha256BlobHex(state.file);
+      if(!state.sha256) throw new Error('SHA-256 unavailable');
+      const actual=await sha256BlobHex(file);
+      state.verification=actual===state.sha256
+        ?`무결성 검사 통과 · 문서 ${state.metadata.docCount.toLocaleString()}개 · SHA-256 ${actual}`
+        :'SHA-256 불일치. 파일이 바뀌었거나 다른 백업 파일이에요. 이번에 내려받은 JSON을 확인해주세요.';
+    }
+  }catch(e){
+    console.error('[백업 파일 검증]',e);
+    state.verification='파일을 검증하지 못했어요. HTTPS로 열린 최신 브라우저에서 다시 시도해주세요.';
+  }finally{
+    state.checking=false;
+    if(backupExport===state) paintBackupExport();
+  }
 }
 
 /* ---------------- STUDENT HOME ---------------- */
