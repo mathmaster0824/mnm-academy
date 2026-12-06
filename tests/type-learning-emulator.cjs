@@ -74,7 +74,8 @@ async function main() {
         'studentPins/1001':{pin:'1234'},
         ['practiceProgress/'+studentId]:oldProgress,
         'answerSubmissions/existing-assignment_synthetic-student':oldAnswer,
-        'problems/verified-1':{status:'active',primaryTypeId:'A',problemText:'공개 저장소 문제: 5 + 6의 값을 구하세요.'},
+        'problems/verified-1':{status:'active',primaryTypeId:'A',problemText:'공개 저장소 문제: 5 + 6의 값을 구하세요.',
+          materialKind:'textbook',sourceName:'합성 비교 교재',sourcePage:19,sourceProblemNo:'05',solutionSkills:['S']},
         'problemKeys/verified-1':{verification:'director-confirmed-v1',verifiedAt:'2026-11-01',answer:'PRIVATE-ANSWER-11'},
         'problems/unverified-1':{status:'active',primaryTypeId:'A',problemText:'검수되지 않은 저장소 문제'},
         'problems/with-diagram':{status:'active',primaryTypeId:'A',problemText:'도형이 필요한 문제',cropKey:'private-crop'},
@@ -299,7 +300,7 @@ async function main() {
       step = 'exam restoration with existing records';
       await Promise.all(Object.entries({
         'problemSources/exam-source':{materialKind:'exam',sourceType:'pdf',title:'합성 기출 PDF',
-          school:'합성 학교',examYear:2026,problemCount:2,pageCount:1,fileHash:'1'.repeat(64)},
+          school:'합성중학교',examYear:2026,problemCount:2,pageCount:1,fileHash:'1'.repeat(64)},
         'problemDrafts/exam-original-1':{sourceId:'exam-source',status:'saved',imageSourceVerified:true,
           canonicalProblemId:'official-exam-1',originalPrintedLabel:'01',page:1,originalRegion:examBox,points:3},
         'problemDrafts/exam-original-2':{sourceId:'exam-source',status:'saved',imageSourceVerified:true,
@@ -364,6 +365,23 @@ async function main() {
       await panel.getByText('공개 저장소 문제: 5 + 6의 값을 구하세요.').waitFor();
       pass('승인 TYPE·SKILL·난이도 저장과 원본 검산, 문제저장소 비교');
 
+      step = 'teacher similarity evidence';
+      const comparison = panel.locator('form[data-id="verified-1"]');
+      await comparison.locator('[name=level]').selectOption('B');
+      await comparison.locator('[name=conditions]').fill('두 항의 수가 다릅니다.');
+      await comparison.locator('[name=method]').fill('두 자연수의 합을 구하는 과정이 같습니다.');
+      await comparison.locator('[name=sourcesChecked]').check();
+      await comparison.getByRole('button',{name:'교재 비교 검수 저장'}).click();
+      await feedback('교재 비교 검수 결과를 저장했습니다.');
+      const comparisonRef=examRef.collection('itemAnalysis').doc('official-exam-1').collection('textbookComparisons').doc('verified-1');
+      const savedComparison=(await comparisonRef.get()).data();
+      assert.deepEqual(savedComparison.origin,{book:'합성 비교 교재',number:'05',page:19});
+      assert.deepEqual(savedComparison.sharedSkillIds,['S']);
+      assert.equal(savedComparison.level,'B');
+      assert.equal((await comparisonRef.collection('revisions').get()).size,1);
+      await assertFails(kid.doc(comparisonRef.path).get());
+      pass('출처와 검수 근거를 포함한 A–E 수동 평가 기록 및 학생 접근 차단');
+
       step = 'exam variant sandbox';
       await panel.getByRole('button',{name:'수치 변형 생성'}).click();
       await feedback('수치 변형 후보를 만들었습니다.');
@@ -395,6 +413,33 @@ async function main() {
       assert.deepEqual((await db.doc('problems/official-exam-1').get()).data(),originalExam);
       assert.deepEqual((await db.doc('practiceProgress/'+studentId).get()).data(),oldProgress);
       pass('변형 검수 전 비공개, 승인 후 원본 연결·정답 분리, 수동 변형 대기, 기존 기록 보존');
+
+      step='comparison report from existing school exam';
+      await db.doc('students/'+studentId).update({school:'합성중학교'});
+      await db.doc('schoolExams/comparison-qa').set({school:'합성중학교',grade:1,examName:'2학기 기말고사',date:'2026-12-05',range:'합성 검수 범위'});
+      await nav('내신분석소');
+      await tab.locator('[data-period=semester]').selectOption('2');
+      await tab.locator('[data-period=kind]').selectOption('final');
+      await tab.getByRole('button',{name:'공통 시험 자료',exact:true}).click();
+      const schoolDialog=tab.getByRole('dialog');
+      await schoolDialog.getByLabel('시험지 만들기의 저장된 복원본').selectOption(examId);
+      await schoolDialog.getByLabel('판본 구분',{exact:true}).fill('합성 검수 판본');
+      await schoolDialog.getByRole('checkbox',{name:/학교·학년·범위/}).check();
+      await schoolDialog.getByRole('button',{name:'공통 시험지 연결',exact:true}).click();
+      await schoolDialog.getByRole('status').filter({hasText:'공통 판본을 연결했습니다.'}).waitFor();
+      const [comparisonPrint]=await Promise.all([tab.waitForEvent('popup'),schoolDialog.getByRole('button',{name:'교재 유사문항 분석'}).click()]);
+      await comparisonPrint.getByText('합성 비교 교재 · PDF 19쪽 · 05번',{exact:true}).waitFor();
+      const comparisonPdf=path.join(path.dirname(output),'comparison-08-synthetic.pdf');
+      await comparisonPrint.pdf({path:comparisonPdf,preferCSSPageSize:true});
+      assert.match(execFileSync('pdfinfo',[comparisonPdf],{encoding:'utf8'}),/Page size:.*\(A4\)/);
+      await comparisonPrint.close();
+      await db.doc('problems/verified-1').update({updatedAt:'2026-12-06T00:00:00Z'});
+      const [stalePrint]=await Promise.all([tab.waitForEvent('popup'),schoolDialog.getByRole('button',{name:'교재 유사문항 분석'}).click()]);
+      await schoolDialog.getByRole('alert').filter({hasText:'현재 원문과 분류로 검수한 교재 비교 기록이 없습니다.'}).waitFor();
+      assert.equal(stalePrint.isClosed(),true);
+      assert.equal((await comparisonRef.get()).data().level,'B');
+      await schoolDialog.getByRole('button',{name:'닫기',exact:true}).click();
+      pass('08 A4 비교 보고서에서 검수 문항만 출력하고 변경된 원문은 보류하며 검수 기록 보존');
     }
     if (schoolPdf) {
       step='school exam directory and private archive';

@@ -207,7 +207,32 @@
       return {items,missing};
     }
 
-    return {media,original,saveSubmission,roster,papers,restoredChoices,linkPaper,questionSet,scoreSnapshot,assess,saveCommon,writeSolution,variants,
+    async function comparisonReport(link) {
+      const integration=scope.ExamIntegrationCore;
+      if (!integration) return [];
+      const set=await questionSet(link);
+      const approval=(await db.doc('typeLearningPreview/catalog').get()).data()?.versionId;
+      if (!approval) return [];
+      const readProblem=id=>db.collection('problems').doc(id).get().then(fields);
+      const results=await Promise.all(set.items.filter(item=>item.analysis?.catalogVersionId===approval).map(async item=>{
+        const [source,reviewed]=await Promise.all([readProblem(item.problemId),
+          exam(link.examId).collection('itemAnalysis').doc(item.problemId).collection('textbookComparisons').get()]);
+        if (!source||source.status!=='active') return [];
+        return Promise.all(rows(reviewed).map(async record=>{
+          if (record.problemId!==item.problemId || record.catalogVersionId!==approval || record.typeId!==item.analysis.typeId ||
+              record.examProblemVersion!==integration.comparisonVersion(source) ||
+              !core.validId(record.textbookProblemId) || !Object.hasOwn(integration.comparisonLevels,record.level)) return null;
+          const candidate=await readProblem(record.textbookProblemId);
+          const origin=integration.textbookOrigin(candidate);
+          if (!origin||candidate.status!=='active'||record.textbookProblemVersion!==integration.comparisonVersion(candidate)||
+              origin.book!==record.origin?.book||origin.page!==record.origin?.page||origin.number!==record.origin?.number) return null;
+          return {...record,origin,number:item.itemOrder,comparisonLevel:integration.comparisonLevels[record.level]};
+        }));
+      }));
+      return results.flat().filter(Boolean);
+    }
+
+    return {media,original,saveSubmission,roster,papers,restoredChoices,linkPaper,questionSet,scoreSnapshot,assess,saveCommon,writeSolution,variants,comparisonReport,
       student:(id,studentId)=>submission(id,studentId).get().then(fields),
       studentPapers:id=>schedule(id).collection('schoolExamPapers').get().then(rows)};
   }

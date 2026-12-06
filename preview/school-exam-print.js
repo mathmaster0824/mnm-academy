@@ -127,6 +127,14 @@
         <td>${para(row.analysis?.intent||'미등록')}</td></tr>`).join('')}</tbody></table>`;
   }
 
+  function comparisonBody(rows) {
+    return `<p>원장이 시험 문항과 교재 원문을 대조하여 기록한 결과입니다. 비교 자료에서 직접 출제됐는지는 별도 근거가 필요합니다.</p>
+      <table><thead><tr><th>문항</th><th>교재 출처</th><th>유사성</th><th>조건·발문 비교</th><th>풀이 구조 근거</th></tr></thead><tbody>
+        ${rows.map(row=>`<tr><td>${esc(row.number)}번</td><td>${esc(row.origin.book)} · PDF ${esc(row.origin.page)}쪽 · ${esc(row.origin.number)}번</td>
+          <td>${esc(row.level)} · ${esc(row.comparisonLevel)}</td><td>${para(row.conditions)}</td><td>${para(row.method)}</td></tr>`).join('')}
+      </tbody></table>`;
+  }
+
   function notice(entry,link) {
     const memo=link.commonAnalysis;
     if (link.status!=='approved'||!memo) throw Error('학교 공통 시험 평가를 검수하고 승인하세요.');
@@ -134,5 +142,5 @@
       memo.summary,memo.direction,memo.guide,isText(memo.notice),core.parentClosing].filter(Boolean).join('\n\n');
   }
 
-  scope.SchoolExamPrint={label,stem,write,studentBody,answerBody,commonReport,personalReport,analysisBody,notice,keyReady,detailReady};
+  scope.SchoolExamPrint={label,stem,write,studentBody,answerBody,commonReport,personalReport,analysisBody,comparisonBody,notice,keyReady,detailReady};
 })(globalThis);

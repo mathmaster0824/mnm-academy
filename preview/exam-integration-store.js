@@ -13,9 +13,11 @@
     const draft = id => db.collection('problemDrafts').doc(id);
     const pointer = db.doc('typeLearningPreview/catalog');
     const analyses = (examId,id) => exam(examId).collection('itemAnalysis').doc(id);
+    const comparisons = (examId,id) => analyses(examId,id).collection('textbookComparisons');
     const rows = snapshot => snapshot.docs.map(doc=>({...doc.data(),id:doc.id}));
     const linked = (examId,id) => db.collection('exam_items').where('examId','==',examId)
       .get().then(snapshot=>snapshot.docs.find(doc=>doc.data().problemId===id));
+    const linkedTypeIds = (catalog,typeId) => [typeId,...Object.keys(catalog.data.mergedIds).filter(id=>catalog.data.mergedIds[id]===typeId)];
 
     async function sources() {
       return rows(await db.collection('problemSources').where('materialKind','==','exam').limit(100).get())
@@ -36,21 +38,21 @@
     }
 
     async function context(examId,id) {
-      const [target,key,catalog,saved,variants] = await Promise.all([
+      const [target,key,catalog,saved,variants,reviews] = await Promise.all([
         problem(id).get(),answer(id).get(),catalogStore.currentCatalog(),analyses(examId,id).get(),
-        db.collection('problemDrafts').where('variantExamId','==',examId).get()
+        db.collection('problemDrafts').where('variantExamId','==',examId).get(),comparisons(examId,id).get()
       ]);
       if (!target.exists) throw Error('문제저장소에서 원본 문항을 찾지 못했습니다.');
       const p = {...target.data(),id:target.id};
       return {problem:p,key:key.data(),catalog,saved:saved.data(),
-        variants:rows(variants).filter(variant=>variant.variantOriginalProblemId===id),
+        variants:rows(variants).filter(variant=>variant.variantOriginalProblemId===id), comparisons:rows(reviews),
         match:core.answerCheck(problemText(p),key.data(),math)};
     }
 
     async function compare(p,typeId,catalog) {
       const type = catalog?.data.records.find(row=>row.id===typeId && row.kind==='type');
       if (!type) throw Error('승인된 TYPE을 선택하세요.');
-      const ids = [typeId,...Object.keys(catalog.data.mergedIds).filter(id=>catalog.data.mergedIds[id]===typeId)];
+      const ids = linkedTypeIds(catalog,typeId);
       const found = new Map();
       for (let i=0;i<ids.length;i+=30) {
         const page = ids.slice(i,i+30);
@@ -60,7 +62,35 @@
         ]);
         candidates.flatMap(rows).forEach(row=>found.set(row.id,row));
       }
-      return core.similarCandidates(p,[...found.values()],typeId,ids).slice(0,12);
+      return core.similarCandidates(p,[...found.values()],typeId,ids,{includeEquivalent:true}).slice(0,12);
+    }
+
+    async function saveTextbookComparison(examId,id,candidate,screen,values) {
+      const item=await linked(examId,id);
+      if (!item || !taxonomy.validId(candidate?.id)) throw Error('저장된 시험지와 비교 문항을 선택하세요.');
+      const catalog=await catalogStore.currentCatalog();
+      const targets = {original:problem(id), candidate:problem(candidate.id), analysis:analyses(examId,id),
+        comparison:comparisons(examId,id).doc(candidate.id)};
+      await db.runTransaction(async tx=>{
+        const [active,current,orig,subject,analysis,previous]=await Promise.all([tx.get(pointer),tx.get(item.ref),
+          tx.get(targets.original),tx.get(targets.candidate),tx.get(targets.analysis),tx.get(targets.comparison)]);
+        const source = orig.data(), textbook = subject.data(), review=analysis.data();
+        if (!current.exists || current.data()?.problemId!==id || !source || !textbook || !catalog ||
+            active.data()?.versionId!==catalog.id || review?.typeId!==screen.typeId || screen.catalogVersionId!==catalog.id ||
+            core.comparisonVersion(source)!==core.comparisonVersion(screen.problem) || core.comparisonVersion(textbook)!==core.comparisonVersion(candidate) ||
+            problemText(source)!==problemText(screen.problem) || problemText(textbook)!==problemText(candidate) ||
+            JSON.stringify(core.textbookOrigin(textbook))!==JSON.stringify(core.textbookOrigin(candidate))) {
+          throw Error('시험지나 교재 문항이 바뀌었습니다. 다시 조회한 뒤 비교하세요.');
+        }
+        const data=core.comparisonFor({...values,problem:{...source,id},candidate:{...textbook,id:candidate.id},review,catalog,
+          typeIds:linkedTypeIds(catalog,review.typeId)});
+        const old=previous.data();
+        if (old && Object.keys(data).every(key=>JSON.stringify(data[key])===JSON.stringify(old[key]))) return;
+        const revision=(old?.revision||0)+1;
+        const record={...data,revision,reviewedAt:timestamp()};
+        tx.set(targets.comparison,record);
+        tx.set(targets.comparison.collection('revisions').doc(String(revision)),record);
+      });
     }
 
     async function saveAnalysis(examId,id,selection) {
@@ -182,7 +212,7 @@
       });
     }
 
-    return {sources,restore,context,compare,saveAnalysis,generate,saveVariant,approveVariant};
+    return {sources,restore,context,compare,saveTextbookComparison,saveAnalysis,generate,saveVariant,approveVariant};
   }
 
   scope.openExamIntegrationStore=openExamIntegrationStore;

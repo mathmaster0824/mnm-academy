@@ -100,10 +100,40 @@
         <button class="btn gold"${disabled}>분석 저장</button>
         <button type="button" class="btn outline" onclick="examIntegration.search()"${disabled}>같은 TYPE 문제 비교</button>
       </form>`:'<p>유형별 학습완성도에서 승인 분류 JSON을 불러오세요.</p>'}
-      ${state.comparison.length?`<ul>${state.comparison.map(({row})=>`<li><b>${escape(row.sourceName||row.bookName||'문제저장소')}</b> · ${escape(row.sourcePage||row.page||'쪽 미등록')} · ${escape(row.sourceProblemNo||row.problemNo||'번호 미등록')}
-        <small>${escape(row.id)} · 공통 근거는 승인 TYPE ID · 발문과 조건 차이는 아래 원문에서 확인</small>
-        <p class="exam-integration-prompt">${escape(problemText(row)||'이미지 문항')}</p></li>`).join('')}</ul>`:''}
+      ${state.comparison.length?renderComparison(problem,catalog,saved,disabled):''}
       ${saved?renderVariants(variants,disabled):''}`;
+  }
+
+  function comparisonPrompt(row) {
+    const url=examProblemSnapshot(row).imageUrl||'';
+    let safe= /^data:image\/(?:png|jpeg|webp);base64,/i.test(url);
+    if (url&&!safe) {
+      try {safe=new URL(url,location.origin).origin===location.origin;} catch (_) {safe=false;}
+    }
+    return `${safe?`<img class="exam-comparison-image" src="${escape(url)}" alt="문항 이미지">`:''}
+      <p class="exam-integration-prompt">${escape(problemText(row)||(safe?'':'표시 가능한 원문을 확인하세요.'))}</p>`;
+  }
+
+  function renderComparison(problem,catalog,saved,disabled) {
+    const savedClassification=saved?.typeId===state.typeId&&saved?.catalogVersionId===catalog?.id;
+    return `<section aria-label="교재 유사문항 비교"><h4>교재 유사문항 비교</h4>
+      ${state.comparison.map(({row})=>{
+        const origin=core.textbookOrigin(row);
+        const checked=state.context.comparisons.find(item=>item.textbookProblemId===row.id&&item.catalogVersionId===catalog?.id&&
+          item.typeId===state.typeId&&item.textbookProblemVersion===core.comparisonVersion(row)&&
+          item.examProblemVersion===core.comparisonVersion(problem));
+        const book=origin?`${origin.book} · PDF ${origin.page}쪽 · ${origin.number}번`:(row.sourceName||row.bookName||'문제저장소');
+        return `<article class="exam-comparison"><b>${escape(book)}</b>
+          <div class="exam-comparison-columns"><div><strong>시험 문항</strong>${comparisonPrompt(problem)}</div>
+          <div><strong>비교 문항</strong>${comparisonPrompt(row)}</div></div>
+          ${origin&&savedClassification?`<form data-id="${escape(row.id)}" onsubmit="event.preventDefault();examIntegration.saveComparison(this)">
+            <label>유사성 등급<select name="level" required${disabled}>${labels([['','검수 대기'],...Object.entries(core.comparisonLevels).map(([id,label])=>[id,`${id} · ${label}`])],checked?.level||'')}</select></label>
+            <label>조건·발문 비교<textarea name="conditions" required maxlength="800" rows="2"${disabled}>${escape(checked?.conditions||'')}</textarea></label>
+            <label>풀이 구조 근거<textarea name="method" required maxlength="800" rows="2"${disabled}>${escape(checked?.method||'')}</textarea></label>
+            <label><input type="checkbox" name="sourcesChecked" required${disabled}> 두 문항과 교재 출처를 대조했습니다.</label>
+            <button class="btn outline"${disabled}>교재 비교 검수 저장</button>
+          </form>`:`<p>${origin?'승인 TYPE 분석을 저장하면 비교 근거를 기록할 수 있습니다.':'교재 출처·PDF 쪽·문항 번호 확인 대기'}</p>`}</article>`;
+      }).join('')}</section>`;
   }
 
   function renderVariants(variants,disabled) {
@@ -212,6 +242,18 @@
       return task(async()=>{
         state.comparison=await store.compare(state.context.problem,state.typeId,state.context.catalog);
         state.message=state.comparison.length?`같은 TYPE의 비교 후보 ${state.comparison.length}개`:'조건에 맞는 비교 후보가 없습니다.';
+      });
+    },
+    saveComparison(form) {
+      const fields=new FormData(form);
+      const candidate=state.comparison.find(({row})=>row.id===form.dataset.id)?.row;
+      const {examId,problemId,typeId,context}=state;
+      return task(async()=>{
+        if (!candidate||!fields.get('sourcesChecked')) throw Error('교재 출처와 두 문항을 대조하세요.');
+        await store.saveTextbookComparison(examId,problemId,candidate,{typeId,problem:context.problem,catalogVersionId:context.catalog?.id},
+          {level:fields.get('level'),conditions:fields.get('conditions'),method:fields.get('method')});
+        await loadContext(examId,problemId);
+        state.message='교재 비교 검수 결과를 저장했습니다.';
       });
     },
     saveReview(form) {

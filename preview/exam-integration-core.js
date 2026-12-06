@@ -72,10 +72,47 @@
       problemId:problem.id,problemVersion:problem.updatedAt || problem.createdAt || '',answerCheck:match};
   }
 
-  function similarCandidates(problem, candidates, typeId, identities) {
+  const comparisonLevels = {
+    A:'동일 문항', B:'수치·기호·표현 변경', C:'조건·질문 일부 변경', D:'핵심 풀이 구조 유사', E:'개념 공통'
+  };
+  function comparisonVersion(row) {
+    const date=row?.updatedAt || row?.createdAt || '';
+    return typeof date?.toMillis==='function'?String(date.toMillis()):String(date);
+  }
+
+  function textbookOrigin(row) {
+    const book = textKey(row?.bookName || row?.sourceName);
+    const number = textKey(row?.sourceProblemNo || row?.originalPrintedLabel);
+    const page = Number(row?.sourcePage);
+    if (row?.materialKind!=='textbook' || row.teacherOnly || row.containsAnswer || row.assetKind==='answers' || row.assetKind==='teacher' ||
+        !book || !number || !Number.isSafeInteger(page) || page<1) return null;
+    return {book,number,page};
+  }
+
+  function comparisonFor({problem,candidate,review,catalog,typeIds,level,conditions,method}) {
+    const origin = textbookOrigin(candidate);
+    if (!origin || candidate.status!=='active' || !printable(candidate) || candidate.id===problem.id) {
+      throw Error('교재명·원본 쪽·문항 번호가 확인된 교재 문항을 선택하세요.');
+    }
+    if (!review || review.catalogVersionId!==catalog?.id ||
+        ![candidate.primaryTypeId,...(candidate.secondaryTypeIds||[])].some(id=>typeIds.includes(id))) {
+      throw Error('현재 승인 TYPE으로 시험지 문항 분석과 비교 후보를 확인하세요.');
+    }
+    const conditionNotes = String(conditions||'').trim(), methodNotes = String(method||'').trim();
+    if (!Object.hasOwn(comparisonLevels,level) || !conditionNotes || !methodNotes || conditionNotes.length>800 || methodNotes.length>800) {
+      throw Error('유사성 등급, 조건 비교, 풀이 구조 근거를 입력하세요.');
+    }
+    const candidateSkills = [candidate.solutionSkills,candidate.skillIds].filter(Array.isArray).flat();
+    const sharedSkillIds = (review.skillIds||[]).filter(id=>candidateSkills.includes(id));
+    return {problemId:problem.id, textbookProblemId:candidate.id, catalogVersionId:catalog.id, typeId:review.typeId, sharedSkillIds,
+      examProblemVersion:comparisonVersion(problem), textbookProblemVersion:comparisonVersion(candidate),
+      level,conditions:conditionNotes,method:methodNotes,origin};
+  }
+
+  function similarCandidates(problem, candidates, typeId, identities, {includeEquivalent=false}={}) {
     const sourcePrompt = textKey(problem.problemText || problem.text);
     return candidates.filter(row=>row.id!==problem.id && row.status==='active' && printable(row) &&
-        (!sourcePrompt || textKey(row.problemText || row.text)!==sourcePrompt) &&
+        (includeEquivalent || !sourcePrompt || textKey(row.problemText || row.text)!==sourcePrompt) &&
         (identities.includes(row.primaryTypeId) || (row.secondaryTypeIds || []).some(id=>identities.includes(id))))
       .map(row=>({row,typeId}));
   }
@@ -113,7 +150,7 @@
     return {kind:'numeric',prompt:next,answer,verification:'exact-arithmetic-v1'};
   }
 
-  const core = {maximumItems,variantKinds,answerStatuses,planRestoration,analysisFor,similarCandidates,answerCheck,numericVariant,textKey};
+  const core = {maximumItems,variantKinds,answerStatuses,planRestoration,analysisFor,comparisonLevels,comparisonVersion,textbookOrigin,comparisonFor,similarCandidates,answerCheck,numericVariant,textKey};
   if (typeof module==='object') module.exports=core;
   else scope.ExamIntegrationCore=Object.freeze(core);
 })(globalThis);

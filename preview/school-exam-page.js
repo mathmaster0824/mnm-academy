@@ -379,6 +379,7 @@
       <ol class="se-steps">${core.steps.map((label,i)=>`<li><b>${esc(label)}</b><span>${esc(phases[i])}</span></li>`).join('')}</ol>
       ${set&&link?`<div class="se-toolbar">${action('download-paper','학생용 시험지 A4 미리보기')} ${action('quick','빠른 정답표','',keys!==total)}
         ${action('detailed','상세 답지','',details!==total)} ${action('analysis-print','원장용 정밀 분석')}
+        ${action('comparison-print','교재 유사문항 분석')}
         ${action('items-json','기출문항 DB JSON')} ${action('goto-maker','기존 시험지 편집',link.examId)}</div>
         ${solutionEditor(m,keys)} ${commonEditor(m)} ${variantEditor(m)}`:''}`;
   }
@@ -506,6 +507,19 @@
       case 'quick': printOpen('02_빠른정답표',context(),print.answerBody(m.set,false));return;
       case 'detailed': printOpen('03_상세해설',context(),print.answerBody(m.set,true));return;
       case 'analysis-print': printOpen('07_원장용_정밀시험분석',context(),print.analysisBody(m.link,m.set));return;
+      case 'comparison-print': {
+        const win=window.open('','_blank');
+        if (!win) throw Error('팝업을 허용한 후 다시 시도하세요.');
+        await modalTask(m,async()=>{
+          try {
+            const rows=await store.comparisonReport(m.link);
+            if (!rows.length) throw Error('현재 원문과 분류로 검수한 교재 비교 기록이 없습니다. 시험지 만들기에서 먼저 검수하세요.');
+            if (!allowed()) { win.close(); return; }
+            print.write(win,'08_교재유사문항_비교분석',context(),print.comparisonBody(rows));
+          } catch(error) { win.close(); throw error; }
+        });
+        return;
+      }
       case 'load-variants': await modalTask(m,async()=>{m.variants=await store.variants(m.link,m.set);});return;
       case 'items-json': {
         const document={schemaVersion:1,examId:m.link.examId,originId:m.link.originId,items:m.set.items.map(({key,problemSnapshot,...item})=>

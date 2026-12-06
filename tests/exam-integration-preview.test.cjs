@@ -55,6 +55,20 @@ test('analysis keeps the approved catalog and exact TYPE/SKILL identities',()=>{
 test('similarity keeps distinct repository identities and never infers an origin link',()=>{
   const rows=[p,{...p,id:'differentId'},{...p,id:'new',problemText:'2 + 8',primaryTypeId:'old'},{...p,id:'wrong',problemText:'1 + 7',primaryTypeId:'unrelated'}];
   assert.deepEqual(core.similarCandidates(p,rows,'T',['T','old']).map(x=>[x.row.id,x.typeId]),[['new','T']]);
+  assert.deepEqual(core.similarCandidates(p,rows,'T',['T','old'],{includeEquivalent:true}).map(x=>x.row.id),['differentId','new']);
+});
+
+test('only a fully sourced textbook problem and an explicit review can be recorded as similar',()=>{
+  const candidate={...p,id:'textbook-row',materialKind:'textbook',bookName:'교재',sourcePage:12,sourceProblemNo:'02',solutionSkills:['S','U']};
+  const review={catalogVersionId:catalog.id,typeId:'T',skillIds:['S']};
+  const params={problem:p,candidate,review,catalog,typeIds:['T'],level:'A',conditions:'문제 조건과 선택지 일치',method:'풀이 구조 동일'};
+  assert.deepEqual(core.comparisonFor(params).origin,{book:'교재',number:'02',page:12});
+  assert.deepEqual(core.comparisonFor(params).sharedSkillIds,['S']);
+  for (const change of [{materialKind:'exam'},{materialKind:'exam-variant'},{sourceProblemNo:''},{sourcePage:0},{teacherOnly:true}]) {
+    assert.throws(()=>core.comparisonFor({...params,candidate:{...candidate,...change}}),/교재명·원본 쪽·문항 번호/);
+  }
+  assert.throws(()=>core.comparisonFor({...params,review:{...review,catalogVersionId:'outdated'}}),/현재 승인 TYPE/);
+  assert.throws(()=>core.comparisonFor({...params,level:''}),/유사성 등급/);
 });
 
 test('numeric variants use the existing exact-arithmetic verifier and refuse unproven results',()=>{
