@@ -20,6 +20,18 @@ const bookTrackerAreas = (() => {
     return level&&term ? 'bm-'+(level[1]==='초'?'e':'m')+level[2]+'-'+term[1] : '';
   }
 
+  function courseKeyForRecord(course) {
+    const key = courseKey(course?.name);
+    if (key || compact(course?.name)!=='미적분') return key;
+
+    // The legacy name is shared by courses with different scopes.
+    const units = new Set((course.steps||[]).map(step =>
+      compact(String(step?.name||step||'').split('>')[0]).replace(/^unit\d+\./i,'')));
+    const calculusOneUnits = ['함수의극한과연속','미분','적분'];
+    return units.size===calculusOneUnits.length && calculusOneUnits.every(unit=>units.has(unit))
+      ? high['미적분1'] : '';
+  }
+
   function readApproved(input) {
     if (input?.schemaVersion!==1 || input.dataset!=='mnm-bookmark-areas-approved' ||
         !validId(input.seedRevision) || !Array.isArray(input.courses) || !input.courses.length || input.courses.length>30) {
@@ -65,5 +77,5 @@ const bookTrackerAreas = (() => {
     }))) || [];
   }
 
-  return {courseKey,readApproved,rowsFor};
+  return {courseKey,courseKeyForRecord,readApproved,rowsFor};
 })();

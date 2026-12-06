@@ -28,7 +28,7 @@ async function loadAreaVersion(version,tx){
 }
 function approvedTemplate(tracker,c,b){
   const course = courseById(c);
-  const courseKey = bookTrackerAreas.courseKey(course?.name);
+  const courseKey = bookTrackerAreas.courseKeyForRecord(course);
   const snapshot = currentAreas(tracker);
   const rows = bookTrackerAreas.rowsFor(snapshot,courseKey);
   if(!rows.length)return null;
@@ -296,7 +296,7 @@ function renderTrackerInner(){
   }
   const snapshot=currentAreas(tracker);
   const summary=courses.length
-    ? '선택 과정 승인 영역 '+bookTrackerAreas.rowsFor(snapshot,bookTrackerAreas.courseKey(courseById(state.course)?.name)).length+'개'
+    ? '선택 과정 승인 영역 '+bookTrackerAreas.rowsFor(snapshot,bookTrackerAreas.courseKeyForRecord(courseById(state.course))).length+'개'
     : '저장된 승인 영역 '+(snapshot?.courses.reduce((total,course)=>total+bookTrackerAreas.rowsFor(snapshot,course.id).length,0)??0)+'개';
   const approvalPanel='<h2>완북공작소</h2><section class="card" style="padding:12px"><h3>학년·학기 공통 책갈피 소분</h3>'+
     '<label>승인 영역 JSON 불러오기 <input type="file" accept=".json,application/json" onchange="BT.importApprovedAreas(this)"></label>'+
