@@ -59,6 +59,10 @@ module.exports=async function ({tab,db,kid,anon,worker,origin,pdf,studentId,pass
   assert.deepEqual((await schools.filter({hasText:school}).getByRole('heading',{level:3}).allTextContents()).map(text=>text.trim()),['3학년','2학년']);
   assert.ok(await student('합성 학생').isVisible());
   await tab.screenshot({path:join(dirname(output),'school-analysis-roster.png'),fullPage:true});
+  await tab.setViewportSize({width:800,height:1100});
+  assert.equal(await schools.count(),2);
+  assert.equal(await tab.locator('.se-school-strip').evaluate(strip=>getComputedStyle(strip).gridAutoFlow),'column');
+  await tab.setViewportSize({width:1200,height:860});
   pass('기존 반·학년·학교 ID로 실제 기출 일정 선택, 학교 열과 3→2학년 정렬');
 
   const pickSource=name=>tab.getByRole('button',{name:new RegExp('^'+name+' 시험지 등록')}).click();
@@ -94,7 +98,7 @@ module.exports=async function ({tab,db,kid,anon,worker,origin,pdf,studentId,pass
   const privateFetch=(token,method='GET',body)=>worker.dispatchFetch(route,{method,body,headers:token?{Authorization:'Bearer '+token}:{}});
   assert.equal((await privateFetch(null)).status,401);
   assert.equal((await privateFetch(studentToken)).status,403);
-  assert.equal((await privateFetch(studentToken,'POST',original)).status,403);
+  assert.equal((await privateFetch(studentToken,'POST',Buffer.from('%PDF-denied'))).status,403);
   const returned=await privateFetch(directorToken);
   assert.equal(returned.status,200);
   assert.equal(returned.headers.get('cache-control'),'private, no-store');
