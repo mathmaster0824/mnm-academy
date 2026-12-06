@@ -1,0 +1,287 @@
+// This browser test is confined to the demo Firestore and synthetic student profiles.
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const {setTimeout: pause} = require('node:timers/promises');
+const {chromium} = require('playwright');
+const {initializeTestEnvironment, assertFails} = require('@firebase/rules-unit-testing');
+
+const projectId = 'demo-mnm-bookmark-release';
+const backupProjectId = 'demo-mnm-bookmark-restore';
+const host = '127.0.0.1';
+const port = Number(process.env.MNM_FIRESTORE_PORT || 18182);
+const origin = 'http://' + host + ':' + port;
+const root = path.resolve(__dirname, '..');
+const firebaseDir = path.dirname(require.resolve('firebase/package.json'));
+const ownerUid = 'synthetic-bookmark-release-owner';
+const classA = 'release-class-a', classB = 'release-class-b';
+const studentA = 'release-student-a', studentB = 'release-student-b', studentC = 'release-student-c';
+const courseId = 'release-middle-1-1', unapprovedId = 'release-middle-1-2';
+const storedProgress = {tracks:[
+  {id:'old-manual',courseId,book:'연산책',done:false,completedUnits:['소인수분해']},
+  {id:'old-selected',courseId,book:'개념책',done:false,completedUnits:['문자와 식']},
+  {id:'old-skipped',courseId,book:'익힘책',done:false,completedUnits:[]},
+  {id:'old-done',courseId,book:'고쟁이',done:true,doneDate:'2026-11-19',rating:5,completedUnits:[]},
+  {id:'no-approval',courseId:unapprovedId,book:'익힘책',done:false,completedUnits:[]},
+], preserve:'existing metadata'};
+const legacy = {book:'연산책',course:courseId,student:'이전 이름',studentId:studentA,color:'보라',
+  rows:[{unit:'기존 단원',name:'기존 소분'}],createdAt:'2025-01-01T00:00:00Z'};
+const oldDoneCard = {...legacy,book:'고쟁이',color:'빨강'};
+const unassigned = {book:'교재용 익힘책',course:courseId,courseName:'중1-1',student:'',color:'파랑',
+  rows:[{unit:'기존 단원',name:'기존 소분'}]};
+let count=0;
+
+function pass(label) { console.log('PASS '+ ++count +' '+label); }
+
+async function openApp(browser) {
+  const page=await browser.newPage();
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    const file=path.basename(url.pathname);
+    if(url.origin===origin&&url.pathname==='/index.html'){
+      const raw=await fs.readFile(path.join(root,'index.html'),'utf8');
+      const body=raw.replace('firebase.initializeApp(firebaseConfig);','firebase.initializeApp({projectId:'+JSON.stringify(projectId)+'});')
+        .replace('const fsdb = firebase.firestore();','const fsdb = firebase.firestore(); fsdb.useEmulator("127.0.0.1",'+port+
+          ',{mockUserToken:{sub:'+JSON.stringify(ownerUid)+'}});');
+      assert.notEqual(body,raw);
+      return route.fulfill({contentType:'text/html',body});
+    }
+    if(url.origin===origin&&/^\/[a-z-]+\.js$/.test(url.pathname)){
+      try{return await route.fulfill({contentType:'application/javascript',body:await fs.readFile(path.join(root,file),'utf8')});}
+      catch(error){if(error.code!=='ENOENT')throw error;}
+    }
+    if(url.hostname==='www.gstatic.com'&&file.startsWith('firebase-')){
+      const body=file==='firebase-auth-compat.js'?'firebase.auth=()=>({onAuthStateChanged:()=>()=>{}});':
+        await fs.readFile(path.join(firebaseDir,file),'utf8');
+      return route.fulfill({contentType:'application/javascript',body});
+    }
+    if(url.origin===origin)return route.continue();
+    return route.abort();
+  });
+  await page.goto(origin+'/index.html');
+  return {page,errors};
+}
+
+async function refresh(page,view='bookTracker'){
+  await page.evaluate(async view=>{
+    session={mode:'director'};
+    for(const [name,value] of [['loadingScreen','none'],['appShell','block']])document.getElementById(name).style.display=value;
+    const names=['students','courses','classes','practiceProgress'];
+    const [settings,...collections]=await Promise.all([
+      fsdb.doc('meta/settings').get(),...names.map(name=>fsdb.collection(name).get())
+    ]);
+    db.settings=settings.data();
+    for(const [i,name] of names.entries()){
+      const docs=collections[i].docs;
+      db[name]=name==='practiceProgress'?
+        Object.fromEntries(docs.map(doc=>[doc.id,doc.data()])):docs.map(doc=>({id:doc.id,...doc.data()}));
+    }
+    goto(view);
+  },view);
+}
+
+async function popupFor(page,action){
+  const [popup]=await Promise.all([page.waitForEvent('popup'),action()]);
+  await popup.getByRole('button',{name:'인쇄 / PDF 저장'}).waitFor();
+  assert.equal(await popup.getByRole('button',{name:'인쇄 / PDF 저장'}).isEnabled(),true);
+  return popup;
+}
+
+async function main() {
+  const fixture=JSON.parse(await fs.readFile(process.env.MNM_BOOKMARK_APPROVED_FIXTURE,'utf8'));
+  const approvedIds=fixture.courses.flatMap(course=>course.units.flatMap(unit=>unit.areas.map(area=>area.id)));
+  assert.equal(approvedIds.length,28);
+  const rawRules=await fs.readFile(path.join(root,'firestore.rules'),'utf8');
+  const originalUid=rawRules.match(/request\.auth\.uid == '([^']+)'/)?.[1];
+  assert.ok(originalUid);
+  const firestore={host,port,rules:rawRules.replaceAll(originalUid,ownerUid)};
+  const env=await initializeTestEnvironment({projectId,firestore});
+  const restored=await initializeTestEnvironment({projectId:backupProjectId,firestore});
+  let browser;
+  try{
+    await Promise.all([env.clearFirestore(),restored.clearFirestore()]);
+    const owner=env.authenticatedContext(ownerUid).firestore();
+    const student=env.authenticatedContext('synthetic-student-session').firestore();
+    const anon=env.unauthenticatedContext().firestore();
+    const settings=owner.doc('meta/settings');
+    const tracker=async()=>(await settings.get()).data().bookTrackerV1;
+    const manualKey=encodeURIComponent(unapprovedId)+'|'+encodeURIComponent('익힘책');
+    const manual={course:unapprovedId,book:'익힘책',verified:true,rows:[{unit:'초안 단원',name:'임의 소분'}]};
+    await Promise.all([
+      settings.set({bookTrackerV1:{templates:{[manualKey]:manual},cards:{bt_manual:legacy,'track_old-done':oldDoneCard,unassigned}},otherSetting:'preserve'}),
+      owner.doc('practiceProgress/'+studentA).set(storedProgress),
+      owner.doc('courses/'+courseId).set({name:'[중등] 중1-1학기',steps:[]}),
+      owner.doc('courses/'+unapprovedId).set({name:'[중등] 중1-2학기',steps:[]}),
+      owner.doc('classes/'+classA).set({name:'합성 A반',studentIds:[studentA,studentB]}),
+      owner.doc('classes/'+classB).set({name:'합성 B반',studentIds:[studentB,studentC]}),
+      ...[studentA,studentB,studentC].map((id,i)=>owner.doc('students/'+id).set({name:'합성학생 '+i,grade:i===1?'초6':'중1',status:'active'})),
+    ]);
+    await env.withSecurityRulesDisabled(async context=>{
+      await context.firestore().doc('studentSessions/synthetic-student-session').set({studentId:studentA,code:'TEST-BOOKMARK'});
+    });
+    browser=await chromium.launch({executablePath:process.env.MNM_CHROMIUM||'/usr/bin/chromium',args:['--no-sandbox','--no-proxy-server']});
+    const {page,errors}=await openApp(browser);
+    await refresh(page);
+    await page.evaluate(({studentA})=>BTassigned(studentA,db.practiceProgress[studentA].tracks,{offerSetup:false}),{studentA});
+    assert.deepEqual((await tracker()).cards,{bt_manual:legacy,'track_old-done':oldDoneCard,unassigned});
+    pass('공통 승인판 등록 전 기본 소분·기존 수동 템플릿의 자동 생성 차단');
+
+    const upload=async value=>page.getByLabel('승인 영역 JSON 불러오기').setInputFiles({
+      name:'approved.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(value))
+    });
+    const invalid=structuredClone(fixture);
+    invalid.courses[0].units[0].areas[0].status='draft';
+    await upload(invalid);
+    await page.getByText(/불러오기 실패.*승인된 학습 영역/).waitFor();
+    assert.ok(!(await tracker()).approvedAreaVersion);
+    page.once('dialog',dialog=>dialog.accept());
+    await upload(fixture);
+    await page.getByText('승인 영역 28개를 공통 기준으로 저장했습니다.').waitFor();
+    const version=(await tracker()).approvedAreaVersion;
+    const versionPath='meta/bookmark_'+version;
+    assert.deepEqual((await owner.doc(versionPath).get()).data().courses[0].units.flatMap(unit=>unit.areas.map(a=>a.id)),approvedIds);
+    await Promise.all([assertFails(student.doc(versionPath).get()),assertFails(anon.doc('meta/settings').get())]);
+    pass('초안 거부, 승인 28개 ID 유지 및 원장 전용 저장');
+
+    await refresh(page);
+    await page.evaluate(course=>BT.choose(course,'개념책'),courseId);
+    await page.getByText(/기존 진행 교재 책갈피 생성/).click();
+    assert.equal(await page.locator('input[value="old-manual"],input[value="no-approval"],input[value="old-done"]').count(),0);
+    await page.locator('input[value="old-selected"]').check();
+    await page.getByRole('button',{name:'선택한 진행 교재 책갈피 생성'}).click();
+    await page.getByText('선택한 교재의 책갈피 1개 생성').waitFor();
+    assert.equal((await tracker()).cards['track_old-selected'].bookmarkVersionId,version);
+    assert.equal((await tracker()).cards['track_old-skipped'],undefined);
+    assert.deepEqual((await owner.doc('practiceProgress/'+studentA).get()).data(),storedProgress);
+    pass('학습 중 교재는 선택한 항목만 생성하고 원본 진도 유지');
+
+    await page.evaluate(({studentA,courseId})=>{
+      currentSubState._newTrackDraft={[studentA]:{courseId,category:'심화회독',startDate:'2026-12-07',targetDate:'2027-01-30'}};
+      currentSubState._addingTrack={};
+      return confirmAddPresetBundle(studentA,0);
+    },{studentA,courseId});
+    assert.deepEqual((await owner.doc('practiceProgress/'+studentA).get()).data(),storedProgress);
+    // Assign to a different student with an existing grade different from the course grade.
+    await page.evaluate(({studentB,courseId})=>{
+      currentSubState._newTrackDraft={[studentB]:{courseId,category:'심화회독',startDate:'2026-12-07',targetDate:'2027-01-30'}};
+      return confirmAddPresetBundle(studentB,0);
+    },{studentB,courseId});
+    const individual=(await owner.doc('practiceProgress/'+studentB).get()).data().tracks[0];
+    const originalCard=(await tracker()).cards['track_'+individual.id];
+    assert.equal(originalCard.book,'고쟁이');
+    assert.equal(originalCard.bookmarkVersionId,version);
+    assert.equal(individual.startDate,'2026-12-07');
+    assert.equal(individual.targetDate,'2027-01-30');
+    pass('개별 신규 교재 배정의 자동 생성 및 날짜 저장');
+
+    await refresh(page,'classes');
+    await page.evaluate(id=>{currentSubState.classId=id;render();},classA);
+    await page.locator('#bulkTrackCourseSel').selectOption(courseId);
+    await page.locator('#bulkTrackCategorySel').selectOption('2회독');
+    await page.locator('#bulkTrackBundleSel').selectOption('1');
+    await page.locator('#bulkTrackTargetDate').fill('2027-02-12');
+    await page.getByRole('button',{name:'반 전체 등록',exact:true}).click();
+    const books=['익힘책 2회독','일품'];
+    let progA,progB,batchReady=false;
+    for(let retry=0;retry<35&&!batchReady;retry++){
+      const [saved,first,second]=await Promise.all([
+        tracker(),
+        owner.doc('practiceProgress/'+studentA).get({source:'server'}),
+        owner.doc('practiceProgress/'+studentB).get({source:'server'}),
+      ]);
+      progA=first.data();
+      progB=second.data();
+      batchReady=[progA,progB].every(record=>{
+        const added=record?.tracks.filter(track=>books.includes(track.book))||[];
+        return added.length===2&&added.every(track=>saved.cards['track_'+track.id]);
+      });
+      if(!batchReady)await pause(200);
+    }
+    assert.ok(batchReady,'반 일괄 배정의 진도 및 책갈피 트랜잭션 완료');
+    const added=progB.tracks.slice(1);
+    assert.equal(added.length,2);
+    assert.ok(added.every(track=>track.targetDate==='2027-02-12'&&!track.startDate));
+    assert.ok(added.every(track=>(progA.tracks||[]).some(row=>row.book===track.book)));
+    assert.deepEqual(progA.tracks.slice(0,storedProgress.tracks.length),storedProgress.tracks);
+    assert.equal(progA.preserve,storedProgress.preserve);
+    pass('기존 반 일괄 배정으로 각 학생에 동일 기준을 연결하고 기존 진도 보존');
+
+    await refresh(page);
+    await page.evaluate(({studentA,studentB,individual})=>{
+      const racing=db.practiceProgress[studentA].tracks.find(track=>track.id==='old-skipped');
+      return Promise.all([
+        BTassigned(studentA,[racing],{offerSetup:false}),
+        BTassigned(studentA,[racing],{offerSetup:false}),
+        BTassigned(studentB,[individual],{offerSetup:false}),
+        BTassigned(studentA,db.practiceProgress[studentA].tracks.filter(track=>['old-manual','no-approval'].includes(track.id)),{offerSetup:false}),
+      ]);
+    },{studentA,studentB,individual});
+    const cards=(await tracker()).cards;
+    assert.deepEqual(cards['track_'+individual.id],originalCard);
+    assert.deepEqual(cards.bt_manual,legacy);
+    assert.deepEqual(cards['track_old-done'],oldDoneCard);
+    assert.equal(Object.values(cards).filter(card=>card.studentId===studentA&&card.book==='익힘책').length,1);
+    assert.ok(!cards['track_old-manual']&&!cards['track_no-approval']);
+    assert.deepEqual((await tracker()).templates[manualKey],manual);
+    pass('동시 재요청과 기존 수동 카드의 중복 방지 및 미승인 과정 차단');
+
+    await page.reload();
+    await refresh(page);
+    await page.getByLabel('인쇄할 반').selectOption(classA);
+    assert.equal(await page.getByLabel('인쇄할 학생').locator('option').count(),3);
+    await page.getByLabel('표시된 책갈피 전체 선택').check();
+    const classPrint=await popupFor(page,()=>page.getByRole('button',{name:'선택 카드 인쇄 미리보기',exact:true}).click());
+    assert.equal(await classPrint.locator('.bt-card').count(),Object.values(cards).filter(card=>[studentA,studentB].includes(card.studentId)).length);
+    assert.ok(await classPrint.locator('.bt-course').count()>0);
+    assert.equal(await classPrint.getByText('교재용 익힘책',{exact:true}).count(),0);
+    assert.ok((await classPrint.pdf({preferCSSPageSize:true,printBackground:true})).length>1000);
+    await classPrint.close();
+    pass('재접속 뒤 반별 선택이 해당 반 학생만 일괄 PDF 인쇄');
+
+    await page.getByLabel('인쇄할 학생').selectOption(studentB);
+    await page.getByLabel('표시된 책갈피 전체 선택').check();
+    const individualPrint=await popupFor(page,()=>page.getByRole('button',{name:'선택 카드 인쇄 미리보기',exact:true}).click());
+    assert.equal(await individualPrint.locator('.bt-card').count(),3);
+    assert.ok((await individualPrint.locator('.bt-student .bt-field-value').allTextContents()).every(name=>name==='합성학생 1'));
+    const printed=individualPrint.locator('.bt-card').filter({has:individualPrint.getByRole('heading',{name:'고쟁이',exact:true})});
+    assert.equal(await printed.locator('.bt-course').textContent(),'중1-1');
+    assert.equal(await printed.locator('.bt-start .bt-field-value').textContent(),'2026-12-07');
+    assert.equal(await printed.locator('.bt-target .bt-field-value').textContent(),'2027-01-30');
+    assert.deepEqual(await printed.locator('[data-area-id]').evaluateAll(areas=>areas.map(area=>area.dataset.areaId)),approvedIds);
+    assert.deepEqual(await individualPrint.locator('.bt-finished .bt-field-value').allTextContents(),['','','']);
+    assert.deepEqual(await individualPrint.locator('.bt-stars').allTextContents(),['☆☆☆☆☆','☆☆☆☆☆','☆☆☆☆☆']);
+    await individualPrint.close();
+    pass('학생별 출력에 등록값·승인 순서를 적용하고 완북일·별점 수기란 유지');
+
+    await page.getByLabel('인쇄할 반').selectOption('');
+    await page.getByLabel(/교재용 .*교재용 익힘책/).check();
+    const emptyPrint=await popupFor(page,()=>page.getByRole('button',{name:'선택 카드 인쇄 미리보기',exact:true}).click());
+    assert.equal(await emptyPrint.locator('.bt-student .bt-field-value').textContent(),'');
+    await emptyPrint.close();
+    assert.deepEqual((await tracker()).cards,cards);
+    pass('미배정 이름 공란과 출력 전후 카드·ID 보존');
+
+    const backup=JSON.parse(await page.evaluate(async()=>JSON.stringify(await buildFullBackupSnapshot())));
+    assert.deepEqual(backup._backupMeta.failed,[]);
+    assert.deepEqual(backup.practiceProgress[studentA],progA);
+    assert.deepEqual(backup.meta.settings.bookTrackerV1.cards,cards);
+    assert.ok(backup.meta['bookmark_'+version]);
+    const copy=restored.authenticatedContext(ownerUid).firestore();
+    const documents=[
+      ['meta/settings',backup.meta.settings],
+      [versionPath,backup.meta['bookmark_'+version]],
+      ...Object.entries(backup.practiceProgress).map(([id,doc])=>['practiceProgress/'+id,doc]),
+    ];
+    await Promise.all(documents.map(([id,doc])=>copy.doc(id).set(doc)));
+    for(const [id,doc] of documents)assert.deepEqual((await copy.doc(id).get()).data(),doc);
+    pass('운영 앱의 JSON 백업 경로를 재현하고 다른 에뮬레이터 프로젝트에서 ID·연결 복원 대조');
+    assert.deepEqual(errors,[]);
+  }finally{
+    if(browser)await browser.close();
+    await Promise.all([env.cleanup(),restored.cleanup()]);
+  }
+}
+
+main().catch(error=>{console.error(error);process.exitCode=1;});

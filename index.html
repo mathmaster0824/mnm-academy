@@ -3021,6 +3021,8 @@ function renderClassDetail(cls){
       <select id="bulkTrackCourseSel" onchange="onBulkTrackCourseChange()"><option value="">① 학년학기 선택</option>${sortedCourses().map(c=>`<option value="${c.id}">${c.name}</option>`).join('')}</select>
       <select id="bulkTrackCategorySel" onchange="onBulkTrackCategoryChange()"><option value="">② 분류 선택</option></select>
       <select id="bulkTrackBundleSel"><option value="">③ 묶음 선택</option></select>
+      <label>시작일(선택) <input id="bulkTrackStartDate" type="date"></label>
+      <label>목표일(선택) <input id="bulkTrackTargetDate" type="date"></label>
       <button class="btn sm gold" onclick="applyBulkTrack('${cls.id}', this)">반 전체 등록</button>
     </div>
   </div>
@@ -3379,13 +3381,30 @@ function renderAddTrackForm(stuId){
     <div class="row" style="gap:4px;margin-bottom:8px;flex-wrap:wrap;">
       ${categories.map(cat=>`<button class="btn sm ${draft.category===cat?'gold':'outline'}" style="font-size:10.5px;padding:3px 8px;" onclick="currentSubState._newTrackDraft['${stuId}'].category='${cat}';render();">${cat}</button>`).join('')}
     </div>
-    ${bundles.length ? `<div style="font-size:10px;color:#8a8674;margin-bottom:4px;">③ ${bundles.length>1?'아래 중 하나를 선택해서 등록하세요 (택1)':'아래 교재를 한번에 등록하세요'}</div>
+    ${bundles.length ? `<div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:6px">
+      <label>시작일(선택) <input type="date" value="${escapeHtml(draft.startDate||'')}" onchange="currentSubState._newTrackDraft['${stuId}'].startDate=this.value"></label>
+      <label>목표일(선택) <input type="date" value="${escapeHtml(draft.targetDate||'')}" onchange="currentSubState._newTrackDraft['${stuId}'].targetDate=this.value"></label>
+    </div><div style="font-size:10px;color:#8a8674;margin-bottom:4px;">③ ${bundles.length>1?'아래 중 하나를 선택해서 등록하세요 (택1)':'아래 교재를 한번에 등록하세요'}</div>
     ${bundles.map((b,i)=>`<button class="btn sm gold" style="width:100%;font-size:11px;padding:6px;margin-bottom:4px;" onclick="confirmAddPresetBundle('${stuId}',${i})">📦 ${b.join(' + ')}</button>`).join('')}` : '<div style="font-size:11px;color:#aaa;">이 분류에 등록된 교재가 없어요.</div>'}
     ` : '<div style="font-size:11px;color:#aaa;">이 학생의 학년 정보가 없어서 교재 목록을 표시할 수 없어요. 학생 정보에서 학년을 먼저 입력해주세요.</div>'}
     <div class="row" style="gap:4px;margin-top:2px;">
       <button class="btn sm outline" style="font-size:10px;padding:3px 8px;" onclick="currentSubState._addingTrack['${stuId}']=false;render();">취소</button>
     </div>
   </div>`;
+}
+function practiceTrackDates(startDate,targetDate){
+  if(startDate&&targetDate&&startDate>targetDate){
+    alert('목표일을 시작일과 같거나 그 이후로 선택해주세요.');
+    return null;
+  }
+  return {...(startDate&&{startDate}),...(targetDate&&{targetDate})};
+}
+function newPracticeTracks(stuId,courseId,bundle,dates){
+  const current=db.practiceProgress[stuId]?.tracks||[];
+  const existing=new Set(current.filter(track=>track.courseId===courseId).map(track=>track.book));
+  return bundle.filter(book=>!existing.has(book)).map(book=>({
+    id:uid('trk'),book,courseId,completedUnits:[],done:false,...dates,
+  }));
 }
 async function confirmAddPresetBundle(stuId, bundleIndex){
   const draft = currentSubState._newTrackDraft[stuId];
@@ -3394,11 +3413,11 @@ async function confirmAddPresetBundle(stuId, bundleIndex){
   const bundles = (BOOK_PRESETS[gradeLevel]||{})[draft.category] || [];
   const bundle = bundles[bundleIndex];
   if(!bundle){ alert('교재 묶음을 찾을 수 없어요.'); return; }
-  const rec = db.practiceProgress[stuId] || {tracks:[]};
-  const existing = new Set((rec.tracks||[]).filter(t=>t.courseId===draft.courseId).map(t=>t.book));
-  const newTracks = bundle.filter(b=>!existing.has(b)).map(b=>({id:uid('trk'), book:b, courseId:draft.courseId, completedUnits:[], done:false}));
+  const dates=practiceTrackDates(draft.startDate,draft.targetDate);
+  if(!dates)return;
+  const newTracks=newPracticeTracks(stuId,draft.courseId,bundle,dates);
   if(!newTracks.length){ alert('이미 이 학년학기에 등록되어 있어요.'); return; }
-  const tracks = [...(rec.tracks||[]), ...newTracks];
+  const tracks = [...(db.practiceProgress[stuId]?.tracks||[]), ...newTracks];
   const ok = await fsSet('practiceProgress', stuId, {tracks});
   if(ok){ currentSubState._addingTrack[stuId] = false; delete currentSubState._newTrackDraft[stuId]; render(); if(typeof window.BTassigned==='function'){try{await window.BTassigned(stuId,newTracks);}catch(e){console.error('완북 트래커 자동 생성 실패',e);}} }
 }
@@ -3818,19 +3837,25 @@ async function applyBulkTrack(clsId, btn){
   const level = courseGradeLevel(courseId);
   const bundle = ((BOOK_PRESETS[level]||{})[category]||[])[Number(bundleIdx)];
   if(!bundle || !bundle.length){ alert('선택한 묶음을 찾을 수 없어요.'); return; }
+  const dates=practiceTrackDates(document.getElementById('bulkTrackStartDate')?.value,
+    document.getElementById('bulkTrackTargetDate')?.value);
+  if(!dates)return;
   const cls = classById(clsId);
   const students = (cls.studentIds||[]).map(studentById).filter(Boolean);
   const original = btn.textContent;
   btn.textContent = '등록 중...'; btn.disabled = true;
   let count = 0;
   for(const s of students){
-    const rec = db.practiceProgress[s.id] || {tracks:[]};
-    const existing = new Set((rec.tracks||[]).filter(t=>t.courseId===courseId).map(t=>t.book));
-    const newTracks = bundle.filter(b=>!existing.has(b)).map(b=>({id:uid('trk'), book:b, courseId, completedUnits:[], done:false}));
+    const newTracks=newPracticeTracks(s.id,courseId,bundle,dates);
     if(newTracks.length){
-      const tracks = [...(rec.tracks||[]), ...newTracks];
-      await fsSet('practiceProgress', s.id, {tracks});
-      count++;
+      const tracks = [...(db.practiceProgress[s.id]?.tracks||[]), ...newTracks];
+      if(await fsSet('practiceProgress',s.id,{tracks})){
+        count++;
+        if(typeof window.BTassigned==='function'){
+          try{await window.BTassigned(s.id,newTracks,{offerSetup:false});}
+          catch(error){console.error('완북 트래커 자동 생성 실패',error);}
+        }
+      }
     }
   }
   btn.textContent = `✅ ${count}명에게 등록됨`;
@@ -12537,7 +12562,9 @@ function renderMonthlyReports(){
 initFirebase();
 </script>
 <script src="pdf-background-import.js?v=2026-11-23-download"></script>
-<script src="book-tracker.js?v=20261126-6"></script>
+<script src="book-tracker-areas.js?v=20261204-approved"></script>
+<script src="book-tracker-print.js?v=20261204-approved"></script>
+<script src="book-tracker.js?v=20261204-approved"></script>
 </body>
 </html>
 

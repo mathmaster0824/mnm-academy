@@ -349,16 +349,55 @@ const check = (name, ok, detail) => { results.push(ok); console.log(`PROBLEM-REP
     console.log('PROBLEM-REPO INFO 정답표 없는 PDF: ' + JSON.stringify(rNo));
     check('정답표 없는 PDF: 문항 3개 저장, 정답은 모두 비어 있음(문제 문장을 정답으로 오인하지 않음)', rNo.n === 3 && rNo.answers.every((x) => !x.a) && rNo.segCalls === 0, JSON.stringify(rNo));
 
-    // 14-5) 실제 파일 선택 입력(<input id=problemPdfAutoInput>)의 onchange 연결로 수집: 함수 직접 호출이 아니라 화면 요소를 통과
+    // 14-5) 실제 파일 선택은 브라우저에서 원본과 페이지를 준비하고 서버 대기열에 등록한다.
     const rInput = await (async () => {
+      const job={id:'fixture-pdf-job',status:'uploading',sourceUploaded:false,uploadedPages:[],donePages:[],failedPages:[],problemCount:0};
+      let original;
+      const routes=url=>url.hostname==='mnm-photo-api.jihagondu.workers.dev' &&
+        (url.pathname==='/health'||url.pathname.startsWith('/pdf-imports'));
+      await page.route(routes,async route=>{
+        const req=route.request(), url=new URL(req.url());
+        const cors={'access-control-allow-origin':'*','access-control-allow-headers':'*','access-control-allow-methods':'*'};
+        if(req.method()==='OPTIONS')return route.fulfill({status:204,headers:cors});
+        const respond=json=>route.fulfill({json,headers:cors});
+        if(url.pathname==='/health')return respond({pdfBackgroundSupported:true,pdfMultipartSupported:true});
+        if(url.pathname==='/pdf-imports'){
+          if(req.method()==='GET')return respond({ok:true,jobs:[job].filter(row=>row.fileName),schedulerReady:true});
+          const {fileName,pageCount}=req.postDataJSON();
+          Object.assign(job,{fileName,pageCount});
+        }else if(url.pathname.endsWith('/source-init')){
+          return respond({ok:true,job:{...job,sourceParts:[]}});
+        }else if(url.pathname.endsWith('/source-part/1')){
+          original=req.postDataBuffer();
+        }else if(url.pathname.endsWith('/source-complete')){
+          job.sourceUploaded=true;
+        }else if(/\/pages\/\d+$/.test(url.pathname)){
+          job.uploadedPages.push(Number(url.pathname.split('/').at(-1)));
+        }else if(url.pathname.endsWith('/start')){
+          job.status='queued';
+        }else{
+          return route.fulfill({status:404,headers:cors});
+        }
+        return respond({ok:true,job});
+      });
       await page.evaluate(() => { session = { mode: 'director' }; problemStore.tab = 'ingest'; currentView = 'problemRepo'; document.getElementById('loginScreen').style.display = 'none'; document.getElementById('appShell').style.display = 'block'; render(); });
-      const w0 = { up: worker.uploads.length };
       const d0 = await page.evaluate(() => Object.keys(window.__store.problemDrafts || {}).length);
-      await page.setInputFiles('#problemPdfAutoInput', path.join(__dirname, 'fixtures', 'sample-cid-ko.pdf'));
-      await page.waitForFunction((d0) => Object.keys(window.__store.problemDrafts || {}).length >= d0 + 3, d0, { timeout: 60000 }); // 수집이 끝나면 화면이 다시 그려져 상태 문구가 지워지므로 저장된 초안 수로 판단
-      return page.evaluate((d0) => ({ status: 'input-onchange', added: Object.keys(window.__store.problemDrafts || {}).length - d0, inputReset: document.getElementById('problemPdfAutoInput').value === '' }), d0);
+      const file=path.join(__dirname,'fixtures','sample-cid-ko.pdf');
+      try{
+        await page.setInputFiles('#problemPdfAutoInput',file);
+        await page.waitForFunction(()=>!pdfBackgroundState.uploading&&
+          (/업로드 완료/.test(pdfBackgroundState.message)||!!pdfBackgroundState.error),null,{timeout:20000});
+        const ui=await page.evaluate(before=>({
+          added:Object.keys(window.__store.problemDrafts||{}).length-before,
+          inputReset:document.getElementById('problemPdfAutoInput').value==='',
+          error:pdfBackgroundState.error,
+        }),d0);
+        return {...ui,job,sourceMatches:!!original&&original.equals(fsx.readFileSync(file))};
+      }finally{await page.unroute(routes);}
     })();
-    check('파일 선택 입력(onchange)으로 수집: 문항 3개 저장, 입력칸은 초기화(같은 파일을 다시 고를 수 있음)', rInput.added === 3 && rInput.inputReset, JSON.stringify(rInput));
+    check('파일 선택으로 원본과 전체 페이지를 준비해 서버 대기열에 등록하고 입력칸 초기화',
+      !rInput.error && rInput.inputReset && rInput.added===0 && rInput.sourceMatches &&
+      rInput.job.sourceUploaded && rInput.job.status==='queued' && rInput.job.uploadedPages.join() === '1,2,3',JSON.stringify(rInput));
 
     // 14-6) 같은 파일을 다시 수집: 이전 초안은 superseded, 이미 저장(status:saved)된 초안은 건드리지 않음
     const rRe = await page.evaluate(async (b64) => {
