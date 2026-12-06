@@ -78,6 +78,7 @@ service cloud.firestore {
     match /courses/{d} { allow read: if isDirector() || isStudent(); allow write: if isDirector(); }
     match /videos/{d} { allow read: if isDirector() || isStudent(); allow write: if isDirector(); }
     match /schoolExams/{d} { allow read: if isDirector() || isStudent(); allow write: if isDirector(); }
+    match /{parent=**}/schoolExamPapers/{paperId} { allow read: if isDirector(); }
     match /solutionPhotos/{d} { allow read: if isDirector() || isStudent(); allow write: if isDirector(); }
     match /weekendSettings/{d} { allow read: if isDirector() || isStudent(); allow write: if isDirector(); }
     match /weekendClasses/{d} { allow read: if isDirector() || isStudent(); allow write: if isDirector(); }

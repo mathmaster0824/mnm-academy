@@ -187,6 +187,24 @@
   }
 
   const api = {
+    async openForExam(studentId,typeIds) {
+      if (!canOpen()) return;
+      goto('typeLearning');
+      await perform(async ()=>{
+        state.loaded=true;
+        setCatalog(await store.currentCatalog());
+        state.studentId=studentId;
+        await loadStudent();
+        const wanted=new Set(typeIds.map(currentId));
+        const records=(state.catalog?.data.records||[]).filter(row=>row.kind==='type'&&wanted.has(row.id));
+        const first=records[0];
+        if (!first) {state.message='연결할 수 있는 현재 승인 TYPE이 없습니다.';return;}
+        chooseCourse(first.courseId);
+        for (const row of records.filter(row=>row.courseId===first.courseId)) state.picks.set(row.id,1);
+        state.typeId=first.id;
+        state.message='시험 답안에 연결된 승인 TYPE '+state.picks.size+'개를 선택했습니다.';
+      });
+    },
     render() {
       if (!canOpen()) return '';
       if (!state.loaded && !state.busy) queueMicrotask(api.refresh);

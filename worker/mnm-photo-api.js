@@ -215,7 +215,7 @@ async function loadProblemImage(payload, env) {
   const key = safeKey(payload.cropKey || payload.imageKey || "") ||
     extractPhotoKey(payload.imageUrl || "");
 
-  if (!key) throw new Error("cropKey is required for private problem analysis");
+  if (!key || key.startsWith('_school-exam-private/')) throw new Error("cropKey is required for private problem analysis");
 
   const object = await env.PHOTOS.get(key);
   if (!object) throw new Error("Problem crop not found in R2");
@@ -614,8 +614,30 @@ const PDF_TICK_KEY = '_pdf-import/scheduler.json';
 const PDF_LOCK_KEY = '_pdf-import/lease.json';
 const pdfJsonOptions = {httpMetadata:{contentType:'application/json'}};
 function pdfPrivateMediaKey(key){
-  return key.startsWith('_pdf-import/') ||
+  return key.startsWith('_pdf-import/') || key.startsWith('_school-exam-private/') ||
     (key.startsWith('mnm/director/pdf-import/')&&!/^mnm\/director\/pdf-import\/[^/]+\/crops\/\d+-\d+\.png$/.test(key));
+}
+async function schoolExamPrivateFile(request,bucket,uid,hash){
+  const reply=(body,status)=>json(body,status,corsHeaders);
+  if(!/^[a-f0-9]{64}$/.test(hash||'')) return reply({ok:false,error:'원본 파일 식별자가 올바르지 않습니다.'},400);
+  const key=`_school-exam-private/${uid}/${hash}`;
+  if(request.method==='GET'){
+    const file=await bucket.get(key);
+    if(!file) return reply({ok:false,error:'보관된 원본을 찾지 못했습니다.'},404);
+    return new Response(file.body,{headers:{...corsHeaders,'Content-Type':file.httpMetadata.contentType,
+      'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Content-Disposition':'attachment'}});
+  }
+  if(request.method!=='POST') return reply({ok:false,error:'지원하지 않는 요청입니다.'},405);
+  let data;
+  try{data=await pdfReadBoundedBody(request,MAX_UPLOAD_BYTES);}catch(_){return reply({ok:false,error:'전송이 중단됐거나 파일이 15MB를 넘었습니다.'},413);}
+  const signature=new TextDecoder('ascii').decode(data.subarray(0,12));
+  const type=signature.startsWith('%PDF-')?'application/pdf':data[0]===255&&data[1]===216&&data[2]===255?'image/jpeg':
+    data[0]===137&&signature.slice(1,8)==='PNG\r\n\x1a\n'?'image/png':
+    signature.startsWith('RIFF')&&signature.slice(8)==='WEBP'?'image/webp':'';
+  if(!type) return reply({ok:false,error:'PDF, JPG, PNG, WebP 파일을 선택하세요.'},415);
+  if(await pdfHash(data)!==hash) return reply({ok:false,error:'전송 파일의 무결성을 확인하지 못했습니다.'},422);
+  const stored=await bucket.put(key,data,{httpMetadata:{contentType:type},onlyIf:{etagDoesNotMatch:'*'}});
+  return reply({ok:true,hash,bytes:data.byteLength,type,reused:!stored},stored?201:200);
 }
 const pdfJobKey = (uid,id) => `${PDF_JOB_ROOT}${uid}/${id}.json`;
 const pdfPublicJob = j => ({id:j.id,fileName:j.fileName,fileHash:j.fileHash,pageCount:j.pageCount,status:j.status,
@@ -665,6 +687,7 @@ async function pdfImportApi(request,env,url,auth){
   const bucket=env.PHOTOS;
   if(!bucket)return json({ok:false,error:'R2 binding PHOTOS is missing'},503,corsHeaders);
   const parts=url.pathname.split('/').filter(Boolean),id=parts[1],action=parts[2];
+  if(id==='exam-files'&&parts.length===3)return schoolExamPrivateFile(request,bucket,auth.uid,action);
   if(id==='covers')return pdfTextbookCover(request,bucket,auth.uid,action,url.searchParams.get('automatic')==='1');
   if(!id&&request.method==='GET'){
     const cursor=url.searchParams.get('cursor')||undefined;

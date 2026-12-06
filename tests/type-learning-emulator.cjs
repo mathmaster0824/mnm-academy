@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const {execFileSync} = require('node:child_process');
 const {readFile} = require('node:fs/promises');
+const {createHash} = require('node:crypto');
 const path = require('node:path');
 const {chromium} = require('playwright');
 const {initializeTestEnvironment,assertFails} = require('@firebase/rules-unit-testing');
@@ -10,6 +11,7 @@ const projectId = 'demo-mnm-type-learning';
 const director = 'synthetic-preview-director';
 const studentId = 'synthetic-student';
 const archive = process.env.MNM_TYPE_PREVIEW_DIR;
+const schoolPdf = process.env.MNM_SCHOOL_EXAM_PDF;
 const output = process.env.MNM_TYPE_PDF_OUTPUT;
 const host = '127.0.0.1';
 const firestorePort = Number(process.env.MNM_TYPE_FIRESTORE_PORT || '18183');
@@ -55,7 +57,7 @@ async function main() {
   const config = JSON.parse(await readFile(path.join(archive,'wrangler.json'),'utf8'));
   assert.equal(config.vars.FIREBASE_PROJECT_ID,projectId);
   const env = await initializeTestEnvironment({projectId,firestore:{host,port:firestorePort,rules}});
-  let browser, tab;
+  let browser, tab, worker;
   const browserErrors = [], authErrors = [];
   let step = 'seed';
   try {
@@ -82,6 +84,20 @@ async function main() {
     const db = env.authenticatedContext(director).firestore();
     const kid = env.authenticatedContext('synthetic-student-auth').firestore();
     const anon = env.unauthenticatedContext().firestore();
+    const configFile = path.join(archive,'wrangler.json');
+    if (schoolPdf) {
+      const {Miniflare} = require('miniflare');
+      worker=new Miniflare({modules:true,scriptPath:path.join(archive,config.main),modulesRoot:archive,
+        compatibilityDate:config.compatibility_date,bindings:config.vars,
+        r2Buckets:Object.fromEntries(config.r2_buckets.map(row=>[row.binding,row.bucket_name])),
+        outboundService:request=>{
+          const url=new URL(request.url);
+          assert.equal(url.origin,'https://firestore.googleapis.com');
+          assert.ok(url.pathname.startsWith('/v1/projects/'+projectId+'/'));
+          return fetch(origin+url.pathname,{headers:request.headers});
+        }});
+      assert.equal(JSON.parse(await readFile(configFile,'utf8')).vars.TEXTBOOK_ARCHIVE_ONLY,'1');
+    }
     browser = await chromium.launch({executablePath:process.env.MNM_CHROMIUM||'/usr/bin/chromium',headless:true,
       args:['--no-sandbox','--disable-dev-shm-usage']});
     tab = await browser.newPage({serviceWorkers:'block', viewport:{width:1200,height:860}});
@@ -92,6 +108,17 @@ async function main() {
     await tab.route('**/*',async route=>{
       const url = new URL(route.request().url());
       const file = path.basename(url.pathname) || 'index.html';
+      if (worker&&url.origin===origin&&url.pathname.startsWith('/pdf-imports/exam-files/')) {
+        const request=route.request();
+        const response=await worker.dispatchFetch(url.href,{method:request.method(),headers:await request.allHeaders(),body:request.postDataBuffer()||undefined});
+        return route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:Buffer.from(await response.arrayBuffer())});
+      }
+      if (schoolPdf&&url.hostname==='cdnjs.cloudflare.com'&&/^pdf(?:\.worker)?\.min\.mjs$/.test(file)) {
+        return route.fulfill({path:path.join(process.env.PDFJS_DIST_DIR,file),contentType:'application/javascript',headers:{'Access-Control-Allow-Origin':'*'}});
+      }
+      if (schoolPdf&&url.hostname==='cdn.jsdelivr.net'&&url.pathname.includes('/cmaps/')) {
+        return route.fulfill({path:path.join(process.env.PDFJS_DIST_DIR,'..','cmaps',file),contentType:'application/octet-stream',headers:{'Access-Control-Allow-Origin':'*'}});
+      }
       if (url.origin===origin && (url.pathname==='/' || /^\/[\w.-]+\.(js|css|png)$/.test(url.pathname))) {
         const asset = path.join(archive,'public',file);
         if (file!=='index.html') return route.fulfill({path:asset});
@@ -369,15 +396,23 @@ async function main() {
       assert.deepEqual((await db.doc('practiceProgress/'+studentId).get()).data(),oldProgress);
       pass('변형 검수 전 비공개, 승인 후 원본 연결·정답 분리, 수동 변형 대기, 기존 기록 보존');
     }
+    if (schoolPdf) {
+      step='school exam directory and private archive';
+      await require('./helpers/school-exam-flow.cjs')({tab,browser,db,kid,anon,worker,origin,pdf:schoolPdf,studentId,pass,output});
+      assert.deepEqual(browserErrors,[]);
+    }
   } catch(error) {
     console.error('Browser diagnostic',browserErrors,authErrors,await tab?.evaluate(()=>({
       loading:document.getElementById('loadingScreen')?.textContent.trim(),
+      school:document.getElementById('school-exam-analysis')?.innerText.slice(0,1100),
+      schoolDialog:document.getElementById('se-dialog')?.innerText.slice(0,850),
       status:document.querySelector('#type-learning [role=status]')?.textContent,
       loginError:document.getElementById('pwErr')?.textContent
     })).catch(()=>null));
     throw new Error('Failed at '+step,{cause:error});
   } finally {
     await browser?.close();
+    await worker?.dispose();
     await env.cleanup();
   }
 }

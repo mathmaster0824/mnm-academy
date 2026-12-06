@@ -1069,6 +1069,7 @@ async function logout(){
   loadedViewData.clear();
   const wasStudent = session && session.mode==='student';
   clearTextbookShelf();
+  window.schoolExamAnalysis?.reset();
   session = null;
   try{ localStorage.removeItem('mnm_session'); }catch(e){}
   document.getElementById('appShell').style.display='none';
@@ -1300,6 +1301,7 @@ const DIRECTOR_NAV = [
   {id:'solutionLib', label:'해설 보관함', icon:'🗂️', group:'자료'},
   {id:'videolib', label:'영상 보관함', icon:'🎬', group:'자료'},
   {id:'schoolExams', label:'내신 성적', icon:'🏫', group:'기록 · 보고'},
+  {id:'schoolAnalysis', label:'내신분석소', icon:'▤', group:'기록 · 보고'},
   {id:'feedback', label:'학부모 학습안내', icon:'📨', group:'기록 · 보고'},
   {id:'yeopjeon', label:'엽전', icon:'🪙', group:'기록 · 보고'},
   {id:'monthlyReport', label:'월말 리포트', icon:'🗓️', group:'기록 · 보고'},
@@ -1351,6 +1353,7 @@ function attachDirectorViewListeners(v){
   if(v==='schoolExams' || v==='students' || v==='feedback'){
     addArray('schoolExams'); addMap('schoolScores'); addArray('feedbacks');
   }
+  if(v==='schoolAnalysis') addArray('schoolExams');
 }
 function goto(v){ currentView=v; currentSubState={}; attachDirectorViewListeners(v); buildNav(); render(); toggleSidebar(false); }
 /* ---------------- 뒤로가기(브라우저 방문 기록) ---------------- */
@@ -2268,6 +2271,7 @@ function renderInner(){
       case 'students': html+=renderStudents(); break;
       case 'kmmMakeup': html+=renderKmmMakeup(); break;
       case 'schoolExams': html+=renderSchoolExams(); break;
+      case 'schoolAnalysis': html+=window.schoolExamAnalysis?.render() || ''; break;
       case 'weekendStudy': html+=renderWeekendStudyAdmin(); break;
       case 'stadAdmin': html+=renderStadAdmin(); break;
       case 'hwreview': html+=renderHomeworkReview(); break;
@@ -7923,7 +7927,7 @@ function renderSchoolExamHistoryTable(stuId, emptyText='등록된 내신 성적�
           <td>${fmtDate(r.date)}</td>
           <td><b>${r.examName||'-'}</b><br><span style="font-size:11px;color:#8a8674;">${r.school}${r.grade?` · ${r.grade}학년`:''}</span></td>
           <td>${r.range||'-'}</td>
-          <td><b>${r.score}</b>점</td>
+          <td><b>${r.score}</b>점${session?.mode==='director'&&window.schoolExamAnalysis?`<br><button type="button" class="btn sm outline" data-se-student="${escapeHtml(stuId)}" data-se-schedule="${escapeHtml(r.examId)}">시험 평가</button>`:''}</td>
         </tr>`).join('')}
     </table>`;
 }
@@ -12809,6 +12813,11 @@ initFirebase();
 <script src="book-tracker-areas.js"></script>
 <script src="book-tracker-print.js?v=20261203-vertical"></script>
 <script src="book-tracker.js?v=20261203-vertical"></script>
+<link rel="stylesheet" href="preview/school-exam.css">
+<script src="preview/school-exam-core.js"></script>
+<script src="preview/school-exam-store.js"></script>
+<script src="preview/school-exam-print.js"></script>
+<script src="preview/school-exam-page.js"></script>
 </body>
 </html>
 

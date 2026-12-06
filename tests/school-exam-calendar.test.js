@@ -5,13 +5,18 @@ const STUB = require('./helpers/firestore-stub.js');
 const results = [];
 const check = (n, ok, d) => { results.push(!!ok); console.log(`SCHOOL-EXAM ${ok ? '✔' : '✖'} ${n}${ok ? '' : ' ← ' + (d || '')}`); };
 (async () => {
-  const browser = await chromium.launch({ args: ['--no-sandbox'] });
+  const browser = await chromium.launch({ args: ['--no-sandbox'], ...(process.env.MNM_CHROMIUM?{executablePath:process.env.MNM_CHROMIUM}:{}) });
   try {
     const page = await browser.newPage();
     const errs = []; page.on('pageerror', e => errs.push(e.message));
     await page.route(/firebasejs/, r => r.fulfill({ contentType: 'application/javascript', body: STUB }));
     await page.route(/^https?:/, r => { if (r.request().url().includes('firebasejs')) return r.fallback(); r.abort(); });
-    await page.goto('file://' + path.join(__dirname, '..', 'index.html'));
+    const localApp='http://localhost:19896';
+    await page.route(localApp+'/**',route=>{
+      const filename=new URL(route.request().url()).pathname;
+      return route.fulfill({path:path.join(__dirname,'..',filename)});
+    });
+    await page.goto(localApp+'/index.html');
     await page.waitForTimeout(600);
     const r = await page.evaluate(async () => {
       const o = {};

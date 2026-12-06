@@ -14,7 +14,8 @@ const previewAssets = new Set(['book-tracker.js','book-tracker-areas.js','book-t
   'textbook-shelf.js','textbook-catalog.js','pdf-background-import.js']);
 const typeLearningScripts = ['type-learning-core.js','type-learning-store.js','type-learning-page.js'];
 const examIntegrationScripts = ['exam-integration-core.js','exam-integration-store.js','exam-integration-page.js'];
-const previewScripts = [...typeLearningScripts,...examIntegrationScripts];
+const schoolExamScripts = ['school-exam-core.js','school-exam-store.js','school-exam-print.js','school-exam-page.js'];
+const previewScripts = [...typeLearningScripts,...examIntegrationScripts,...schoolExamScripts];
 const storageName = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
 const webFields = ['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId', 'measurementId'];
 const run = promisify(execFile);
@@ -48,6 +49,7 @@ async function build(configPath, outputPath) {
     /function renderAddTrackForm\(stuId\)\{[\s\S]*?(?=async function toggleTrackUnit\()/,
     /async function applyBulkTrack\(clsId, btn\)\{[\s\S]*?(?=async function applyBulk\()/,
     /function startNewExamMaker\(\)\{[\s\S]*?(?=function printExamPaper\()/,
+    /function renderSchoolExamHistoryTable\(stuId,[\s\S]*?(?=function normalizeSchoolExamDate\()/,
     /function (?:problemPdfExamRegionTop\(plan,label\)\{[\s\S]*?\nfunction )?problemPdfBuildRegions\(plans\)\{[\s\S]*?(?=function problemPdfConceptExamples\()/,
     /async function problemPdfPagePlan\(page,pageNo\)\{[\s\S]*?(?=async function problemPdfPlanDocument\()/,
     /function problemPdfGroupAnswerRows\(items\)\{[\s\S]*?(?=\/\/ 한 칸의 답이 여러 text item)/,
@@ -104,7 +106,11 @@ async function build(configPath, outputPath) {
     .replace(navAnchor, `  {id:'typeLearning', label:'유형별 학습완성도', icon:'🚦', group:'자료'},\n${navAnchor}`)
     .replace(viewAnchor, `      case 'typeLearning': html+=window.typeLearningPage?.render() || ''; break;\n${viewAnchor}`)
     .replace(examView, "      case 'examMaker': html+=renderExamMaker()+(window.examIntegration?.render() || ''); break;")
-    .replace('</head>', '<link rel="stylesheet" href="type-learning.css">\n<link rel="stylesheet" href="exam-integration.css">\n</head>')
+    .replace(/(  \{id:'schoolExams',[^\n]+\n)/, "$1  {id:'schoolAnalysis', label:'내신분석소', icon:'▤', group:'기록 · 보고'},\n")
+    .replace("      case 'schoolExams': html+=renderSchoolExams(); break;", "      case 'schoolExams': html+=renderSchoolExams(); break;\n      case 'schoolAnalysis': html+=window.schoolExamAnalysis?.render() || ''; break;")
+    .replace(/(  if\(v==='schoolExams' \|\| v==='students' \|\| v==='feedback'\)\{[^}]+\n  \})/, "$1\n  if(v==='schoolAnalysis') addArray('schoolExams');")
+    .replace(/(async function logout\(\)\{)/, '$1\n  window.schoolExamAnalysis?.reset();')
+    .replace('</head>', '<link rel="stylesheet" href="type-learning.css">\n<link rel="stylesheet" href="exam-integration.css">\n<link rel="stylesheet" href="school-exam.css">\n</head>')
     .replace(/<\/body>\s*<\/html>\s*$/, end =>
       previewScripts.map(file=>`<script src="${file}"></script>`).join('\n')+'\n'+end);
   const workerSource = workerBuffer.toString();
@@ -121,7 +127,7 @@ async function build(configPath, outputPath) {
   const pinnedRules = rulesBuffer.toString().replaceAll(productionUid, directorUid);
   if (!pinnedRules.includes(fallbackRule)) throw new Error('The preview Firestore fallback rule has changed.');
   const previewTypeRules = readFileSync(resolve(repo,'preview/type-learning.rules'),'utf8');
-  const rules = pinnedRules.replace(fallbackRule, () => previewTypeRules +
+  const rules = pinnedRules.replace(fallbackRule, () => "    match /{parent=**}/schoolExamPapers/{paperId} { allow read: if isDirector(); }\n" + previewTypeRules +
     fallbackRule.replace('if isDirector();', "if coll != 'typeLearningPreview' && isDirector();"));
   const wrapper = `import archive from './mnm-photo-api.mjs';
 
@@ -174,7 +180,7 @@ export default {
   const assetFiles = await Promise.all([...new Set([...assets, 'thumb_base.png'])].map(async file =>
     [`public/${file}`, previewScripts.includes(file) ? readFileSync(resolve(repo,'preview',file)) :
       previewAssets.has(file) ? readFileSync(resolve(repo,file)) : await source(file)]));
-  for (const file of ['type-learning.css','exam-integration.css']) {
+  for (const file of ['type-learning.css','exam-integration.css','school-exam.css']) {
     assetFiles.push([`public/${file}`,readFileSync(resolve(repo,'preview',file))]);
   }
   mkdirSync(output);

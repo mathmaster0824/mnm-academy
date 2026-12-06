@@ -1,0 +1,59 @@
+#school-exam-analysis,.se-dialog{--se-deep:#204738;--se-text:#202b25;--se-faint:#edf2eb;--se-line:#d8e0d6;color:var(--se-text)}
+.se-top,.se-toolbar,.se-dialog-top{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.se-top,.se-dialog-top{justify-content:space-between}
+.se-top h1,.se-dialog-top h2{color:var(--se-deep);margin:0}
+.se-tabs{display:flex;background:#e8eee7;padding:4px;gap:3px;border-radius:9px}
+.se-tabs button{border:0;background:transparent;min-height:38px;padding:5px 14px;color:#365140;border-radius:6px}
+.se-tabs button[aria-selected=true]{background:#fff;color:var(--se-deep);font-weight:700;box-shadow:0 1px 2px #2342}
+.se-toolbar{margin:12px 0}.se-fields{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap}
+.se-fields label,.se-editor label,.se-note-grid label{display:grid;gap:4px;font-size:12px;font-weight:650}
+.se-fields select,.se-fields input,.se-editor select,.se-editor textarea,.se-dialog input:not([type=checkbox]),.se-dialog textarea,.se-dialog select{
+  color:#202b25;min-height:34px;border:1px solid #c8d6c9;border-radius:6px;padding:5px 8px;background:#fff;max-width:100%
+}
+.se-school-strip{display:grid;grid-auto-columns:minmax(230px,1fr);grid-auto-flow:column;gap:12px;overflow-x:auto;padding-bottom:14px;scroll-snap-type:x proximity}
+.se-school{background:#fff;border:1px solid var(--se-line);border-radius:11px;min-width:0;padding:14px;scroll-snap-align:start}
+.se-school h2,.se-grade h3,.se-dialog h3{font-size:15px;margin:0;font-family:inherit}
+.se-school h2{font-size:19px;color:var(--se-deep);margin:2px 0 12px}
+.se-school-level,.se-context,.se-note{color:#54675a;font-size:12px}
+.se-grade{padding:10px 0 6px;border-top:1px solid var(--se-line)}
+.se-grade-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;background:var(--se-faint);padding:6px 7px;border-radius:5px}
+.se-grade-heading span{font-size:11px;color:#506457}
+.se-grade ul,.se-archive,.se-originals,.se-pages{list-style:none;padding:0;margin:6px 0}
+.se-grade li,.se-originals li,.se-archive li{display:flex;align-items:center;gap:8px;justify-content:space-between;border-bottom:1px solid #eef1ec;padding:6px 1px}
+.se-grade li button:first-child{text-align:left;overflow-wrap:anywhere;min-width:0}
+.se-link{border:0;background:none;color:inherit;font-weight:650;padding:3px 0;font-size:inherit}
+.se-link:hover,.se-link:focus-visible{text-decoration:underline}
+.se-add{color:#305e45;font-size:12px;margin:3px 0}
+.se-camera{display:flex;align-items:center;gap:4px;border:1px solid currentColor;border-radius:6px;padding:4px 5px;white-space:nowrap}
+.se-camera small{font-size:10px}.se-badge{font-size:11px;border-radius:5px;font-weight:650;padding:3px 7px;display:inline-block}
+.se-badge-empty{background:#eff2ef;color:#525d54}.se-badge-stored{background:#e3f0fd;color:#154e83}
+.se-badge-processing{background:#fff5bd;color:#684f05}.se-badge-review{background:#ffebd4;color:#813d0e}
+.se-badge-approved{background:#e1f4e8;color:#1e6040}.se-badge-error{background:#fae2e0;color:#8d2928}
+.se-filterbar{display:flex;align-items:flex-start;flex-wrap:wrap;gap:6px}
+.se-filter,.se-add-paper,.se-editor{background:white;border:1px solid var(--se-line);border-radius:7px;padding:7px 10px}
+.se-filter summary,.se-add-paper summary,.se-editor summary{cursor:pointer;font-weight:650}
+.se-filter label{display:block;max-width:230px;overflow-wrap:anywhere;font-size:12px;margin-top:5px}
+.se-archive{background:#fff;border-radius:8px;padding:0 12px}
+.se-archive li{justify-content:flex-start;padding:9px 0}.se-archive li>div{flex:1}
+.se-archive p{font-size:12px;color:#54675a;margin:0}
+.se-empty{background:#fff;padding:15px;border:1px solid var(--se-line);border-radius:8px;color:#4f6054}
+.se-message{color:#345846;font-size:13px}.se-message:empty{display:none}.se-error{color:#842a2a;border:1px solid #e0b3ae;padding:8px;border-radius:6px}
+.se-dialog{border:1px solid #bfcfc1;border-radius:12px;max-height:90vh;width:min(900px,calc(100% - 24px));max-width:none;padding:0;background:#fff}
+.se-dialog::backdrop{background:#17271dc4}.se-dialog-in{padding:18px}.se-dialog-top{border-bottom:1px solid var(--se-line);padding-bottom:8px}
+.se-dialog .btn{font-size:12px;min-height:32px}.se-context{margin:8px 0 11px}
+.se-pages{counter-reset:se-page}.se-pages li{display:flex;gap:5px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--se-line);padding:6px 0;counter-increment:se-page}
+.se-pages li:before{content:counter(se-page) '쪽';font-size:11px;color:#51665a;min-width:28px}
+.se-pages li>div{flex:1;min-width:120px;overflow-wrap:anywhere}.se-pages small{display:block;font-size:10px;color:#54675a}
+.se-preview{background:#eef2ec;overflow:auto;max-height:400px;text-align:center;border-radius:6px}
+.se-preview img{max-width:100%;max-height:390px;object-fit:contain;padding:7px}
+.se-metrics,.se-summary,.se-note-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin:10px 0}
+.se-metrics>div,.se-summary>div{background:var(--se-faint);padding:9px 10px;border-radius:6px}
+.se-metrics>div>span:first-child{display:block;font-size:11px;color:#4d6655}.se-metrics strong{font-size:17px}
+.se-summary p{font-size:12px;white-space:pre-wrap;margin:6px 0 1px;overflow-wrap:anywhere}
+.se-six{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}.se-table{overflow-x:auto}.se-table th,.se-table td{min-width:62px}
+.se-table input[data-earned]{width:72px}.se-note-grid textarea{width:100%;resize:vertical}
+.se-steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:6px;padding-left:0;list-style-position:inside;margin:12px 0}
+.se-steps li{background:var(--se-faint);border-radius:6px;padding:8px;font-size:12px}.se-steps li span{display:block;color:#4e6557;margin:3px 0 0}
+.se-add-paper,.se-editor{margin:8px 0}.se-add-paper form,.se-editor form{margin:9px 0}.se-check{margin:8px 0!important;display:flex!important;align-items:center}
+.se-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media(max-width:640px){.se-school-strip{grid-auto-columns:minmax(206px,76vw)}.se-camera small{max-width:65px;text-overflow:ellipsis;overflow:hidden}.se-dialog-in{padding:12px}}
