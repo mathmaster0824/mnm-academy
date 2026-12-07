@@ -55,7 +55,13 @@ async function main(){
       assert.equal(front.length,records.length);
       assert.equal(screen.counts[4]+screen.counts[6],records.length);
       assert.equal(layout.length,screen.sheets);
+      assert.equal(screen.papers,layout.filter(sheet=>sheet.side==='front').length);
       assert.ok(layout.every(sheet=>Math.abs(sheet.width-297)<0.03&&Math.abs(sheet.height-210)<0.03));
+      for(const sheet of layout){
+        const sorted=sheet.cards.toSorted((a,b)=>a.x-b.x);
+        assert.ok(sorted.every((card,i)=>card.x>=8.45&&card.x+card.width<=288.55&&
+          (!i||card.x-sorted[i-1].x-sorted[i-1].width>=3.95)));
+      }
       if(screen.duplexCards){
         assert.equal(back.length,records.length);
         for(let i=0;i<layout.length;i+=2){
@@ -88,7 +94,7 @@ async function main(){
       const info=execFileSync('pdfinfo',[file],{encoding:'utf8'});
       assert.match(info,new RegExp('Pages:\\s+'+screen.sheets+'\\b'));
       assert.match(info,/Page size:\s+84[12][.\d]* x 59[45][.\d]* pts/);
-      const text=execFileSync('pdftotext',[file,'-'],{encoding:'utf8'});
+      const text=execFileSync('pdftotext',['-raw',file,'-'],{encoding:'utf8'});
       assert.ok(text.replace(/\s/g,'').includes(records[0].book.replace(/\s/g,'')));
       assert.ok(!text.includes('실제 크기(100%)'));
       console.log(JSON.stringify({name,sheets:screen.sheets,physical:screen.counts,duplex:screen.duplexCards,file}));
@@ -104,12 +110,17 @@ async function main(){
       areaId:'test-print-'+i,unitId:'test-unit-'+Math.floor(i/8),
     }));
     const dense={...sixCards([])[0],book:'긴 영역 인쇄 시험',rows:long};
-    assert.equal((await verify('mixed-duplex-sheets',[...sixCards(rows.slice(0,8)),dense])).duplexCards,1);
+    const mixed=await verify('mixed-duplex-sheets',[...sixCards(rows.slice(0,8)),dense]);
+    assert.deepEqual([mixed.papers,mixed.sheets,mixed.duplexCards],[2,4,1]);
+    assert.deepEqual(mixed.counts,{4:1,6:6});
+    const fullSheet=await verify('mixed-single-sheet',[dense,{...dense,rows},...sixCards(rows.slice(0,8)).slice(0,3)]);
+    assert.deepEqual([fullSheet.papers,fullSheet.sheets,fullSheet.duplexCards],[1,2,1]);
+    assert.deepEqual(fullSheet.counts,{4:2,6:3});
     if(courses.length>1){
       assert.equal(courses.length,17);
       assert.equal(courses.reduce((n,course)=>n+course.rows.length,0),519);
       const catalog=await verify('all-17-courses',courses.map(course=>({...course,book:'검증용 교재 '+course.courseName,student:'검증용 학생'})));
-      assert.equal(catalog.counts[4],17);
+      assert.ok(catalog.papers<=5);
     }
     await assert.rejects(page.evaluate(record=>bookTrackerPrint.render(document,[record]),{
       ...dense,rows:[...long,...long,...long],
