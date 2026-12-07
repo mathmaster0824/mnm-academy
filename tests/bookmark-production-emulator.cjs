@@ -53,7 +53,7 @@ async function openApp(browser) {
       catch(error){if(error.code!=='ENOENT')throw error;}
     }
     if(url.hostname==='www.gstatic.com'&&file.startsWith('firebase-')){
-      const body=file==='firebase-auth-compat.js'?'firebase.auth=()=>({onAuthStateChanged:()=>()=>{}});':
+      const body=file==='firebase-auth-compat.js'?'firebase.auth=()=>({currentUser:{uid:'+JSON.stringify(ownerUid)+'},onAuthStateChanged:()=>()=>{}});':
         await fs.readFile(path.join(firebaseDir,file),'utf8');
       return route.fulfill({contentType:'application/javascript',body});
     }
@@ -342,6 +342,82 @@ async function main() {
     assert.deepEqual((await owner.doc('practiceProgress/'+studentB).get()).data(),afterAssign);
     assert.deepEqual((await tracker()).cards,afterAssignCards);
     pass('교재 추가의 등록·인쇄와 같은 묶음 재시도에서 기존 진도·카드 ID 보존');
+
+    const openClass=id=>page.evaluate(classId=>{currentSubState.classId=classId;render();},id);
+    const queue=page.locator('#btPrintQueue');
+    const countButton=n=>queue.getByRole('button',{name:'인쇄 대기함 '+n+'건',exact:true});
+    const addExisting=page.locator('button[onclick$=",true)"]').filter({hasText:'인쇄 대기함에 담기'});
+    const legacyButton=addExisting.and(page.locator('button[onclick*="old-manual"]'));
+    await legacyButton.click();
+    await countButton(1).waitFor();
+    await legacyButton.click();
+    await queue.getByText('이미 담긴 항목 1건.',{exact:false}).waitFor();
+    await openClass(classB);
+    await addExisting.and(page.locator('button[onclick*="'+individual.id+'"]')).click();
+    await countButton(2).waitFor();
+    await page.reload();
+    await refresh(page,'classes');
+    await openClass(classB);
+    await countButton(2).click();
+    assert.equal(await queue.getByRole('checkbox').count(),2);
+    assert.equal(await queue.getByText(/합성학생 0 .*연산책/).count(),1);
+    assert.equal(await queue.getByText(/합성학생 1 .*고쟁이/).count(),1);
+    pass('다른 반·학생·교재의 대기함 공유, 새로고침 보존, 중복 방지');
+
+    await queue.getByRole('checkbox',{name:/합성학생 0 .*연산책/}).check();
+    const canceled=await popupFor(page,()=>queue.getByRole('button',{name:'선택 인쇄',exact:true}).click());
+    assert.deepEqual(await canceled.locator('.bt-card h2').allTextContents(),['연산책']);
+    await canceled.evaluate(()=>{window.print=()=>window.dispatchEvent(new Event('afterprint'));});
+    await canceled.getByRole('button',{name:'인쇄 / PDF 저장'}).click();
+    assert.equal(await canceled.getByRole('checkbox').isChecked(),false);
+    await canceled.close();
+    await countButton(2).waitFor();
+    pass('선택 미리보기 및 브라우저 인쇄 대화상자 취소 이후 대기 건수 유지');
+
+    const whole=await popupFor(page,()=>queue.getByRole('button',{name:'전체 인쇄',exact:true}).click());
+    assert.equal(await whole.locator('.bt-card[data-side="front"]').count(),2);
+    await whole.evaluate(()=>{window.print=()=>window.dispatchEvent(new Event('afterprint'));});
+    await whole.getByRole('button',{name:'인쇄 / PDF 저장'}).click();
+    await whole.getByRole('checkbox',{name:/합성학생 0 .*연산책/}).check();
+    await whole.getByRole('button',{name:'인쇄 완료 처리'}).click();
+    await countButton(1).waitFor();
+    await whole.getByText('1건의 인쇄 완료를 확인했습니다.').waitFor();
+    await whole.close();
+    assert.equal(await queue.getByText(/합성학생 1 .*고쟁이/).count(),1);
+    const stale=await popupFor(page,()=>queue.getByRole('button',{name:'전체 인쇄',exact:true}).click());
+    await stale.evaluate(()=>{window.print=()=>{};});
+    await stale.getByRole('button',{name:'인쇄 / PDF 저장'}).click();
+    await queue.getByRole('button',{name:'대기함에서 삭제'}).click();
+    await countButton(0).waitFor();
+    await addExisting.and(page.locator('button[onclick*="'+individual.id+'"]')).click();
+    await countButton(1).waitFor();
+    await stale.getByRole('checkbox').check();
+    await stale.getByRole('button',{name:'인쇄 완료 처리'}).click();
+    await stale.getByText('0건의 인쇄 완료를 확인했습니다.').waitFor();
+    await countButton(1).waitFor();
+    await stale.close();
+    await queue.getByRole('button',{name:'대기함에서 삭제'}).click();
+    await countButton(0).waitFor();
+    assert.deepEqual((await tracker()).cards,afterAssignCards);
+    assert.deepEqual((await owner.doc('practiceProgress/'+studentA).get()).data(),progA);
+    assert.deepEqual((await owner.doc('practiceProgress/'+studentB).get()).data(),afterAssign);
+    pass('실제 완료 확인 항목만 제거, 오래된 창은 다시 담은 항목 보호, 수동 삭제 후 카드·진도 보존');
+
+    await page.evaluate(({studentC,courseId})=>{
+      currentSubState._newTrackDraft={[studentC]:{courseId,category:'1회독'}};
+      currentSubState._addingTrack={[studentC]:true};
+      render();
+    },{studentC,courseId});
+    await page.getByRole('button',{name:'등록하고 대기함에 담기',exact:true}).click();
+    await countButton(3).waitFor();
+    const studentCTracks=(await owner.doc('practiceProgress/'+studentC).get()).data().tracks;
+    assert.equal(studentCTracks.length,3);
+    assert.deepEqual(studentCTracks.map(track=>track.book),['개념책','익힘책','연산책']);
+    const registered=(await tracker()).cards;
+    assert.ok(studentCTracks.every(track=>registered['track_'+track.id].bookmarkVersionId===version));
+    await page.evaluate(()=>{session={mode:'student',studentId:'release-student-c'};goto('studentHomework');});
+    assert.equal(await queue.count(),0);
+    pass('교재 추가와 대기함 담기 동시 수행 및 학생 화면 대기함 비노출');
     assert.deepEqual(errors,[]);
   }finally{
     if(browser)await browser.close();

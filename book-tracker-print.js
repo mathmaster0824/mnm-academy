@@ -1,13 +1,15 @@
 const bookTrackerPrint = (() => {
-  const four = {width:67,columns:5,capacity:4};
-  const six = {width:130/3,columns:3,capacity:6};
+  const slot=71/3, gap=4;
+  const four = {width:3*slot-gap,columns:5,capacity:4,slots:3};
+  const six = {width:2*slot-gap,columns:3,capacity:6,slots:2};
   const compoundBreaks = new Map([['소인수분해',3],['최대공약수',2],['최소공배수',2],['일차방정식',2]]);
   const sheetCss = `
     @page{size:A4 landscape;margin:0}
     body{margin:0;background:#eeede7;color:#243347;font:14px system-ui;-webkit-text-size-adjust:100%;text-size-adjust:100%}
     .bt-print-controls{padding:12px 20px}.bt-print-controls button{font:inherit;padding:6px 12px}
-    .bt-paper{display:grid;align-content:start;box-sizing:border-box;gap:4mm;width:297mm;height:210mm;
-      padding:7.5mm 8.5mm;background:white;margin:0 auto 10px;break-after:page;break-inside:avoid}
+    .bt-paper{position:relative;box-sizing:border-box;width:297mm;height:210mm;
+      background:white;margin:0 auto 10px;break-after:page;break-inside:avoid}
+    .bt-paper>.bt-card{position:absolute;top:7.5mm}
     .bt-paper:last-child{break-after:auto}
     .bt-card{box-sizing:border-box;height:195mm;border:.3mm solid var(--ink);padding:3mm var(--inner-pad);
       background:white;color:#243347;font:8pt/1.22 "Noto Sans CJK KR","Malgun Gothic",sans-serif;
@@ -153,55 +155,66 @@ const bookTrackerPrint = (() => {
     await doc.fonts.ready;
     try{
       if(!sample)throw new Error('출력할 카드 또는 학습 영역을 선택하세요.');
-      // Keep the same dimensions throughout a batch. Prefer a single face over a narrower card.
-      const format=records.length>four.capacity &&
-        records.every((record,i)=>fitted(card(doc,record,six,numbered[i],'front'))) ? six : four;
       function newSheet(side){
         const sheet=element(doc,'div','','bt-paper');
-        sheet.dataset.capacity=format.capacity;
         sheet.dataset.side=side;
-        sheet.style.gridTemplateColumns='repeat('+format.capacity+','+format.width+'mm)';
         sheets.append(sheet);
         return sheet;
       }
       const cards=records.map((record,i)=>{
         const rows=numbered[i];
-        const complete=card(doc,record,format,rows,'front');
-        if(fitted(complete))return {front:complete};
+        if(records.length>four.capacity){
+          const narrow=card(doc,record,six,rows,'front');
+          if(fitted(narrow))return {index:i,format:six,front:narrow};
+        }
+        const complete=card(doc,record,four,rows,'front');
+        if(fitted(complete))return {index:i,format:four,front:complete};
         let low=0, high=rows.length-1;
         while(low<high){
           const split=Math.ceil((low+high)/2);
-          if(fitted(card(doc,record,format,rows.slice(0,split),'front')))low=split;
+          if(fitted(card(doc,record,four,rows.slice(0,split),'front')))low=split;
           else high=split-1;
         }
-        const front=card(doc,record,format,rows.slice(0,low),'front');
-        const back=card(doc,record,format,rows.slice(low),'back');
+        const front=card(doc,record,four,rows.slice(0,low),'front');
+        const back=card(doc,record,four,rows.slice(low),'back');
         if(!low||!fitted(back))throw new Error('「'+record.book+'」의 영역이 책갈피 한 장의 양면에 들어가지 않습니다.');
-        return {front,back};
+        return {index:i,format:four,front,back};
       });
-      const duplexCards=cards.filter(card=>card.back).length;
-      for(let start=0;start<cards.length;start+=format.capacity){
+      const duplex=cards.filter(card=>card.back);
+      const wide=cards.filter(card=>!card.back&&card.format===four);
+      const narrow=cards.filter(card=>card.format===six);
+      // Four wide cards or six narrow cards fill 12 slots. Packing the wide cards
+      // first (duplex before simplex) leaves at most one odd slot in the batch.
+      const bundles=[];
+      let used=0;
+      for(const item of [...duplex,...wide,...narrow]){
+        if(!bundles.length||used+item.format.slots>12){bundles.push([]);used=0;}
+        bundles.at(-1).push({item,offset:used});
+        used+=item.format.slots;
+      }
+      for(const bundle of bundles){
         const frontSheet=newSheet('front');
-        const backSheet=duplexCards?newSheet('back'):null;
-        cards.slice(start,start+format.capacity).forEach(({front,back},column)=>{
-          front.dataset.cardIndex=String(start+column);
-          front.style.gridArea='1 / '+(column+1);
+        const backSheet=duplex.length?newSheet('back'):null;
+        for(const {item:{index,format,front,back},offset} of bundle){
+          front.dataset.cardIndex=String(index);
+          const left=8.5+offset*slot;
+          front.style.left=left+'mm';
           frontSheet.append(front);
-          if(!backSheet)return;
+          if(!backSheet)continue;
           const reverse=back||element(doc,'article','','bt-card bt-blank-back');
           reverse.dataset.side='back';
           reverse.dataset.cardIndex=front.dataset.cardIndex;
           reverse.style.width=format.width+'mm';
-          // A4 가로 짧은 쪽으로 뒤집을 때 뒷면의 열이 좌우로 반전된다.
-          reverse.style.gridArea='1 / '+(format.capacity-column);
+          // A4 가로에서 짧은 쪽으로 넘기면 한 장 안에서 좌우 좌표가 반전된다.
+          reverse.style.left=297-left-format.width+'mm';
           backSheet.append(reverse);
-        });
+        }
       }
-      status.textContent='책갈피 '+cards.length+'장 · A4 가로 '+sheets.childElementCount+'쪽 · 한 면에 '+format.capacity+
-        '개 배치 · 10mm 스티커 · 실제 크기(100%)'+(duplexCards?' · 양면 인쇄: 짧은 쪽으로 넘김':' · 단면 인쇄');
+      status.textContent='책갈피 '+cards.length+'장 · A4 용지 '+bundles.length+'장 · PDF '+sheets.childElementCount+
+        '쪽 · 10mm 스티커 · 실제 크기(100%)'+(duplex.length?' · A4 가로 양면 인쇄: 짧은 쪽으로 넘김':' · A4 가로 단면 인쇄');
       print.disabled=false;
       print.onclick=()=>onPrint?.();
-      return {sheets:sheets.childElementCount,duplexCards,counts:{4:format===four?cards.length:0,6:format===six?cards.length:0}};
+      return {sheets:sheets.childElementCount,papers:bundles.length,duplexCards:duplex.length,counts:{4:wide.length+duplex.length,6:narrow.length}};
     }catch(error){
       sheets.replaceChildren();
       status.textContent=error.message;

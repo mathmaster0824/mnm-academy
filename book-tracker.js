@@ -179,7 +179,7 @@ function openPrintWindow(){
 function printError(popup,message){
   if(popup&&!popup.closed)popup.document.body.textContent=message;
 }
-async function renderPrintWindow(popup,records,warning=''){
+async function renderPrintWindow(popup,records,warning='',confirmation){
   try{
     const ids=new Set(records.map(([,record])=>record.studentId).filter(Boolean));
     const [progress,resolved]=await Promise.all([
@@ -188,7 +188,12 @@ async function renderPrintWindow(popup,records,warning=''){
     ]);
     const byStudent=new Map(progress);
     const printable=resolved.map(([id,record])=>printDetails(id,record,byStudent.get(record.studentId)));
-    await bookTrackerPrint.render(popup.document,printable,{onPrint:()=>popup.print(),warning});
+    if(popup.closed)return;
+    await bookTrackerPrint.render(popup.document,printable,{onPrint:()=>{
+      if(confirmation)confirmation.hidden=false;
+      popup.print();
+    },warning});
+    if(confirmation)popup.document.querySelector('.bt-print-controls').append(confirmation);
   }catch(error){printError(popup,error.message||'책갈피를 불러오지 못했습니다.');}
 }
 function openPrint(records){
@@ -196,15 +201,122 @@ function openPrint(records){
   const popup=openPrintWindow();
   if(popup)return renderPrintWindow(popup,records);
 }
-async function printTrackTargets(targets,popup){
-  if(!targets.length){printError(popup,'인쇄할 교재가 없습니다.');return;}
+async function printTrackTargets(targets,popup,queue=false){
+  const key=queue?queueKey():'';
+  const report=message=>queue?refreshQueueBar(message,true):printError(popup,message);
+  if(!targets.length){report('인쇄할 교재가 없습니다.');return;}
   try{
     const {records,pending}=await generateTrackCards(targets);
     const warning=pending.length?'승인 소분이 없어 인쇄를 보류한 교재 '+pending.length+'건: '+
       [...new Set(pending.map(track=>track.book))].join(', '):'';
-    if(!records.length){printError(popup,warning||'인쇄할 교재가 없습니다.');return;}
+    if(!records.length){report(warning||'인쇄할 교재가 없습니다.');return;}
+    if(queue){
+      const added=await changeQueue(entries=>{
+        const ids=new Set(entries.map(entry=>entry.id));
+        const fresh=records.filter(([id])=>!ids.has(id));
+        return {entries:[...entries,...fresh.map(([id])=>({id,token:crypto.randomUUID()}))],count:fresh.length};
+      },key);
+      refreshQueueBar('대기함에 '+added+'건 담았습니다.'+
+        (records.length>added?' 이미 담긴 항목 '+(records.length-added)+'건.':'')+(warning?' '+warning:''));
+      return;
+    }
     await renderPrintWindow(popup,records,warning);
-  }catch(error){printError(popup,'책갈피를 준비하지 못했습니다. '+error.message);}
+  }catch(error){report('책갈피를 준비하지 못했습니다. '+error.message);}
+}
+const queuePrefix='mnm_bookmark_print_queue_v1:';
+const queueState={key:'',open:false,selected:new Set(),message:'',error:false};
+function queueKey(){
+  const user=fauth.currentUser;
+  return session?.mode==='director'&&user?queuePrefix+user.uid:'';
+}
+function readQueue(key){
+  if(!key)throw new Error('원장 계정으로 다시 로그인해 주세요.');
+  const entries=JSON.parse(localStorage.getItem(key)||'[]');
+  if(!Array.isArray(entries)||entries.some(entry=>typeof entry?.id!=='string'||typeof entry.token!=='string'))
+    throw new Error('대기함 데이터를 읽을 수 없습니다.');
+  return entries;
+}
+async function changeQueue(update,key=queueKey()){
+  const write=()=>{
+    if(!key||key!==queueKey())throw new Error('원장 계정으로 다시 로그인해 주세요.');
+    const {entries,count}=update(readQueue(key));
+    localStorage.setItem(key,JSON.stringify(entries));
+    return count;
+  };
+  return navigator.locks?navigator.locks.request(key,write):write();
+}
+function removeQueueEntries(entries,key){
+  const tokens=new Map(entries.map(({id,token})=>[id,token]));
+  return changeQueue(current=>{
+    const kept=current.filter(({id,token})=>tokens.get(id)!==token);
+    return {entries:kept,count:current.length-kept.length};
+  },key);
+}
+function queueLabel(card){
+  if(!card)return '저장된 책갈피를 찾을 수 없음';
+  return [studentById(card.studentId)?.name||card.student,courseById(card.course)?.name||card.courseName,card.book]
+    .filter(Boolean).join(' · ');
+}
+function refreshQueueBar(message,error=false){
+  if(message!==undefined){queueState.message=message;queueState.error=error;}
+  const bar=document.getElementById('btPrintQueue');
+  if(bar)bar.outerHTML=window.renderBookmarkQueueBar();
+}
+window.renderBookmarkQueueBar=function(){
+  const key=queueKey();
+  if(!key)return '';
+  if(queueState.key!==key)Object.assign(queueState,{key,open:false,selected:new Set(),message:'',error:false});
+  let entries;
+  try{entries=readQueue(key);}
+  catch(error){return '<section id="btPrintQueue" role="status">인쇄 대기함을 열 수 없습니다. '+esc(error.message)+'</section>';}
+  const cards=data().cards||{};
+  const rows=queueState.open?entries.map(({id,token})=>
+    '<div class="row" style="justify-content:space-between;gap:8px"><label><input type="checkbox" data-queue-token="'+esc(token)+'" '+
+      (queueState.selected.has(token)?'checked ':'')+'onchange="BT.selectQueued(this)"> '+
+      esc(queueLabel(cards[id]))+'</label>'+btn('대기함에서 삭제','BT.removeQueued('+JSON.stringify(token)+')')+'</div>').join(''):'';
+  return '<section id="btPrintQueue" class="card" style="padding:10px 12px;margin-bottom:12px">'+
+    '<button class="btn sm outline" aria-expanded="'+queueState.open+'" onclick="BT.toggleQueue()">인쇄 대기함 '+entries.length+'건</button>'+
+    '<span role="status" style="margin-left:8px;'+(queueState.error?'color:#9c2828':'')+'">'+esc(queueState.message)+'</span>'+
+    (queueState.open?'<div style="margin-top:8px">'+(rows?
+      '<div style="display:grid;gap:4px;max-height:270px;overflow:auto">'+rows+'</div><div class="row" style="margin-top:8px;gap:8px">'+
+      btn('선택 인쇄','BT.printQueued(false)')+btn('전체 인쇄','BT.printQueued(true)')+'</div>':
+      '<p>인쇄 대기 중인 책갈피가 없습니다.</p>')+'</div>':'')+'</section>';
+};
+window.addEventListener('storage',event=>{if(event.key===queueKey())refreshQueueBar();});
+
+function addPrintConfirmation(doc,entries,onComplete){
+  const panel=doc.createElement('section');
+  panel.hidden=true;
+  panel.style.marginTop='12px';
+  const heading=doc.createElement('p');
+  heading.textContent='실제로 인쇄된 항목만 확인해 주세요. 인쇄를 취소했거나 실패한 항목은 대기함에 남겨 두세요.';
+  const selectAll=doc.createElement('button');
+  selectAll.textContent='모든 항목 선택';
+  const done=doc.createElement('button');
+  done.textContent='인쇄 완료 처리';
+  const status=doc.createElement('p');
+  status.setAttribute('role','status');
+  const fields=entries.map(entry=>{
+    const row=doc.createElement('div'), label=doc.createElement('label'), input=doc.createElement('input');
+    input.type='checkbox';
+    label.append(input,' '+entry.label);
+    row.append(label);
+    return {entry,input,row};
+  });
+  selectAll.onclick=()=>{for(const {input} of fields)if(!input.disabled)input.checked=true;};
+  done.onclick=async()=>{
+    const confirmed=fields.filter(({input})=>input.checked&&!input.disabled);
+    if(!confirmed.length){status.textContent='인쇄를 마친 책갈피를 선택해 주세요.';return;}
+    done.disabled=true;
+    try{
+      const count=await onComplete(confirmed.map(({entry})=>entry));
+      for(const {input} of confirmed){input.disabled=true;input.checked=false;}
+      status.textContent=count+'건의 인쇄 완료를 확인했습니다.';
+    }catch(error){status.textContent='대기함을 갱신하지 못했습니다. '+error.message;}
+    finally{done.disabled=false;}
+  };
+  panel.append(heading,...fields.map(({row})=>row),selectAll,done,status);
+  return panel;
 }
 function classTrackTargets(cls){
   const students=new Set(cls?.studentIds||[]);
@@ -219,20 +331,63 @@ function targetKey({student,track}){
 const BT=window.BT={
 openPrintWindow,
 printError,
-printStudentTracks(stuId,tracks,popup){
-  const student=studentById(stuId);
-  return printTrackTargets(student?tracks.map(track=>({student,track})):[],popup);
+printAssignedTracks:printTrackTargets,
+queueError(message){refreshQueueBar(message,true);},
+toggleQueue(){queueState.open=!queueState.open;refreshQueueBar();},
+selectQueued(input){
+  const token=input.dataset.queueToken;
+  if(input.checked)queueState.selected.add(token);else queueState.selected.delete(token);
 },
-printTrack(stuId,trackId){
+async removeQueued(token){
+  try{
+    const key=queueKey();
+    await removeQueueEntries(readQueue(key).filter(entry=>entry.token===token),key);
+    queueState.selected.delete(token);
+    refreshQueueBar('대기함에서 삭제했습니다.');
+  }catch(error){refreshQueueBar(error.message,true);}
+},
+async printQueued(all){
+  const key=queueKey();
+  let entries;
+  try{entries=readQueue(key).filter(entry=>all||queueState.selected.has(entry.token));}
+  catch(error){refreshQueueBar(error.message,true);return;}
+  if(!entries.length){refreshQueueBar('인쇄할 책갈피를 선택하세요.',true);return;}
+  const popup=openPrintWindow();
+  if(!popup)return;
+  try{
+    const snapshot=await fsdb.collection('meta').doc('settings').get({source:'server'});
+    if(popup.closed)return;
+    if(key!==queueKey())throw new Error('원장 계정으로 다시 로그인해 주세요.');
+    const cards=snapshot.data()?.bookTrackerV1?.cards||{};
+    const available=entries.filter(({id})=>Object.hasOwn(cards,id));
+    const missing=entries.length-available.length;
+    if(!available.length)throw new Error('저장된 책갈피를 찾을 수 없습니다. 대기함에 항목이 남아 있습니다.');
+    const panel=addPrintConfirmation(popup.document,available.map(entry=>({...entry,label:queueLabel(cards[entry.id])})),async confirmed=>{
+      const count=await removeQueueEntries(confirmed,key);
+      for(const {token} of confirmed)queueState.selected.delete(token);
+      refreshQueueBar('인쇄 완료 '+count+'건을 대기함에서 정리했습니다.');
+      return count;
+    });
+    await renderPrintWindow(popup,available.map(({id})=>[id,cards[id]]),missing?
+      '저장된 책갈피를 찾을 수 없는 '+missing+'건은 대기함에 남겨 두었습니다.':'',panel);
+  }catch(error){printError(popup,error.message||'책갈피를 불러오지 못했습니다.');}
+},
+printStudentTracks(stuId,tracks,popup,queue=false){
+  const student=studentById(stuId);
+  return printTrackTargets(student?tracks.map(track=>({student,track})):[],popup,queue);
+},
+printTrack(stuId,trackId,queue=false){
   const target=currentTrackTargets().find(({student,track})=>student.id===stuId&&track.id===trackId);
   if(!target)return alert('이 교재 배정을 찾을 수 없습니다.');
+  if(queue)return printTrackTargets([target],null,true);
   const popup=openPrintWindow();
   if(popup)return printTrackTargets([target],popup);
 },
-printClassBundle(clsId,courseId,books){
+printClassBundle(clsId,courseId,books,queue=false){
   const titles=new Set(books.map(norm));
   const targets=classTrackTargets(classById(clsId)).filter(({track})=>track.courseId===courseId&&titles.has(norm(track.book)));
   if(!targets.length)return alert('이 묶음으로 배정된 교재가 없습니다.');
+  if(queue)return printTrackTargets(targets,null,true);
   const popup=openPrintWindow();
   if(popup)return printTrackTargets(targets,popup);
 },
@@ -246,10 +401,11 @@ selectTrackGroup(input,scope){
     BT.selectClassTrack(item);
   }
 },
-printClassSelection(form,clsId){
+printClassSelection(form,clsId,queue=false){
   const ids=new Set(new FormData(form).getAll('track'));
   const targets=classTrackTargets(classById(clsId)).filter(target=>ids.has(targetKey(target)));
   if(!targets.length)return alert('인쇄할 학생과 교재를 선택하세요.');
+  if(queue)return printTrackTargets(targets,null,true);
   const popup=openPrintWindow();
   if(popup)return printTrackTargets(targets,popup);
 },
@@ -416,7 +572,9 @@ window.renderClassBookmarkPrint=function(cls){
         '<fieldset style="min-width:0;border:1px solid var(--line);border-radius:6px"><legend><label>'+
         '<input type="checkbox" onchange="BT.selectTrackGroup(this,\'fieldset\')"> '+esc(student.name)+' 전체 교재</label></legend>'+
         tracks.join('')+'</fieldset>').join('')+
-      '</div><button class="btn sm gold" type="submit" style="margin-top:8px">선택한 교재 책갈피 인쇄</button></form>')+'</details>';
+      '</div><div class="row" style="gap:8px;margin-top:8px"><button class="btn sm gold" type="submit" aria-label="선택한 교재 책갈피 인쇄">선택한 교재 바로 인쇄</button>'+
+      '<button class="btn sm outline" type="button" onclick="'+esc('BT.printClassSelection(this.form,'+JSON.stringify(cls.id)+',true)')+
+      '">선택한 교재 대기함에 담기</button></div></form>')+'</details>';
 };
 BT.reset=function(){state.course='';state.book='';state.draft=null;render();};
 window.BTcourse=()=>state.course;
