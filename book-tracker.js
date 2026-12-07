@@ -120,9 +120,9 @@ function generateTrackCards(targets){
   });
 }
 function currentTrackTargets(){
-  return Object.entries(db.practiceProgress||{}).flatMap(([id,record])=>{
+  return Object.keys(db.practiceProgress||{}).flatMap(id=>{
     const student=studentById(id);
-    return student?(record?.tracks||[]).filter(track=>track.id&&!track.done).map(track=>({student,track})):[];
+    return student?studentTrackTargets(student):[];
   });
 }
 function preparedExistingTargets(){
@@ -216,8 +216,9 @@ async function printTrackTargets(targets,popup,queue=false){
         const fresh=records.filter(([id])=>!ids.has(id));
         return {entries:[...entries,...fresh.map(([id])=>({id,token:crypto.randomUUID()}))],count:fresh.length};
       },key);
-      refreshQueueBar('대기함에 '+added+'건 담았습니다.'+
+      refreshQueueBar('인쇄 대기함에 담았습니다. '+added+'건 추가.'+
         (records.length>added?' 이미 담긴 항목 '+(records.length-added)+'건.':'')+(warning?' '+warning:''));
+      if(added)showActionToast('인쇄 대기함에 담았습니다');
       return;
     }
     await renderPrintWindow(popup,records,warning);
@@ -240,7 +241,10 @@ async function changeQueue(update,key=queueKey()){
   const write=()=>{
     if(!key||key!==queueKey())throw new Error('원장 계정으로 다시 로그인해 주세요.');
     const {entries,count}=update(readQueue(key));
-    localStorage.setItem(key,JSON.stringify(entries));
+    if(count){
+      try{localStorage.setItem(key,JSON.stringify(entries));}
+      catch{throw new Error('인쇄 대기함에 저장하지 못했습니다. 브라우저 저장 공간 또는 권한을 확인해 주세요.');}
+    }
     return count;
   };
   return navigator.locks?navigator.locks.request(key,write):write();
@@ -261,6 +265,8 @@ function refreshQueueBar(message,error=false){
   if(message!==undefined){queueState.message=message;queueState.error=error;}
   const bar=document.getElementById('btPrintQueue');
   if(bar)bar.outerHTML=window.renderBookmarkQueueBar();
+  syncQueueButtons();
+  if(error&&message)showActionToast(message,{error:true});
 }
 window.renderBookmarkQueueBar=function(){
   const key=queueKey();
@@ -282,7 +288,63 @@ window.renderBookmarkQueueBar=function(){
       btn('선택 인쇄','BT.printQueued(false)')+btn('전체 인쇄','BT.printQueued(true)')+'</div>':
       '<p>인쇄 대기 중인 책갈피가 없습니다.</p>')+'</div>':'')+'</section>';
 };
-window.addEventListener('storage',event=>{if(event.key===queueKey())refreshQueueBar();});
+window.addEventListener('storage',event=>{if(event.key===null||event.key===queueKey())refreshQueueBar();});
+
+function queueButton(label,action,options){
+  return '<button class="btn sm outline" type="button" data-bookmark-queue="'+esc(JSON.stringify(options))+
+    '" data-queue-label="'+esc(label)+'" aria-pressed="false" onclick="'+esc('BT.useQueueButton(this,()=>'+action+')')+'">'+
+    esc(label)+'</button>';
+}
+function studentTrackTargets(student){
+  return (db.practiceProgress[student.id]?.tracks||[]).filter(track=>track.id&&!track.done).map(track=>({student,track}));
+}
+function tracksInBundle(targets,courseId,books){
+  const titles=new Set(books.map(norm));
+  return targets.filter(({track})=>track.courseId===courseId&&titles.has(norm(track.book)));
+}
+function selectedClassTracks(form,clsId){
+  const ids=new Set(new FormData(form).getAll('track'));
+  return classTrackTargets(classById(clsId)).filter(target=>ids.has(targetKey(target)));
+}
+function queueButtonTargets(button){
+  const {kind,stuId,trackId,clsId,bundleIndex}=JSON.parse(button.dataset.bookmarkQueue);
+  if(kind==='selection')return {targets:selectedClassTracks(button.form,clsId)};
+  if(kind==='bundle'){
+    const {courseId,bundle}=selectedBulkTrackBundle(clsId);
+    return {targets:bundle?tracksInBundle(classTrackTargets(classById(clsId)),courseId,bundle):[]};
+  }
+  if(kind==='track'){
+    const student=studentById(stuId);
+    return {targets:student?studentTrackTargets(student).filter(({track})=>track.id===trackId):[]};
+  }
+  const single=kind==='registerStudent';
+  const {courseId,bundle}=single?selectedStudentTrackBundle(stuId,bundleIndex):selectedBulkTrackBundle(clsId);
+  if(!courseId||!bundle)return {targets:[]};
+  const students=(single?[stuId]:classById(clsId)?.studentIds||[]).map(studentById).filter(Boolean);
+  const missing=students.some(({id})=>bundle.some(book=>
+    !(db.practiceProgress[id]?.tracks||[]).some(track=>track.courseId===courseId&&track.book===book)));
+  return {targets:tracksInBundle(students.flatMap(studentTrackTargets),courseId,bundle),missing};
+}
+function queueButtonStatus(button,findExisting,entries){
+  const {targets,missing}=queueButtonTargets(button);
+  const ids=new Set(targets.map(target=>findExisting(target)||'track_'+target.track.id));
+  const queued=[...ids].flatMap(id=>entries.has(id)?[entries.get(id)]:[]);
+  return {queued,complete:queued.length>0&&queued.length===ids.size&&!missing};
+}
+function syncQueueButtons(){
+  const buttons=document.querySelectorAll('[data-bookmark-queue]');
+  if(!buttons.length)return;
+  let entries=new Map();
+  try{entries=new Map(readQueue(queueKey()).map(entry=>[entry.id,entry]));}
+  catch{/* Queue toolbar reports storage read errors. */}
+  const findExisting=savedTrackLookup(data().cards||{});
+  for(const button of buttons){
+    const {queued,complete}=queueButtonStatus(button,findExisting,entries);
+    button.setAttribute('aria-pressed',complete?'true':queued.length?'mixed':'false');
+    button.title=complete?'대기함에서 빼려면 다시 누르세요.':'';
+    button.textContent=complete?'✓ 담기 완료':button.dataset.queueLabel+(queued.length?' ('+queued.length+'건 담김)':'');
+  }
+}
 
 function addPrintConfirmation(doc,entries,onComplete){
   const panel=doc.createElement('section');
@@ -332,6 +394,29 @@ const BT=window.BT={
 openPrintWindow,
 printError,
 printAssignedTracks:printTrackTargets,
+queueButton,
+syncQueueButtons,
+async useQueueButton(button,add){
+  if(button.disabled)return;
+  const key=queueKey();
+  const remove=button.getAttribute('aria-pressed')==='true';
+  button.disabled=true;
+  button.setAttribute('aria-busy','true');
+  try{
+    const entries=new Map(readQueue(key).map(entry=>[entry.id,entry]));
+    if(remove){
+      const {queued}=queueButtonStatus(button,savedTrackLookup(data().cards||{}),entries);
+      await removeQueueEntries(queued,key);
+      for(const entry of queued)queueState.selected.delete(entry.token);
+      refreshQueueBar('대기함에서 삭제했습니다.');
+    }else await add();
+  }catch(error){refreshQueueBar(error.message,true);}
+  finally{
+    button.disabled=false;
+    button.removeAttribute('aria-busy');
+    syncQueueButtons();
+  }
+},
 queueError(message){refreshQueueBar(message,true);},
 toggleQueue(){queueState.open=!queueState.open;refreshQueueBar();},
 selectQueued(input){
@@ -384,8 +469,7 @@ printTrack(stuId,trackId,queue=false){
   if(popup)return printTrackTargets([target],popup);
 },
 printClassBundle(clsId,courseId,books,queue=false){
-  const titles=new Set(books.map(norm));
-  const targets=classTrackTargets(classById(clsId)).filter(({track})=>track.courseId===courseId&&titles.has(norm(track.book)));
+  const targets=tracksInBundle(classTrackTargets(classById(clsId)),courseId,books);
   if(!targets.length)return alert('이 묶음으로 배정된 교재가 없습니다.');
   if(queue)return printTrackTargets(targets,null,true);
   const popup=openPrintWindow();
@@ -402,8 +486,7 @@ selectTrackGroup(input,scope){
   }
 },
 printClassSelection(form,clsId,queue=false){
-  const ids=new Set(new FormData(form).getAll('track'));
-  const targets=classTrackTargets(classById(clsId)).filter(target=>ids.has(targetKey(target)));
+  const targets=selectedClassTracks(form,clsId);
   if(!targets.length)return alert('인쇄할 학생과 교재를 선택하세요.');
   if(queue)return printTrackTargets(targets,null,true);
   const popup=openPrintWindow();
@@ -565,7 +648,7 @@ window.renderClassBookmarkPrint=function(cls){
   return '<details style="margin-top:12px" '+(currentSubState.bookmarkPrintOpen?'open':'')+
     ' ontoggle="if(this.isConnected)currentSubState.bookmarkPrintOpen=this.open"><summary>학생·교재 선택 인쇄</summary>'+
     (!groups.size?'<p>배정된 진행 교재가 없습니다.</p>':
-      '<form onsubmit="event.preventDefault();'+esc('BT.printClassSelection(this,'+JSON.stringify(cls.id)+')')+'">'+
+      '<form onchange="BT.syncQueueButtons()" onsubmit="event.preventDefault();'+esc('BT.printClassSelection(this,'+JSON.stringify(cls.id)+')')+'">'+
       '<p><label><input type="checkbox" onchange="BT.selectTrackGroup(this,\'form\')"> 반 전체 교재 선택</label></p>'+
       '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:8px;max-height:310px;overflow:auto">'+
       [...groups.values()].map(({student,tracks})=>
@@ -573,8 +656,8 @@ window.renderClassBookmarkPrint=function(cls){
         '<input type="checkbox" onchange="BT.selectTrackGroup(this,\'fieldset\')"> '+esc(student.name)+' 전체 교재</label></legend>'+
         tracks.join('')+'</fieldset>').join('')+
       '</div><div class="row" style="gap:8px;margin-top:8px"><button class="btn sm gold" type="submit" aria-label="선택한 교재 책갈피 인쇄">선택한 교재 바로 인쇄</button>'+
-      '<button class="btn sm outline" type="button" onclick="'+esc('BT.printClassSelection(this.form,'+JSON.stringify(cls.id)+',true)')+
-      '">선택한 교재 대기함에 담기</button></div></form>')+'</details>';
+      queueButton('선택한 교재 대기함에 담기','BT.printClassSelection(this.form,'+JSON.stringify(cls.id)+',true)',
+        {kind:'selection',clsId:cls.id})+'</div></form>')+'</details>';
 };
 BT.reset=function(){state.course='';state.book='';state.draft=null;render();};
 window.BTcourse=()=>state.course;
