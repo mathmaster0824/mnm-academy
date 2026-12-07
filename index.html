@@ -79,6 +79,7 @@
   .btn.gold{background:linear-gradient(135deg,var(--gold-l),var(--gold));border-color:var(--gold);color:var(--navy);}
   .btn.danger{background:var(--red);border-color:var(--red);}
   .btn.sm{padding:5px 10px;font-size:12px;}
+  .btn[data-bookmark-queue][aria-pressed="true"]{background:#e4f5e8;color:#175c37;border-color:#37865a;}
   .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;}
   .between{justify-content:space-between;}
   table{width:100%;border-collapse:collapse;font-size:13px;}
@@ -2285,6 +2286,7 @@ function renderInner(){
     else html+=renderStudentHome();
   }
   main.innerHTML = (session.mode==='director'?(window.renderBookmarkQueueBar?.()||''):'')+html;
+  if(session.mode==='director' && currentView==='classes') window.BT?.syncQueueButtons?.();
   if(session.mode==='director' && currentView==='backup') paintBackupExport();
 }
 
@@ -2960,6 +2962,8 @@ function renderClassDetail(cls){
   }
   const dayGroupLabel = cls.dayGroup==='mon-wed' ? '월수반' : '화목반';
   const students = (cls.studentIds||[]).map(studentById).filter(Boolean);
+  const bulkTrack=bulkTrackDraft(cls.id);
+  const {presets,bundles}=selectedBulkTrackBundle(cls.id);
   const key = cls.id+'_'+date;
   const rec = db.classRecords[key] || {};
   const unassigned = db.students.filter(s=>!(cls.studentIds||[]).includes(s.id) && s.status!=='withdrawn');
@@ -3018,18 +3022,18 @@ function renderClassDetail(cls){
     <h3 style="margin-top:0;">📖 반 전체 교재 일괄 등록</h3>
     <p style="font-size:12px;color:#8a8674;margin:0 0 8px;">학년학기·분류·묶음을 고르면, 반 학생 전체에게 그 묶음의 교재들이 한 번에 "누적 진도 현황"에 등록돼요. 이미 등록된 학생은 건너뛰어요.</p>
     <div class="row">
-      <select id="bulkTrackCourseSel" onchange="onBulkTrackCourseChange()"><option value="">① 학년학기 선택</option>${sortedCourses().map(c=>`<option value="${c.id}">${c.name}</option>`).join('')}</select>
-      <select id="bulkTrackCategorySel" onchange="onBulkTrackCategoryChange()"><option value="">② 분류 선택</option></select>
-      <select id="bulkTrackBundleSel"><option value="">③ 묶음 선택</option></select>
-      <label>시작일(선택) <input id="bulkTrackStartDate" type="date"></label>
-      <label>목표일(선택) <input id="bulkTrackTargetDate" type="date"></label>
+      <select id="bulkTrackCourseSel" onchange="onBulkTrackCourseChange('${cls.id}',this.value)"><option value="">① 학년학기 선택</option>${sortedCourses().map(c=>`<option value="${c.id}" ${bulkTrack.courseId===c.id?'selected':''}>${c.name}</option>`).join('')}</select>
+      <select id="bulkTrackCategorySel" onchange="onBulkTrackCategoryChange('${cls.id}',this.value)"><option value="">② 분류 선택</option>${Object.keys(presets).map(cat=>`<option value="${cat}" ${bulkTrack.category===cat?'selected':''}>${cat}</option>`).join('')}</select>
+      <select id="bulkTrackBundleSel" onchange="bulkTrackDraft('${cls.id}').bundleIndex=this.value;BT.syncQueueButtons()">${bulkTrackBundleOptions(bundles,bulkTrack.bundleIndex)}</select>
+      <label>시작일(선택) <input id="bulkTrackStartDate" type="date" value="${escapeHtml(bulkTrack.startDate||'')}" onchange="bulkTrackDraft('${cls.id}').startDate=this.value"></label>
+      <label>목표일(선택) <input id="bulkTrackTargetDate" type="date" value="${escapeHtml(bulkTrack.targetDate||'')}" onchange="bulkTrackDraft('${cls.id}').targetDate=this.value"></label>
       <button class="btn sm gold" onclick="applyBulkTrack('${cls.id}', this)">반 전체 등록</button>
       <button class="btn sm outline" onclick="applyBulkTrack('${cls.id}', this, 'registerPrint')">반 전체 등록 후 바로 인쇄</button>
-      <button class="btn sm outline" onclick="applyBulkTrack('${cls.id}', this, 'registerQueue')">반 전체 등록 후 대기함에 담기</button>
+      ${window.BT?.queueButton?.('반 전체 등록 후 대기함에 담기',`applyBulkTrack(${JSON.stringify(cls.id)},this,'registerQueue')`,{kind:'registerClass',clsId:cls.id})||''}
     </div>
     <div class="row" style="margin-top:8px">
       <button class="btn sm outline" onclick="applyBulkTrack('${cls.id}', this, true)" aria-label="배정된 묶음 책갈피 인쇄">배정된 묶음 바로 인쇄</button>
-      <button class="btn sm outline" onclick="applyBulkTrack('${cls.id}', this, 'queue')">배정된 묶음 대기함에 담기</button>
+      ${window.BT?.queueButton?.('배정된 묶음 대기함에 담기',`applyBulkTrack(${JSON.stringify(cls.id)},this,'queue')`,{kind:'bundle',clsId:cls.id})||''}
     </div>
     ${window.renderClassBookmarkPrint?.(cls)||''}
   </div>
@@ -3358,7 +3362,7 @@ function renderOneTrack(stuId, track, date){
       <button class="btn sm outline" style="font-size:10px;padding:2px 6px;" onclick="currentSubState._trackOpen['${rowKey}']=${!isOpen};render();">${isOpen?'단원 숨기기':'단원 체크'}</button>
       <button class="btn sm gold" style="font-size:10px;padding:2px 6px;" onclick="markTrackDone('${stuId}','${track.id}','${date}')">✅ 교재완료</button>
       <button class="btn sm outline" style="font-size:10px;padding:2px 6px;" onclick="BT.printTrack('${stuId}','${track.id}')" aria-label="책갈피 인쇄">바로 인쇄</button>
-      <button class="btn sm outline" style="font-size:10px;padding:2px 6px;" onclick="BT.printTrack('${stuId}','${track.id}',true)">인쇄 대기함에 담기</button>
+      ${window.BT?.queueButton?.('인쇄 대기함에 담기',`BT.printTrack(${JSON.stringify(stuId)},${JSON.stringify(track.id)},true)`,{kind:'track',stuId,trackId:track.id})||''}
     </div>
     ${isOpen ? `<div style="margin-top:5px;max-height:150px;overflow-y:auto;">
       ${units.length ? units.map(u=>`<label style="display:block;font-size:10.5px;margin-bottom:2px;"><input type="checkbox" ${completedSet.has(u)?'checked':''} onchange="toggleTrackUnit('${stuId}','${track.id}', this.checked, '${u.replace(/'/g,"\\'")}')"> ${u}</label>`).join('') : '<span style="font-size:10px;color:#aaa;">이 학년학기에 등록된 단원이 없어요. 커리큘럼 설정에서 STEP을 먼저 등록해주세요.</span>'}
@@ -3397,11 +3401,11 @@ function renderAddTrackForm(stuId){
     ${bundles.map((b,i)=>`<div class="row" style="gap:4px;flex-wrap:wrap;margin-bottom:4px;">
       <button class="btn sm gold" style="flex:1;font-size:11px;padding:6px;" onclick="confirmAddPresetBundle('${stuId}',${i})">📦 ${b.join(' + ')}</button>
       <button class="btn sm outline" onclick="confirmAddPresetBundle('${stuId}',${i},true)" aria-label="등록하고 책갈피 인쇄">등록하고 바로 인쇄</button>
-      <button class="btn sm outline" onclick="confirmAddPresetBundle('${stuId}',${i},'queue')">등록하고 대기함에 담기</button>
+      ${window.BT?.queueButton?.('등록하고 대기함에 담기',`confirmAddPresetBundle(${JSON.stringify(stuId)},${i},'queue')`,{kind:'registerStudent',stuId,bundleIndex:i})||''}
     </div>`).join('')}` : '<div style="font-size:11px;color:#aaa;">이 분류에 등록된 교재가 없어요.</div>'}
     ` : '<div style="font-size:11px;color:#aaa;">이 학생의 학년 정보가 없어서 교재 목록을 표시할 수 없어요. 학생 정보에서 학년을 먼저 입력해주세요.</div>'}
     <div class="row" style="gap:4px;margin-top:2px;">
-      <button class="btn sm outline" style="font-size:10px;padding:3px 8px;" onclick="currentSubState._addingTrack['${stuId}']=false;render();">취소</button>
+      <button class="btn sm outline" style="font-size:10px;padding:3px 8px;" onclick="currentSubState._addingTrack['${stuId}']=false;render();">닫기</button>
     </div>
   </div>`;
 }
@@ -3419,14 +3423,17 @@ function newPracticeTracks(stuId,courseId,bundle,dates){
     id:uid('trk'),book,courseId,completedUnits:[],done:false,...dates,
   }));
 }
+function selectedStudentTrackBundle(stuId,bundleIndex){
+  const draft=currentSubState._newTrackDraft?.[stuId]||{};
+  const {courseId,category}=draft;
+  const gradeLevel=trackPresetLevel(stuId,courseId);
+  return {draft,courseId,bundle:BOOK_PRESETS[gradeLevel]?.[category]?.[bundleIndex]};
+}
 async function confirmAddPresetBundle(stuId, bundleIndex, action=false){
   const print=action===true, queue=action==='queue';
   const viewState=currentSubState;
-  const draft = viewState._newTrackDraft?.[stuId];
-  if(!draft || !draft.courseId){ alert('학년학기를 먼저 선택해주세요.'); return; }
-  const gradeLevel = trackPresetLevel(stuId, draft.courseId);
-  const bundles = (BOOK_PRESETS[gradeLevel]||{})[draft.category] || [];
-  const bundle = bundles[bundleIndex];
+  const {draft,courseId,bundle}=selectedStudentTrackBundle(stuId,bundleIndex);
+  if(!courseId){ alert('학년학기를 먼저 선택해주세요.'); return; }
   if(!bundle){ alert('교재 묶음을 찾을 수 없어요.'); return; }
   const dates=practiceTrackDates(draft.startDate,draft.targetDate);
   if(!dates)return;
@@ -3436,7 +3443,8 @@ async function confirmAddPresetBundle(stuId, bundleIndex, action=false){
   if(pending.has(stuId))return;
   const popup=print?BT.openPrintWindow():null;
   if(print&&!popup)return;
-  const tracks = [...(db.practiceProgress[stuId]?.tracks||[]), ...newTracks];
+  const progress=db.practiceProgress[stuId];
+  const tracks = [...(progress?.tracks||[]), ...newTracks];
   pending.add(stuId);
   try{
     if(newTracks.length&&!(await fsSet('practiceProgress',stuId,{tracks}))){
@@ -3445,8 +3453,12 @@ async function confirmAddPresetBundle(stuId, bundleIndex, action=false){
       return;
     }
     if(newTracks.length&&currentSubState===viewState){
-      viewState._addingTrack[stuId]=false;
-      delete viewState._newTrackDraft[stuId];
+      if(queue){
+        if(db.practiceProgress[stuId]===progress)db.practiceProgress[stuId]={...progress,tracks};
+      }else{
+        viewState._addingTrack[stuId]=false;
+        delete viewState._newTrackDraft[stuId];
+      }
       render();
     }
     if(action){
@@ -3852,33 +3864,43 @@ function courseGradeLevel(courseId){
   if(c.name.startsWith('[고등]')) return '고';
   return '';
 }
-function onBulkTrackCourseChange(){
-  const courseId = document.getElementById('bulkTrackCourseSel').value;
-  const level = courseGradeLevel(courseId);
-  const cats = Object.keys(BOOK_PRESETS[level]||{});
-  document.getElementById('bulkTrackCategorySel').innerHTML = `<option value="">② 분류 선택</option>` + cats.map(c=>`<option value="${c}">${c}</option>`).join('');
-  document.getElementById('bulkTrackBundleSel').innerHTML = `<option value="">③ 묶음 선택</option>`;
+function bulkTrackDraft(clsId){
+  const drafts=currentSubState.bulkTrackDrafts ||= new Map();
+  if(!drafts.has(clsId))drafts.set(clsId,{courseId:'',category:'',bundleIndex:''});
+  return drafts.get(clsId);
 }
-function onBulkTrackCategoryChange(){
-  const courseId = document.getElementById('bulkTrackCourseSel').value;
-  const level = courseGradeLevel(courseId);
-  const category = document.getElementById('bulkTrackCategorySel').value;
-  const bundles = (BOOK_PRESETS[level]||{})[category] || [];
-  document.getElementById('bulkTrackBundleSel').innerHTML = bundles.length
-    ? bundles.map((b,i)=>`<option value="${i}">${b.join(' + ')}</option>`).join('')
-    : `<option value="">묶음 없음</option>`;
+function selectedBulkTrackBundle(clsId){
+  const draft=bulkTrackDraft(clsId);
+  const {courseId,category,bundleIndex}=draft;
+  const presets=BOOK_PRESETS[courseGradeLevel(courseId)]||{};
+  const bundles=presets[category]||[];
+  return {courseId,presets,bundles,bundle:bundles[bundleIndex]};
+}
+function bulkTrackBundleOptions(bundles,selected){
+  return bundles.length?bundles.map((bundle,i)=>`<option value="${i}" ${String(i)===selected?'selected':''}>${bundle.join(' + ')}</option>`).join(''):
+    '<option value="">③ 묶음 선택</option>';
+}
+function onBulkTrackCourseChange(clsId,courseId){
+  Object.assign(bulkTrackDraft(clsId),{courseId,category:'',bundleIndex:''});
+  const cats=Object.keys(selectedBulkTrackBundle(clsId).presets);
+  document.getElementById('bulkTrackCategorySel').innerHTML = `<option value="">② 분류 선택</option>` + cats.map(c=>`<option value="${c}">${c}</option>`).join('');
+  onBulkTrackCategoryChange(clsId,'');
+}
+function onBulkTrackCategoryChange(clsId,category){
+  const draft=bulkTrackDraft(clsId);
+  draft.category=category;
+  const {bundles}=selectedBulkTrackBundle(clsId);
+  draft.bundleIndex=bundles.length?'0':'';
+  document.getElementById('bulkTrackBundleSel').innerHTML=bulkTrackBundleOptions(bundles,draft.bundleIndex);
+  BT.syncQueueButtons();
 }
 async function applyBulkTrack(clsId, btn, action=false){
-  const courseId = document.getElementById('bulkTrackCourseSel').value;
-  const category = document.getElementById('bulkTrackCategorySel').value;
-  const bundleIdx = document.getElementById('bulkTrackBundleSel').value;
-  if(!courseId || !category || bundleIdx===''){ alert('학년학기·분류·묶음을 모두 선택해주세요.'); return; }
-  const level = courseGradeLevel(courseId);
-  const bundle = ((BOOK_PRESETS[level]||{})[category]||[])[Number(bundleIdx)];
-  if(!bundle || !bundle.length){ alert('선택한 묶음을 찾을 수 없어요.'); return; }
+  const {courseId,bundle}=selectedBulkTrackBundle(clsId);
+  if(!courseId||!bundle?.length){alert('학년학기·분류·묶음을 모두 선택해주세요.');return;}
   if(action===true||action==='queue')return BT.printClassBundle(clsId,courseId,bundle,action==='queue');
-  const dates=practiceTrackDates(document.getElementById('bulkTrackStartDate')?.value,
-    document.getElementById('bulkTrackTargetDate')?.value);
+  const queue=action==='registerQueue';
+  const {startDate,targetDate}=bulkTrackDraft(clsId);
+  const dates=practiceTrackDates(startDate,targetDate);
   if(!dates)return;
   const cls = classById(clsId);
   const students = (cls.studentIds||[]).map(studentById).filter(Boolean);
@@ -3894,9 +3916,11 @@ async function applyBulkTrack(clsId, btn, action=false){
   try{
     for(const student of students){
       const newTracks=newPracticeTracks(student.id,courseId,bundle,dates);
-      const tracks=[...(db.practiceProgress[student.id]?.tracks||[]),...newTracks];
+      const progress=db.practiceProgress[student.id];
+      const tracks=[...(progress?.tracks||[]),...newTracks];
       if(newTracks.length){
         if(!(await fsSet('practiceProgress',student.id,{tracks})))continue;
+        if(queue&&db.practiceProgress[student.id]===progress)db.practiceProgress[student.id]={...progress,tracks};
         count++;
         if(!action&&typeof window.BTassigned==='function'){
           try{await window.BTassigned(student.id,newTracks,{offerSetup:false});}
@@ -3906,11 +3930,13 @@ async function applyBulkTrack(clsId, btn, action=false){
       if(action)targets.push(...tracks.filter(track=>!track.done&&track.courseId===courseId&&bundle.includes(track.book))
         .map(track=>({student,track})));
     }
-    if(action)await BT.printAssignedTracks(targets,popup,action==='registerQueue');
+    if(action)await BT.printAssignedTracks(targets,popup,queue);
   }finally{
     viewState.bulkTrackAssignmentPending=false;
-    btn.textContent = `✅ ${count}명에게 등록됨`;
-    setTimeout(()=>{ btn.textContent = original; btn.disabled = false; }, 2000);
+    if(!queue){
+      btn.textContent = `✅ ${count}명에게 등록됨`;
+      setTimeout(()=>{ btn.textContent = original; btn.disabled = false; }, 2000);
+    }
   }
 }
 async function applyBulk(clsId,date){
@@ -7813,24 +7839,27 @@ function homeworkPlanTextForStudentDate(stuId, cls, date){
 }
 
 
-function showCopyToast(message='복사되었습니다 ✓'){
-  let toast = document.getElementById('copy-toast');
+function showActionToast(message,{error=false,copy=false}={}){
+  const id=copy?'copy-toast':'actionToast';
+  let toast = document.getElementById(id);
   if(!toast){
     toast = document.createElement('div');
-    toast.id = 'copy-toast';
+    toast.id = id;
+    toast.setAttribute('role','status');
     toast.style.cssText = [
       'position:fixed','left:50%','bottom:28px','transform:translateX(-50%)',
-      'z-index:99999','background:#222','color:#fff','padding:10px 16px',
+      'z-index:99999','color:#fff','padding:10px 16px','pointer-events:none','max-width:calc(100vw - 32px)',
       'border-radius:10px','font-size:13px','font-weight:700',
       'box-shadow:0 4px 14px rgba(0,0,0,.18)','opacity:0',
       'transition:opacity .15s ease'
     ].join(';');
     document.body.appendChild(toast);
   }
+  toast.style.background=copy?'#222':error?'#842727':'#21593c';
   toast.textContent = message;
   toast.style.opacity = '1';
-  clearTimeout(window.__copyToastTimer);
-  window.__copyToastTimer = setTimeout(()=>{ toast.style.opacity='0'; }, 1500);
+  clearTimeout(toast.hideTimer);
+  toast.hideTimer=setTimeout(()=>{ toast.style.opacity='0'; toast.textContent=''; },copy?1500:error?4500:2000);
 }
 
 function dailyTrafficForStudentDate(stuId, date){
@@ -8893,7 +8922,7 @@ function copyText(btn){
   const originalText = btn.textContent;
   const copied = ()=>{
     btn.textContent='복사됨 ✓';
-    showCopyToast('복사되었습니다 ✓');
+    showActionToast('복사되었습니다 ✓',{copy:true});
     setTimeout(()=>{ btn.textContent=originalText; },1500);
   };
 
@@ -12616,7 +12645,7 @@ initFirebase();
 <script src="pdf-background-import.js?v=2026-11-23-download"></script>
 <script src="book-tracker-areas.js?v=20261207-calculus"></script>
 <script src="book-tracker-print.js?v=20261207-queue"></script>
-<script src="book-tracker.js?v=20261207-queue"></script>
+<script src="book-tracker.js?v=20261207-queue-feedback"></script>
 </body>
 </html>
 
