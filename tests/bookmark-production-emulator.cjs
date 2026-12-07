@@ -88,6 +88,19 @@ async function popupFor(page,action){
   assert.equal(await popup.getByRole('button',{name:'인쇄 / PDF 저장'}).isEnabled(),true);
   return popup;
 }
+async function confirmRemoval(page,count,accept=true){
+  const dialog=page.locator('#modalBg');
+  await dialog.waitFor({state:'visible'});
+  assert.match(await dialog.locator('#modalBody').textContent(),new RegExp('에서 '+count+'건을 제거할까요'));
+  await dialog.getByRole('button',{name:accept?'확인':'취소',exact:true}).click();
+}
+async function finishPrint(popup,count,accept=true){
+  const confirmation=popup.waitForEvent('dialog').then(async dialog=>{
+    assert.match(dialog.message(),new RegExp('인쇄가 끝난 '+count+'건을'));
+    if(accept)await dialog.accept();else await dialog.dismiss();
+  });
+  await Promise.all([confirmation,popup.getByRole('button',{name:'인쇄 완료 처리'}).click()]);
+}
 
 async function main() {
   const fixture=JSON.parse(await fs.readFile(process.env.MNM_BOOKMARK_APPROVED_FIXTURE,'utf8'));
@@ -403,7 +416,7 @@ async function main() {
     await whole.evaluate(()=>{window.print=()=>window.dispatchEvent(new Event('afterprint'));});
     await whole.getByRole('button',{name:'인쇄 / PDF 저장'}).click();
     await whole.getByRole('checkbox',{name:/합성학생 0 .*연산책/}).check();
-    await whole.getByRole('button',{name:'인쇄 완료 처리'}).click();
+    await finishPrint(whole,1);
     await countButton(1).waitFor();
     await whole.getByText('1건의 인쇄 완료를 확인했습니다.').waitFor();
     await whole.close();
@@ -416,12 +429,13 @@ async function main() {
     await stale.evaluate(()=>{window.print=()=>{};});
     await stale.getByRole('button',{name:'인쇄 / PDF 저장'}).click();
     await queue.getByRole('button',{name:'대기함에서 삭제'}).click();
+    await confirmRemoval(page,1);
     await countButton(0).waitFor();
     await waitQueued(trackQueueButton(individual.id),false);
     await trackQueueButton(individual.id).click();
     await countButton(1).waitFor();
     await stale.getByRole('checkbox').check();
-    await stale.getByRole('button',{name:'인쇄 완료 처리'}).click();
+    await finishPrint(stale,1);
     await stale.getByText('0건의 인쇄 완료를 확인했습니다.').waitFor();
     await countButton(1).waitFor();
     await stale.close();
@@ -493,6 +507,134 @@ async function main() {
     await page.evaluate(()=>{session={mode:'student',studentId:'release-student-c'};goto('studentHomework');});
     assert.equal(await queue.count(),0);
     pass('학생·교재 선택 담기와 버튼으로 제거 및 학생 화면 비노출');
+
+    const originalTracker=await tracker();
+    const originals=originalTracker.cards;
+    const originalProgress=await Promise.all([studentA,studentB,studentC].map(async id=>(await owner.doc('practiceProgress/'+id).get()).data()));
+    await refresh(page,'classes');
+    await openClass(classB);
+    await page.locator('#bulkTrackCourseSel').selectOption(courseId);
+    await page.locator('#bulkTrackCategorySel').selectOption('1회독');
+    await queuedBundle.click();
+    await countButton(6).waitFor();
+    if(await countButton(6).getAttribute('aria-expanded')==='false')await countButton(6).click();
+    const queueSelectDelete=queue.getByRole('button',{name:'선택 삭제',exact:true});
+    assert.equal(await queueSelectDelete.isEnabled(),false);
+    await queue.getByRole('checkbox').nth(0).check();
+    await queue.getByRole('checkbox').nth(1).check();
+    await queueSelectDelete.click();
+    await confirmRemoval(page,2,false);
+    await countButton(6).waitFor();
+    assert.equal(await queue.getByRole('checkbox').count(),6);
+    await queueSelectDelete.click();
+    await confirmRemoval(page,2);
+    await countButton(4).waitFor();
+    assert.equal(await queue.getByRole('checkbox').count(),4);
+    const bulkPrinted=await popupFor(page,()=>queue.getByRole('button',{name:'전체 인쇄',exact:true}).click());
+    await bulkPrinted.evaluate(()=>{window.print=()=>{};});
+    await bulkPrinted.getByRole('button',{name:'인쇄 / PDF 저장'}).click();
+    await bulkPrinted.getByRole('checkbox').nth(0).check();
+    await bulkPrinted.getByRole('checkbox').nth(1).check();
+    await finishPrint(bulkPrinted,2,false);
+    await countButton(4).waitFor();
+    await finishPrint(bulkPrinted,2);
+    await countButton(2).waitFor();
+    await bulkPrinted.getByText('2건의 인쇄 완료를 확인했습니다.').waitFor();
+    await bulkPrinted.close();
+    await queue.getByRole('button',{name:'전체 비우기',exact:true}).click();
+    await confirmRemoval(page,2);
+    await countButton(0).waitFor();
+    assert.equal(await queue.getByRole('checkbox').count(),0);
+    assert.deepEqual(await tracker(),originalTracker);
+    pass('인쇄 대기함 선택 삭제·전체 비우기·인쇄 완료 일괄 처리의 건수 및 취소 검증');
+
+    await page.evaluate(id=>BT.printTrack(id,'old-manual',true),studentA);
+    await countButton(1).waitFor();
+    await refresh(page);
+    const archive=page.locator('#btOutputArchive');
+    const archiveCount=n=>archive.getByRole('heading',{name:'출력 보관함 '+n+'건',exact:true});
+    const archiveItem=id=>archive.locator('input[data-output-id="'+id+'"]');
+    const allCount=Object.keys(originals).length;
+    const removeSelected=archive.getByRole('button',{name:'선택 삭제',exact:true});
+    const clearArchive=archive.getByRole('button',{name:'전체 비우기',exact:true});
+    await archiveCount(allCount).waitFor();
+    await archive.getByLabel('인쇄할 반').selectOption(classA);
+    await archiveItem('bt_manual').check();
+    await archiveItem('track_old-selected').check();
+    await removeSelected.click();
+    await confirmRemoval(page,2,false);
+    await archiveCount(allCount).waitFor();
+    await removeSelected.click();
+    await confirmRemoval(page,2);
+    await archiveCount(allCount-2).waitFor();
+    assert.equal(await archiveItem('bt_manual').count(),0);
+    assert.equal(await archiveItem('track_old-selected').count(),0);
+    assert.deepEqual((await tracker()).cards,originals);
+    await page.reload();
+    await refresh(page);
+    await archiveCount(allCount-2).waitFor();
+    assert.equal(await archiveItem('bt_manual').count(),0);
+    assert.equal(await archiveItem('unassigned').count(),1);
+    pass('출력 보관함의 선택 삭제는 필터에 표시된 선택 항목만 제거하고 재접속 뒤 유지');
+
+    await archiveItem('track_'+individual.id).check();
+    await archiveItem('unassigned').check();
+    const archivePrint=await popupFor(page,()=>archive.getByRole('button',{name:'선택 카드 인쇄 미리보기'}).click());
+    await archivePrint.evaluate(()=>{window.print=()=>window.dispatchEvent(new Event('afterprint'));});
+    await archivePrint.getByRole('button',{name:'인쇄 / PDF 저장'}).click();
+    await archiveCount(allCount-2).waitFor();
+    await archivePrint.getByRole('button',{name:'모든 항목 선택'}).click();
+    await finishPrint(archivePrint,2);
+    await archiveCount(allCount-4).waitFor();
+    await archivePrint.getByText('2건의 인쇄 완료를 확인했습니다.').waitFor();
+    await archivePrint.close();
+    await archive.getByLabel('인쇄할 반').selectOption(classA);
+    await clearArchive.click();
+    await confirmRemoval(page,allCount-4);
+    await archiveCount(0).waitFor();
+    await countButton(1).waitFor();
+    if(await countButton(1).getAttribute('aria-expanded')==='false')await countButton(1).click();
+    const storedQueuePrint=await popupFor(page,()=>queue.getByRole('button',{name:'전체 인쇄',exact:true}).click());
+    assert.deepEqual(await storedQueuePrint.locator('.bt-card h2').allTextContents(),['연산책']);
+    await storedQueuePrint.close();
+    await page.reload();
+    await refresh(page);
+    await archiveCount(0).waitFor();
+    const cleared=await tracker();
+    assert.deepEqual(cleared.cards,originals);
+    assert.equal(Object.keys(cleared.outputArchive).length,allCount);
+    assert.ok(Object.values(cleared.outputArchive).every(value=>value===false));
+    assert.deepEqual(cleared.templates,originalTracker.templates);
+    assert.equal(cleared.approvedAreaVersion,originalTracker.approvedAreaVersion);
+    assert.deepEqual(await Promise.all([studentA,studentB,studentC].map(async id=>(await owner.doc('practiceProgress/'+id).get()).data())),originalProgress);
+    pass('출력 보관함 일괄 완료·전체 비우기 이후 대기함 인쇄와 원본·승인 기준·학생 진도 보존');
+
+    await page.evaluate(({courseId,studentA})=>{BT.choose(courseId,'연산책');BT.student(studentA);},{courseId,studentA});
+    await page.getByRole('button',{name:'출력 보관함 추가'}).click();
+    await archiveCount(1).waitFor();
+    assert.equal(await archiveItem('bt_manual').count(),1);
+    assert.deepEqual((await tracker()).cards,originals);
+    const oldPrint=await popupFor(page,()=>archive.getByRole('button',{name:'선택 카드 인쇄 미리보기'}).click());
+    await oldPrint.evaluate(()=>{window.print=()=>{};});
+    await oldPrint.getByRole('button',{name:'인쇄 / PDF 저장'}).click();
+    await oldPrint.getByRole('checkbox').check();
+    await archive.getByRole('button',{name:'삭제',exact:true}).click();
+    await confirmRemoval(page,1);
+    await archiveCount(0).waitFor();
+    await page.getByRole('button',{name:'출력 보관함 추가'}).click();
+    await archiveCount(1).waitFor();
+    await finishPrint(oldPrint,1);
+    await oldPrint.getByText('0건의 인쇄 완료를 확인했습니다.').waitFor();
+    await archiveCount(1).waitFor();
+    await oldPrint.close();
+    assert.deepEqual((await tracker()).cards,originals);
+    await refresh(page,'classes');
+    await openClass(classB);
+    const reprintHidden=await popupFor(page,()=>page.locator('button[onclick*="'+individual.id+'"]').and(page.getByRole('button',{name:'책갈피 인쇄',exact:true})).click());
+    assert.equal(await reprintHidden.locator('.bt-card h2').textContent(),'고쟁이');
+    await reprintHidden.close();
+    assert.deepEqual((await tracker()).cards,originals);
+    pass('보관함에 다시 추가할 때 같은 원본 ID 재사용, 오래된 인쇄 창에서 재추가 항목 보호, 숨긴 카드 재인쇄');
     assert.deepEqual(errors,[]);
   }finally{
     if(browser)await browser.close();

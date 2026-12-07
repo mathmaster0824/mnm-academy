@@ -9,7 +9,7 @@ const approvedAreaCache=new Map(), areaLoads=new Map();
 const data=()=>db.settings?.bookTrackerV1||{templates:{},cards:{}};
 const key=(c,b)=>encodeURIComponent(c)+'|'+encodeURIComponent(norm(b));
 const opt=(v,n,s)=>'<option value="'+esc(v)+'" '+(v===s?'selected':'')+'>'+esc(n)+'</option>';
-const btn=(label,action)=>'<button class="btn sm outline" onclick="'+esc(action)+'">'+esc(label)+'</button>';
+const btn=(label,action,disabled=false)=>'<button class="btn sm outline"'+(disabled?' disabled':'')+' onclick="'+esc(action)+'">'+esc(label)+'</button>';
 function safeCatalog(c){try{return courseBookCatalog(c)||[];}catch(e){console.warn('tracker catalog',e);return [];}}
 function books(c){const lv=courseGradeLevel(c);return [...new Set([...Object.values(BOOK_PRESETS[lv]||{}).flat(2),...safeCatalog(c)].map(norm))];}
 const curriculum2022={"초3-1":"덧셈과 뺄셈:세 자리 수 덧셈,받아올림,세 자리 수 뺄셈,받아내림,어림과 검산,활용|평면도형:선분과 직선과 반직선,각,직각,직각삼각형,직사각형,정사각형|나눗셈:똑같이 나누기,묶어 나누기,곱셈과 나눗셈 관계,나눗셈 계산,활용|곱셈:두 자리 수와 한 자리 수,올림 없는 곱셈,올림 있는 곱셈,활용|길이와 시간:mm와 cm,km와 m,길이 계산,초와 분,시간 덧셈,시간 뺄셈|분수와 소수:등분할,분수의 뜻,단위분수,분모가 같은 분수 비교,단위분수 비교,소수의 뜻,소수의 크기 비교","초3-2":"곱셈:세 자리 수와 한 자리 수,몇십과 몇십의 곱셈,두 자리 수와 두 자리 수,곱셈 어림,활용|나눗셈:두 자리 수와 한 자리 수,세 자리 수와 한 자리 수,나머지,검산,활용|원:원의 중심,반지름,지름,원의 성질,컴퍼스 사용|분수:분수로 나타내기,진분수,가분수,대분수,분수의 변환,크기 비교|들이와 무게:L와 mL,kg와 g,들이 계산,무게 계산,어림과 측정|그림그래프:자료 수집,자료 정리,그림그래프 읽기,그림그래프 그리기,자료 해석","초4-1":"큰 수:만,억과 조,수의 크기,뛰어 세기|각도:각도 재기,각도 어림,삼각형 각의 합,사각형 각의 합|곱셈과 나눗셈:세 자리 곱셈,두 자리 나눗셈,몫과 나머지,활용|평면도형의 이동:밀기,뒤집기,돌리기,점의 이동,규칙|막대그래프:읽기,그리기,해석|규칙 찾기:수 배열,도형 배열,계산식 규칙,등호와 동치 관계","초4-2":"분수의 덧셈과 뺄셈:동분모 덧셈,동분모 뺄셈,대분수 계산,활용|삼각형:이등변삼각형,정삼각형,예각삼각형,둔각삼각형|소수의 덧셈과 뺄셈:소수 자릿값,크기 비교,덧셈,뺄셈|사각형:수직과 평행,사다리꼴,평행사변형,마름모,직사각형과 정사각형|꺾은선그래프:읽기,그리기,해석|다각형:다각형,정다각형,대각선,도형 구성","초5-1":"자연수의 혼합 계산:덧셈과 뺄셈,곱셈과 나눗셈,괄호,혼합 계산|약수와 배수:약수,배수,공약수,최대공약수,공배수,최소공배수|규칙과 대응:대응 관계,식으로 표현|약분과 통분:분수의 성질,약분,통분,크기 비교|분수의 덧셈과 뺄셈:이분모 덧셈,이분모 뺄셈,대분수 계산,활용|다각형의 둘레와 넓이:둘레,넓이 단위,직사각형,평행사변형,삼각형,마름모,사다리꼴","초5-2":"수의 범위와 어림하기:이상과 이하,초과와 미만,올림,버림,반올림|분수의 곱셈:분수와 자연수,분수끼리 곱셈,대분수 곱셈,활용|합동과 대칭:합동,대응점과 대응변,선대칭,점대칭|소수의 곱셈:소수와 자연수,소수끼리 곱셈,곱의 크기,활용|직육면체:구성 요소,겨냥도,전개도|평균과 가능성:평균,평균 활용,가능성 비교,가능성 예상","초6-1":"분수의 나눗셈:자연수의 나눗셈,분수와 자연수,대분수 나눗셈,활용|각기둥과 각뿔:각기둥,각뿔,구성 요소,전개도|소수의 나눗셈:소수와 자연수,몫의 소수점,활용|비와 비율:비,비율,백분율,활용|여러 가지 그래프:띠그래프,원그래프,자료 해석|직육면체의 부피와 겉넓이:부피 단위,부피,겉넓이,활용","초6-2":"분수의 나눗셈:분수끼리 나눗셈,대분수 나눗셈,혼합 계산,활용|소수의 나눗셈:소수끼리 나눗셈,몫의 어림,나머지,활용|공간과 입체:쌓기나무,위 앞 옆,입체 추론|비례식과 비례배분:비의 성질,비례식,비례배분,활용|원의 넓이:원주율,원주,원의 넓이,활용|원기둥 원뿔 구:구성 요소,원기둥 전개도,입체 비교","중1-1":"소인수분해:소수와 합성수,거듭제곱,소인수분해,약수,최대공약수,최소공배수|정수와 유리수:정수와 유리수,수직선,절댓값,대소 비교,덧셈,뺄셈,곱셈,나눗셈,혼합 계산|문자와 식:문자 사용,식의 값,일차식,동류항,식의 계산,방정식과 항등식,등식의 성질,일차방정식,활용|좌표평면과 그래프:순서쌍,좌표평면,그래프 해석,정비례,반비례","중1-2":"기본도형:점 선 면,각,위치 관계,평행선의 성질,작도,삼각형 합동|평면도형:다각형,내각과 외각,부채꼴,호의 길이,넓이|입체도형:다면체,회전체,겉넓이,부피|자료와 가능성:평균,중앙값,최빈값,대푯값 선택,줄기와 잎 그림,도수분포표,히스토그램,도수분포다각형,상대도수,자료 해석,통계적 탐구","중2-1":"유리수와 순환소수:유한소수,순환소수,분수로 표현|식의 계산:지수법칙,단항식 계산,다항식 계산|일차부등식:부등식 성질,일차부등식 풀이,활용|연립일차방정식:미지수 두 개,대입법,가감법,해의 개수,활용|일차함수:함수,그래프,기울기,절편,식 구하기,그래프 관계,연립방정식과 그래프","중2-2":"삼각형의 성질:이등변삼각형,직각삼각형 합동,외심,내심|사각형의 성질:평행사변형,직사각형,마름모,정사각형,사다리꼴|도형의 닮음:닮음비,삼각형 닮음 조건,평행선과 선분비,중점 연결,무게중심,넓이비와 부피비|피타고라스 정리:정리,역,평면 활용,입체 활용|확률:경우의 수,합과 곱,확률,확률의 계산","중3-1":"실수와 그 계산:제곱근의 뜻,근호,제곱근 성질,대소 비교,무리수,실수,근호 곱셈,근호 나눗셈,분모 유리화,근호 덧셈과 뺄셈,혼합 계산|다항식의 곱셈과 인수분해:다항식 곱셈,곱셈 공식,공식 활용,공식 변형,공통인수,완전제곱식,제곱의 차,이차식 인수분해,복잡한 인수분해|이차방정식:뜻과 해,인수분해 풀이,중근,제곱근 풀이,완전제곱식,근의 공식,복잡한 방정식,활용|이차함수:뜻,기본 그래프,평행이동,표준형,일반형,계수 부호,식 구하기,그래프 활용","중3-2":"삼각비:삼각비의 뜻,특수각,삼각비 값,길이 구하기,넓이 활용|원의 성질:현,접선,원주각,원주각의 성질,원에 내접하는 사각형,접선과 현|통계:편차,분산,표준편차,사분위수,상자그림,공학 도구로 상자그림,분포 비교,산점도,상관관계","공통수학1":"다항식:다항식 연산,곱셈공식,공식 변형,다항식 나눗셈,항등식,미정계수법,나머지정리,인수정리,조립제법,인수분해|방정식과 부등식:복소수,복소수 연산,이차방정식,판별식,근과 계수,이차함수 그래프,직선과 포물선,최대 최소,삼차방정식,사차방정식,연립이차방정식,연립일차부등식,절댓값 부등식,이차부등식,연립이차부등식|경우의 수:합의 법칙,곱의 법칙,순열,조건부 순열,조합,조건부 조합|행렬:행렬의 뜻,같은 행렬,덧셈과 뺄셈,실수배,곱셈,곱셈 성질","공통수학2":"도형의 방정식:두 점 사이 거리,내분점,직선의 방정식,평행과 수직,점과 직선 거리,원의 방정식,원과 직선,평행이동,대칭이동|집합과 명제:집합 표현,포함 관계,집합 연산,원소 개수,명제,조건,역과 대우,필요충분조건,증명,절대부등식|함수와 그래프:함수,합성함수,역함수,유리함수,무리함수","대수":"지수와 로그:거듭제곱근,지수 확장,지수법칙,로그 정의,로그 성질,상용로그,지수함수,로그함수,그래프,방정식,부등식|삼각함수:일반각,호도법,삼각함수 정의,그래프,삼각함수 성질,사인법칙,코사인법칙,삼각형 넓이|수열:등차수열,등차수열 합,등비수열,등비수열 합,시그마,여러 수열의 합,귀납적 정의,수학적 귀납법","미적분1":"함수의 극한과 연속:극한의 뜻,극한 계산,좌극한과 우극한,연속,연속함수 성질|미분:미분계수,도함수,다항함수 미분,접선,평균값 정리,증가와 감소,극대 극소,그래프,최대 최소,방정식과 부등식,속도와 가속도|적분:부정적분,정적분,정적분 성질,넓이,속도와 거리","확률과통계":"경우의 수:원순열,중복순열,같은 것이 있는 순열,중복조합,이항정리|확률:확률의 뜻,확률의 성질,덧셈정리,조건부확률,독립과 종속,곱셈정리,독립시행|통계:확률변수,이산확률분포,기댓값과 분산,이항분포,정규분포,표준정규분포,모집단과 표본,표본평균,모평균 추정"};
@@ -77,7 +77,7 @@ async function write(field,id,value){
   try{
     return await commitTracker(tracker=>{
       const next={...tracker[field]};
-      if(value===null)delete next[id];else next[id]=value;
+      next[id]=value;
       return {changes:{[field]:next},result:true};
     });
   }catch(error){alert('저장 실패: '+error.message);return false;}
@@ -130,15 +130,69 @@ function preparedExistingTargets(){
   const findExisting=savedTrackLookup(tracker.cards||{});
   return currentTrackTargets().filter(target=>!findExisting(target)&&approvedTemplate(tracker,target.track.courseId,target.track.book));
 }
-function printQueueEntries({byStudent=true}={}){
-  return Object.entries(data().cards||{}).filter(([,card])=>
+// Older cards are visible by default. Only print-list membership is changed here.
+function outputVersion(tracker,id){return tracker.outputArchive?.[id]??'';}
+function outputEntries(tracker=data()){
+  return Object.entries(tracker.cards||{}).filter(([id])=>outputVersion(tracker,id)!==false);
+}
+function printQueueEntries({byStudent=true,entries=outputEntries()}={}){
+  return entries.filter(([,card])=>
     (!state.printClass||(card.studentId&&classesForStudent(card.studentId).some(cls=>cls.id===state.printClass)))&&
     (!byStudent||!state.printStudent||card.studentId===state.printStudent));
 }
+function outputSnapshot(records){
+  const tracker=data();
+  return records.map(([id,card])=>({id,version:outputVersion(tracker,id),label:queueLabel(card)}));
+}
+async function updateOutputArchive(entries,hide,key){
+  const current=data().outputArchive;
+  if(!key||key!==queueKey())throw new Error('원장 계정으로 다시 로그인해 주세요.');
+  const {count,outputArchive}=await commitTracker(tracker=>{
+    if(key!==queueKey())throw new Error('원장 계정으로 다시 로그인해 주세요.');
+    const outputArchive={...tracker.outputArchive};
+    let count=0;
+    for(const {id,version} of entries){
+      if(!Object.hasOwn(tracker.cards||{},id))continue;
+      const saved=outputVersion(tracker,id);
+      if(hide?(saved===false||saved!==version):saved!==false)continue;
+      outputArchive[id]=hide?false:crypto.randomUUID();
+      count++;
+    }
+    return {changes:count?{outputArchive}:null,result:{count,outputArchive}};
+  });
+  if(key===queueKey()&&count&&data().outputArchive===current&&db.settings?.bookTrackerV1){
+    db.settings.bookTrackerV1.outputArchive=outputArchive;
+  }
+  return count;
+}
+function refreshOutputArchive(message,error=false){
+  state.outputNotice=message;
+  const archive=document.getElementById('btOutputArchive');
+  if(archive)archive.outerHTML=renderPrintQueue();
+  if(error)showActionToast(message,{error:true});
+}
+async function hideOutputEntries(entries,key){
+  const count=await updateOutputArchive(entries,true,key);
+  if(key===queueKey()){
+    for(const {id} of entries)state.selected.delete(id);
+    refreshOutputArchive('출력 보관함에서 '+count+'건을 제거했습니다.');
+  }
+  return count;
+}
+function confirmOutputRemoval(records,title){
+  if(!records.length)return refreshOutputArchive('삭제할 책갈피를 선택하세요.',true);
+  const key=queueKey(), entries=outputSnapshot(records);
+  openConfirm(title,'출력 보관함에서 '+entries.length+'건을 제거할까요?',async()=>{
+    try{await hideOutputEntries(entries,key);}
+    catch(error){refreshOutputArchive('출력 보관함을 갱신하지 못했습니다. '+error.message,true);}
+  });
+}
 function renderPrintQueue(){
-  const students=new Map(printQueueEntries({byStudent:false}).flatMap(([,card])=>
+  const entries=outputEntries();
+  const students=new Map(printQueueEntries({byStudent:false,entries}).flatMap(([,card])=>
     card.studentId?[[card.studentId,studentById(card.studentId)?.name||card.student||card.studentId]]:[]));
-  const rows=printQueueEntries();
+  const rows=printQueueEntries({entries});
+  const anySelected=rows.some(([id])=>state.selected.has(id));
   const controls='<div class="row" style="gap:8px;flex-wrap:wrap">'+
     '<label>인쇄할 반 <select onchange="BT.filterPrint(\'printClass\',this.value)">'+opt('','전체 반',state.printClass)+
     sortedClasses().map(cls=>opt(cls.id,cls.name,state.printClass)).join('')+'</select></label>'+
@@ -147,12 +201,16 @@ function renderPrintQueue(){
     '<label><input id="btSelectVisible" type="checkbox" '+(rows.length?'':'disabled ')+
     (rows.length&&rows.every(([id])=>state.selected.has(id))?'checked ':'')+
     'onchange="BT.selectVisible(this.checked)"> 표시된 책갈피 전체 선택</label></div>';
-  const list=rows.map(([id,card])=>'<p><label><input type="checkbox" '+
+  const list=rows.map(([id,card])=>'<p><label><input type="checkbox" data-output-id="'+esc(id)+'" '+
     (state.selected.has(id)?'checked ':'')+'onchange="BT.select('+esc(JSON.stringify(id))+',this.checked)"> '+
     esc([studentById(card.studentId)?.name||card.student||'교재용',card.courseName,card.book].filter(Boolean).join(' · '))+
     '</label> '+btn('삭제','BT.remove('+JSON.stringify(id)+')')+'</p>').join('');
-  return '<div class="card" style="padding:12px"><h3>출력 보관함</h3>'+controls+
-    (list||'<p>표시할 책갈피가 없습니다.</p>')+btn('선택 카드 인쇄 미리보기','BT.printAdaptive()')+'</div>';
+  return '<section id="btOutputArchive" class="card" style="padding:12px"><h3>출력 보관함 <span class="badge gray">'+entries.length+'건</span></h3>'+
+    '<p role="status">'+esc(state.outputNotice||'')+'</p>'+controls+
+    (list||'<p>표시할 책갈피가 없습니다.</p>')+
+    '<div class="row">'+btn('선택 카드 인쇄 미리보기','BT.printAdaptive()')+
+    btn('선택 삭제','BT.removeOutput(false)',!anySelected)+
+    btn('전체 비우기','BT.removeOutput(true)',!entries.length)+'</div></section>';
 }
 function printDetails(id,record,progress){
   const tracks=progress?.tracks||[];
@@ -196,10 +254,10 @@ async function renderPrintWindow(popup,records,warning='',confirmation){
     if(confirmation)popup.document.querySelector('.bt-print-controls').append(confirmation);
   }catch(error){printError(popup,error.message||'책갈피를 불러오지 못했습니다.');}
 }
-function openPrint(records){
+function openPrint(records,completion){
   if(!records.length)return alert('출력할 카드 또는 학습 영역을 선택하세요.');
   const popup=openPrintWindow();
-  if(popup)return renderPrintWindow(popup,records);
+  if(popup)return renderPrintWindow(popup,records,'',completion?.(popup.document));
 }
 async function printTrackTargets(targets,popup,queue=false){
   const key=queue?queueKey():'';
@@ -256,6 +314,25 @@ function removeQueueEntries(entries,key){
     return {entries:kept,count:current.length-kept.length};
   },key);
 }
+async function clearQueuedEntries(entries,key,printed=false){
+  const count=await removeQueueEntries(entries,key);
+  if(key===queueKey()){
+    for(const {token} of entries)queueState.selected.delete(token);
+    refreshQueueBar(printed?'인쇄 완료 '+count+'건을 대기함에서 정리했습니다.':'인쇄 대기함에서 '+count+'건을 제거했습니다.');
+  }
+  return count;
+}
+function confirmQueueRemoval(title,select){
+  const key=queueKey();
+  try{
+    const entries=readQueue(key).filter(select);
+    if(!entries.length)return refreshQueueBar('삭제할 책갈피를 선택하세요.',true);
+    openConfirm(title,'인쇄 대기함에서 '+entries.length+'건을 제거할까요?',async()=>{
+      try{await clearQueuedEntries(entries,key);}
+      catch(error){refreshQueueBar(error.message,true);}
+    });
+  }catch(error){refreshQueueBar(error.message,true);}
+}
 function queueLabel(card){
   if(!card)return '저장된 책갈피를 찾을 수 없음';
   return [studentById(card.studentId)?.name||card.student,courseById(card.course)?.name||card.courseName,card.book]
@@ -276,6 +353,7 @@ window.renderBookmarkQueueBar=function(){
   try{entries=readQueue(key);}
   catch(error){return '<section id="btPrintQueue" role="status">인쇄 대기함을 열 수 없습니다. '+esc(error.message)+'</section>';}
   const cards=data().cards||{};
+  const anySelected=entries.some(({token})=>queueState.selected.has(token));
   const rows=queueState.open?entries.map(({id,token})=>
     '<div class="row" style="justify-content:space-between;gap:8px"><label><input type="checkbox" data-queue-token="'+esc(token)+'" '+
       (queueState.selected.has(token)?'checked ':'')+'onchange="BT.selectQueued(this)"> '+
@@ -284,9 +362,11 @@ window.renderBookmarkQueueBar=function(){
     '<button class="btn sm outline" aria-expanded="'+queueState.open+'" onclick="BT.toggleQueue()">인쇄 대기함 '+entries.length+'건</button>'+
     '<span role="status" style="margin-left:8px;'+(queueState.error?'color:#9c2828':'')+'">'+esc(queueState.message)+'</span>'+
     (queueState.open?'<div style="margin-top:8px">'+(rows?
-      '<div style="display:grid;gap:4px;max-height:270px;overflow:auto">'+rows+'</div><div class="row" style="margin-top:8px;gap:8px">'+
-      btn('선택 인쇄','BT.printQueued(false)')+btn('전체 인쇄','BT.printQueued(true)')+'</div>':
-      '<p>인쇄 대기 중인 책갈피가 없습니다.</p>')+'</div>':'')+'</section>';
+      '<div style="display:grid;gap:4px;max-height:270px;overflow:auto">'+rows+'</div>':
+      '<p>인쇄 대기 중인 책갈피가 없습니다.</p>')+'<div class="row" style="margin-top:8px;gap:8px">'+
+      btn('선택 인쇄','BT.printQueued(false)',!anySelected)+btn('전체 인쇄','BT.printQueued(true)',!entries.length)+
+      btn('선택 삭제','BT.removeQueuedList(false)',!anySelected)+btn('전체 비우기','BT.removeQueuedList(true)',!entries.length)+
+      '</div></div>':'')+'</section>';
 };
 window.addEventListener('storage',event=>{if(event.key===null||event.key===queueKey())refreshQueueBar();});
 
@@ -346,12 +426,12 @@ function syncQueueButtons(){
   }
 }
 
-function addPrintConfirmation(doc,entries,onComplete){
+function addPrintConfirmation(doc,entries,listName,onComplete){
   const panel=doc.createElement('section');
   panel.hidden=true;
   panel.style.marginTop='12px';
   const heading=doc.createElement('p');
-  heading.textContent='실제로 인쇄된 항목만 확인해 주세요. 인쇄를 취소했거나 실패한 항목은 대기함에 남겨 두세요.';
+  heading.textContent='실제로 인쇄된 항목만 선택해 주세요. 인쇄를 취소했거나 실패한 항목은 '+listName+'에 남겨 두세요.';
   const selectAll=doc.createElement('button');
   selectAll.textContent='모든 항목 선택';
   const done=doc.createElement('button');
@@ -369,12 +449,13 @@ function addPrintConfirmation(doc,entries,onComplete){
   done.onclick=async()=>{
     const confirmed=fields.filter(({input})=>input.checked&&!input.disabled);
     if(!confirmed.length){status.textContent='인쇄를 마친 책갈피를 선택해 주세요.';return;}
+    if(!doc.defaultView.confirm('인쇄가 끝난 '+confirmed.length+'건을 '+listName+'에서 제거할까요?'))return;
     done.disabled=true;
     try{
       const count=await onComplete(confirmed.map(({entry})=>entry));
       for(const {input} of confirmed){input.disabled=true;input.checked=false;}
       status.textContent=count+'건의 인쇄 완료를 확인했습니다.';
-    }catch(error){status.textContent='대기함을 갱신하지 못했습니다. '+error.message;}
+    }catch(error){status.textContent=listName+' 목록을 갱신하지 못했습니다. '+error.message;}
     finally{done.disabled=false;}
   };
   panel.append(heading,...fields.map(({row})=>row),selectAll,done,status);
@@ -406,9 +487,7 @@ async useQueueButton(button,add){
     const entries=new Map(readQueue(key).map(entry=>[entry.id,entry]));
     if(remove){
       const {queued}=queueButtonStatus(button,savedTrackLookup(data().cards||{}),entries);
-      await removeQueueEntries(queued,key);
-      for(const entry of queued)queueState.selected.delete(entry.token);
-      refreshQueueBar('대기함에서 삭제했습니다.');
+      await clearQueuedEntries(queued,key);
     }else await add();
   }catch(error){refreshQueueBar(error.message,true);}
   finally{
@@ -422,14 +501,18 @@ toggleQueue(){queueState.open=!queueState.open;refreshQueueBar();},
 selectQueued(input){
   const token=input.dataset.queueToken;
   if(input.checked)queueState.selected.add(token);else queueState.selected.delete(token);
+  const bar=document.getElementById('btPrintQueue');
+  const print=bar?.querySelector('button[onclick="BT.printQueued(false)"]');
+  const remove=bar?.querySelector('button[onclick="BT.removeQueuedList(false)"]');
+  const anySelected=Boolean(bar?.querySelector('[data-queue-token]:checked'));
+  if(print)print.disabled=!anySelected;
+  if(remove)remove.disabled=!anySelected;
 },
-async removeQueued(token){
-  try{
-    const key=queueKey();
-    await removeQueueEntries(readQueue(key).filter(entry=>entry.token===token),key);
-    queueState.selected.delete(token);
-    refreshQueueBar('대기함에서 삭제했습니다.');
-  }catch(error){refreshQueueBar(error.message,true);}
+removeQueued(token){
+  confirmQueueRemoval('인쇄 대기함 삭제',entry=>entry.token===token);
+},
+removeQueuedList(all){
+  confirmQueueRemoval(all?'인쇄 대기함 전체 비우기':'인쇄 대기함 선택 삭제',entry=>all||queueState.selected.has(entry.token));
 },
 async printQueued(all){
   const key=queueKey();
@@ -447,12 +530,8 @@ async printQueued(all){
     const available=entries.filter(({id})=>Object.hasOwn(cards,id));
     const missing=entries.length-available.length;
     if(!available.length)throw new Error('저장된 책갈피를 찾을 수 없습니다. 대기함에 항목이 남아 있습니다.');
-    const panel=addPrintConfirmation(popup.document,available.map(entry=>({...entry,label:queueLabel(cards[entry.id])})),async confirmed=>{
-      const count=await removeQueueEntries(confirmed,key);
-      for(const {token} of confirmed)queueState.selected.delete(token);
-      refreshQueueBar('인쇄 완료 '+count+'건을 대기함에서 정리했습니다.');
-      return count;
-    });
+    const panel=addPrintConfirmation(popup.document,available.map(entry=>({...entry,label:queueLabel(cards[entry.id])})),
+      '인쇄 대기함',confirmed=>clearQueuedEntries(confirmed,key,true));
     await renderPrintWindow(popup,available.map(({id})=>[id,cards[id]]),missing?
       '저장된 책갈피를 찾을 수 없는 '+missing+'건은 대기함에 남겨 두었습니다.':'',panel);
   }catch(error){printError(popup,error.message||'책갈피를 불러오지 못했습니다.');}
@@ -533,7 +612,9 @@ preview(){
   return openPrint([['',{...template,studentId:state.student}]]);
 },
 printAdaptive(){
-  return openPrint(printQueueEntries().filter(([id])=>state.selected.has(id)));
+  const records=printQueueEntries().filter(([id])=>state.selected.has(id));
+  const entries=outputSnapshot(records), key=queueKey();
+  return openPrint(records,doc=>addPrintConfirmation(doc,entries,'출력 보관함',confirmed=>hideOutputEntries(confirmed,key)));
 },
 choose(c,b){state.course=c;state.book=b||books(c)[0]||'';load();render();},
 field:saveField,
@@ -548,12 +629,15 @@ async queue(){
   const target=currentTrackTargets().find(({student,track})=>
     student.id===state.student&&track.courseId===state.course&&norm(track.book)===norm(state.book));
   if(!target)return alert('이 교재가 배정된 학생을 선택하세요.');
+  const key=queueKey();
   try{
     const {selected,pending}=await generateTrackCards([target]);
     if(pending.length)return alert('이 과정의 승인 영역을 먼저 불러오세요.');
+    await updateOutputArchive(selected.map(id=>({id})),false,key);
     state.printClass='';
     state.printStudent=state.student;
     state.selected=new Set(selected);
+    state.outputNotice='';
     state.approvedNotice='학생 책갈피를 출력 보관함에서 선택했습니다.';
   }catch(error){state.approvedNotice='책갈피 생성 실패 · '+error.message;}
   render();
@@ -576,8 +660,16 @@ select(id,v){
     all.checked=rows.length>0&&rows.every(([key])=>state.selected.has(key));
     all.indeterminate=!all.checked&&rows.some(([key])=>state.selected.has(key));
   }
+  const remove=document.querySelector('#btOutputArchive button[onclick="BT.removeOutput(false)"]');
+  if(remove)remove.disabled=!rows.some(([key])=>state.selected.has(key));
 },
-async remove(id){if(confirm('출력 보관함에서 삭제할까요?')&&await write('cards',id,null)){state.selected.delete(id);render();}},
+remove(id){
+  confirmOutputRemoval(outputEntries().filter(([key])=>key===id),'출력 보관함 삭제');
+},
+removeOutput(all){
+  confirmOutputRemoval(all?outputEntries():printQueueEntries().filter(([id])=>state.selected.has(id)),
+    all?'출력 보관함 전체 비우기':'출력 보관함 선택 삭제');
+},
 
 };
 function renderTrackerInner(){
