@@ -277,6 +277,71 @@ async function main() {
     await Promise.all(documents.map(([id,doc])=>copy.doc(id).set(doc)));
     for(const [id,doc] of documents)assert.deepEqual((await copy.doc(id).get()).data(),doc);
     pass('운영 앱의 JSON 백업 경로를 재현하고 다른 에뮬레이터 프로젝트에서 ID·연결 복원 대조');
+
+    await refresh(page,'classes');
+    await page.evaluate(id=>{currentSubState.classId=id;render();},classA);
+    const trackButton=page.locator('button[onclick="BT.printTrack(\''+studentA+'\',\'old-skipped\')"]');
+    const existingPreview=await popupFor(page,()=>trackButton.click());
+    assert.equal(await existingPreview.locator('article[data-side=front] h2').textContent(),'익힘책');
+    await existingPreview.close();
+    const savedCard=(await tracker()).cards['track_old-skipped'];
+    assert.ok(savedCard);
+    const repeatPreview=await popupFor(page,()=>trackButton.click());
+    await repeatPreview.close();
+    assert.deepEqual((await tracker()).cards['track_old-skipped'],savedCard);
+    assert.deepEqual((await owner.doc('practiceProgress/'+studentA).get()).data(),progA);
+    pass('반 관리에서 진행 교재 즉시 생성 후 같은 책갈피 재인쇄 및 기존 진도 보존');
+
+    await page.getByText('학생·교재 선택 인쇄',{exact:true}).click();
+    const batch=page.locator('form').filter({has:page.getByRole('button',{name:'선택한 교재 책갈피 인쇄'})});
+    const choose=(stu,id)=>batch.getByRole('checkbox').filter({visible:true}).and(batch.locator('input[name=track]'))
+      .evaluateAll((inputs,key)=>inputs.findIndex(input=>input.value===key),JSON.stringify([stu,id]));
+    for(const [stu,id] of [[studentA,'old-manual'],[studentA,'no-approval'],[studentB,individual.id]]){
+      const index=await choose(stu,id);
+      assert.ok(index>=0);
+      await batch.locator('input[name=track]').nth(index).check();
+    }
+    const selectedPrint=await popupFor(page,()=>batch.getByRole('button',{name:'선택한 교재 책갈피 인쇄'}).click());
+    assert.deepEqual((await selectedPrint.locator('article[data-side=front] h2').allTextContents()).sort(),['고쟁이','연산책']);
+    assert.equal(await selectedPrint.getByText(/승인 소분이 없어 인쇄를 보류한 교재 1건/).count(),1);
+    await selectedPrint.close();
+    assert.ok(!(await tracker()).cards['track_no-approval']);
+    assert.deepEqual((await tracker()).cards.bt_manual,legacy);
+    pass('반 화면에서 학생·교재 선택 일괄 인쇄, 미승인 교재 안내, 기존 카드 재사용');
+
+    await page.locator('#bulkTrackCourseSel').selectOption(courseId);
+    await page.locator('#bulkTrackCategorySel').selectOption('2회독');
+    await page.locator('#bulkTrackBundleSel').selectOption('1');
+    const beforeBundle=(await tracker()).cards;
+    const bundlePrint=await popupFor(page,()=>page.getByRole('button',{name:'배정된 묶음 책갈피 인쇄'}).click());
+    assert.deepEqual((await bundlePrint.locator('article[data-side=front] h2').allTextContents()).sort(),['익힘책 2회독','익힘책 2회독','일품','일품']);
+    await bundlePrint.close();
+    assert.deepEqual((await tracker()).cards,beforeBundle);
+    assert.deepEqual((await owner.doc('practiceProgress/'+studentB).get()).data(),progB);
+    pass('반 전체 등록에 사용한 교재 묶음을 배정 수정 없이 바로 인쇄');
+
+    const openAssignment=()=>page.evaluate(({studentB,courseId})=>{
+      currentSubState._newTrackDraft={[studentB]:{courseId,category:'1회독'}};
+      currentSubState._addingTrack={[studentB]:true};
+      render();
+    },{studentB,courseId});
+    await openAssignment();
+    const assignmentButton=page.getByRole('button',{name:'등록하고 책갈피 인쇄',exact:true});
+    const newPrint=await popupFor(page,()=>assignmentButton.click());
+    assert.deepEqual(await newPrint.locator('article[data-side=front] h2').allTextContents(),['개념책','익힘책','연산책']);
+    await newPrint.close();
+    const afterAssign=(await owner.doc('practiceProgress/'+studentB).get()).data();
+    assert.deepEqual(afterAssign.tracks.slice(0,progB.tracks.length),progB.tracks);
+    const afterAssignCards=(await tracker()).cards;
+    await refresh(page,'classes');
+    await page.evaluate(id=>{currentSubState.classId=id;render();},classA);
+    await openAssignment();
+    const reprintBundle=await popupFor(page,()=>assignmentButton.click());
+    assert.equal(await reprintBundle.locator('article[data-side=front]').count(),3);
+    await reprintBundle.close();
+    assert.deepEqual((await owner.doc('practiceProgress/'+studentB).get()).data(),afterAssign);
+    assert.deepEqual((await tracker()).cards,afterAssignCards);
+    pass('교재 추가의 등록·인쇄와 같은 묶음 재시도에서 기존 진도·카드 ID 보존');
     assert.deepEqual(errors,[]);
   }finally{
     if(browser)await browser.close();

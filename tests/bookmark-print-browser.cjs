@@ -14,7 +14,11 @@ async function main(){
     const page=await browser.newPage({viewport:{width:1400,height:1100}});
     await page.addScriptTag({path:'book-tracker-areas.js'});
     await page.addScriptTag({path:'book-tracker-print.js'});
-    const rows=await page.evaluate(approved=>bookTrackerAreas.rowsFor(bookTrackerAreas.readApproved(approved),'bm-m1-1'),approved);
+    const courses=await page.evaluate(input=>{
+      const data=bookTrackerAreas.readApproved(input);
+      return data.courses.map(course=>({courseName:course.name,rows:bookTrackerAreas.rowsFor(data,course.id)}));
+    },approved);
+    const rows=courses.find(course=>course.courseName==='중1-1').rows;
     assert.equal(rows.length,28);
     function sixCards(areas){
       return ['개념책','익힘책','연산책','익힘책 2회독','최상위라이트','일품'].map((book,index)=>({
@@ -23,60 +27,94 @@ async function main(){
       }));
     }
     async function verify(name,records){
-      const layout=await page.evaluate(async records=>{
+      const result=await page.evaluate(async records=>{
         const screen=await bookTrackerPrint.render(document,records);
-        const dots=[...document.querySelectorAll('.bt-grid i')];
-        const boxes=dots.map(dot=>dot.getBoundingClientRect());
-        const labels=[...document.querySelectorAll('.bt-grid span')].map(label=>({font:getComputedStyle(label).fontSize,text:label.textContent}));
-        const cards=[...document.querySelectorAll('.bt-card')];
-        const clipped=cards.some(card=>card.scrollWidth>card.clientWidth+1||card.scrollHeight>card.clientHeight+1||
-          card.querySelector('.bt-units').getBoundingClientRect().bottom>card.querySelector('footer').getBoundingClientRect().top);
+        const sheets=[...document.querySelectorAll('.bt-paper')];
         const mm=px=>px*25.4/96;
-        const gaps=boxes.slice(1).flatMap((box,i)=>box.top===boxes[i].top&&box.left>boxes[i].left?[mm(box.left-boxes[i].right)]:[]);
-        const dimensions=cards.map(card=>{
-          const bounds=card.getBoundingClientRect();
-          return {width:mm(bounds.width),height:mm(bounds.height),capacity:Number(card.dataset.capacity)};
+        const layout=sheets.map(sheet=>{
+          const page=sheet.getBoundingClientRect();
+          return {side:sheet.dataset.side,width:mm(page.width),height:mm(page.height),cards:[...sheet.children].map(card=>{
+            const bounds=card.getBoundingClientRect();
+            const dots=[...card.querySelectorAll('.bt-grid i')];
+            const boxes=dots.map(dot=>dot.getBoundingClientRect());
+            const labels=[...card.querySelectorAll('.bt-grid span')].map(label=>({font:getComputedStyle(label).fontSize,text:label.textContent}));
+            const gaps=boxes.slice(1).flatMap((box,i)=>box.top===boxes[i].top&&box.left>boxes[i].left?[mm(box.left-boxes[i].right)]:[]);
+            const last=card.querySelector('.bt-footer')||card.querySelector('.bt-units');
+            return {index:Number(card.dataset.cardIndex),x:mm(bounds.left-page.left),y:mm(bounds.top-page.top),
+              width:mm(bounds.width),height:mm(bounds.height),ids:[...card.querySelectorAll('[data-area-id]')].map(el=>el.dataset.areaId),
+              diameters:boxes.map(box=>mm(box.width)),gaps,labels,
+              clipped:Boolean(last&&last.getBoundingClientRect().bottom>bounds.bottom)||
+                card.scrollHeight>card.clientHeight+1||card.scrollWidth>card.clientWidth+1};
+          })};
         });
-        return {screen,dotCount:dots.length,diameters:boxes.map(box=>mm(box.width)),labels,clipped,
-          gaps:gaps.filter(gap=>gap<3),dimensions};
+        return {screen,layout};
       },records);
-      assert.equal(layout.dotCount,records.reduce((n,record)=>n+record.rows.length,0));
-      assert.ok(layout.diameters.every(value=>Math.abs(value-10)<.03));
-      assert.ok(layout.labels.every(value=>Math.abs(parseFloat(value.font)*.75-8)<.03));
-      assert.deepEqual(layout.labels.map(value=>value.text),records.flatMap(record=>record.rows.map(row=>row.label||row.name)));
-      assert.equal(layout.clipped,false);
-      assert.ok(layout.gaps.length&&layout.gaps.every(gap=>Math.abs(gap-2)<.03));
-      assert.ok(layout.dimensions.every(({width,height,capacity})=>
-        Math.abs(height-195)<.03&&Math.abs(width-(capacity===6?130/3:67))<.03));
+      const {screen,layout}=result;
+      const front=layout.filter(sheet=>sheet.side==='front').flatMap(sheet=>sheet.cards);
+      const back=layout.filter(sheet=>sheet.side==='back').flatMap(sheet=>sheet.cards);
+      assert.equal(front.length,records.length);
+      assert.equal(screen.counts[4]+screen.counts[6],records.length);
+      assert.equal(layout.length,screen.sheets);
+      assert.ok(layout.every(sheet=>Math.abs(sheet.width-297)<0.03&&Math.abs(sheet.height-210)<0.03));
+      if(screen.duplexCards){
+        assert.equal(back.length,records.length);
+        for(let i=0;i<layout.length;i+=2){
+          const pair=layout.slice(i,i+2);
+          assert.deepEqual(pair.map(sheet=>sheet.side),['front','back']);
+          for(const f of pair[0].cards){
+            const b=pair[1].cards.find(card=>card.index===f.index);
+            assert.ok(b);
+            assert.ok(Math.abs(f.x+b.x+f.width-297)<0.08,'back column mirrors the front');
+            assert.ok(Math.abs(b.y-f.y)<0.02);
+            assert.ok(Math.abs(b.width-f.width)<0.02);
+            assert.ok(Math.abs(b.height-f.height)<0.02);
+          }
+        }
+      }else assert.equal(back.length,0);
+      for(const [i,record] of records.entries()){
+        const sides=[front.find(card=>card.index===i),...back.filter(card=>card.index===i)];
+        assert.deepEqual(sides.flatMap(card=>card.ids),record.rows.map(row=>row.areaId));
+        assert.deepEqual(sides.flatMap(card=>card.labels.map(label=>label.text)),record.rows.map(row=>row.label||row.name));
+        for(const card of sides){
+          assert.ok(!card.clipped);
+          assert.ok(card.diameters.every(mm=>Math.abs(mm-10)<0.03));
+          assert.ok(card.gaps.every(mm=>Math.abs(mm-2)<0.03));
+          assert.ok(card.labels.every(label=>Math.abs(parseFloat(label.font)*.75-8)<0.03));
+          assert.ok(Math.abs(card.height-195)<0.03);
+        }
+      }
       const file=path.join(output,name+'.pdf');
       await page.pdf({path:file,preferCSSPageSize:true,printBackground:true});
       const info=execFileSync('pdfinfo',[file],{encoding:'utf8'});
-      assert.match(info,new RegExp('Pages:\\s+'+layout.screen.sheets+'\\b'));
+      assert.match(info,new RegExp('Pages:\\s+'+screen.sheets+'\\b'));
       assert.match(info,/Page size:\s+84[12][.\d]* x 59[45][.\d]* pts/);
       const text=execFileSync('pdftotext',[file,'-'],{encoding:'utf8'});
-      assert.ok(text.includes(records[0].book));
+      assert.ok(text.replace(/\s/g,'').includes(records[0].book.replace(/\s/g,'')));
       assert.ok(!text.includes('실제 크기(100%)'));
-      console.log(JSON.stringify({name,sheets:layout.screen.sheets,cards:layout.screen.counts,dots:layout.dotCount,file}));
-      return {screen:layout.screen,text};
+      console.log(JSON.stringify({name,sheets:screen.sheets,physical:screen.counts,duplex:screen.duplexCards,file}));
+      return screen;
     }
     const compact=await verify('a4-six-cards',sixCards(rows.slice(0,8)));
-    assert.equal(compact.screen.sheets,1);
-    assert.equal(compact.screen.counts[6],6);
-    const standard=await verify('middle1-1-approved-areas',sixCards(rows));
-    assert.match(standard.text,/G\.L의/);
-    assert.match(standard.text,/활용/);
-    assert.equal(standard.screen.counts[4],6);
-    const mixed=await verify('mixed-bookmark-batch',[...sixCards(rows.slice(0,8)).slice(0,3),...sixCards(rows)]);
-    assert.deepEqual(mixed.screen.counts,{4:9,6:0});
-    const long=Array.from({length:68},(_,i)=>({
-      unit:'긴 항목 검증 '+(Math.floor(i/15)+1),name:'긴 학습 영역 이름을 줄이지 않는지 확인합니다 '.repeat(3)+(i+1),
-      areaId:'test-print-'+i,unitId:'test-unit-'+Math.floor(i/15),
+    assert.equal(compact.sheets,1);
+    assert.equal(compact.counts[6],6);
+    const same=await verify('middle1-1-approved-areas',sixCards(rows));
+    assert.equal(same.counts[4],6);
+    const long=Array.from({length:35},(_,i)=>({
+      unit:'긴 항목 '+(Math.floor(i/8)+1),name:'긴 학습 영역과 조건 확인 '+(i+1),
+      areaId:'test-print-'+i,unitId:'test-unit-'+Math.floor(i/8),
     }));
-    const dense=await verify('dense-bookmark-continuation',[{...sixCards([])[0],book:'긴 영역 인쇄 시험',rows:long}]);
-    assert.ok(dense.screen.counts[4]>1);
-    assert.match(dense.text,/이어지는 책갈피 2/);
-    console.log('PASS A4 배치, 10mm 원, 8pt 글자, 실제 승인 28개 및 긴 목록 연속 인쇄');
+    const dense={...sixCards([])[0],book:'긴 영역 인쇄 시험',rows:long};
+    assert.equal((await verify('mixed-duplex-sheets',[...sixCards(rows.slice(0,8)),dense])).duplexCards,1);
+    if(courses.length>1){
+      assert.equal(courses.length,17);
+      assert.equal(courses.reduce((n,course)=>n+course.rows.length,0),519);
+      const catalog=await verify('all-17-courses',courses.map(course=>({...course,book:'검증용 교재 '+course.courseName,student:'검증용 학생'})));
+      assert.equal(catalog.counts[4],17);
+    }
+    await assert.rejects(page.evaluate(record=>bookTrackerPrint.render(document,[record]),{
+      ...dense,rows:[...long,...long,...long],
+    }),/한 장의 양면에 들어가지 않습니다/);
+    console.log('PASS 한 권 한 장, 양면 위치 대조, 10mm 원, 8pt 글자, 전체 영역 보존');
   }finally{await browser.close();}
 }
-
 main().catch(error=>{console.error(error);process.exitCode=1;});
