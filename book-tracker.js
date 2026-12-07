@@ -115,7 +115,8 @@ function generateTrackCards(targets){
       created++;
       selected.push(id);
     }
-    return {changes:created?{cards}:null,result:{created,pending,selected}};
+    const records=[...new Set(selected)].map(id=>[id,cards[id]]);
+    return {changes:created?{cards}:null,result:{created,pending,selected,records}};
   });
 }
 function currentTrackTargets(){
@@ -167,12 +168,18 @@ function printDetails(id,record,progress){
     student:record.textbookId&&!record.studentId?'':studentById(record.studentId)?.name||record.student||'',
     startDate:dates.startDate||'',targetDate:dates.targetDate||''};
 }
-async function openPrint(records){
-  if(!records.length)return alert('출력할 카드 또는 학습 영역을 선택하세요.');
+function openPrintWindow(){
   const popup=window.open('','_blank');
-  if(!popup)return alert('팝업을 허용하세요.');
+  if(!popup){alert('팝업을 허용하세요.');return null;}
   popup.document.write('<!doctype html><html lang="ko"><meta charset="utf-8"><title>책갈피 인쇄 미리보기</title><body></body></html>');
   popup.document.close();
+  popup.document.body.textContent='책갈피를 준비하고 있습니다.';
+  return popup;
+}
+function printError(popup,message){
+  if(popup&&!popup.closed)popup.document.body.textContent=message;
+}
+async function renderPrintWindow(popup,records,warning=''){
   try{
     const ids=new Set(records.map(([,record])=>record.studentId).filter(Boolean));
     const [progress,resolved]=await Promise.all([
@@ -181,10 +188,71 @@ async function openPrint(records){
     ]);
     const byStudent=new Map(progress);
     const printable=resolved.map(([id,record])=>printDetails(id,record,byStudent.get(record.studentId)));
-    await bookTrackerPrint.render(popup.document,printable,{onPrint:()=>popup.print()});
-  }catch(error){if(!popup.document.body.textContent)popup.document.body.textContent=error.message;}
+    await bookTrackerPrint.render(popup.document,printable,{onPrint:()=>popup.print(),warning});
+  }catch(error){printError(popup,error.message||'책갈피를 불러오지 못했습니다.');}
+}
+function openPrint(records){
+  if(!records.length)return alert('출력할 카드 또는 학습 영역을 선택하세요.');
+  const popup=openPrintWindow();
+  if(popup)return renderPrintWindow(popup,records);
+}
+async function printTrackTargets(targets,popup){
+  if(!targets.length){printError(popup,'인쇄할 교재가 없습니다.');return;}
+  try{
+    const {records,pending}=await generateTrackCards(targets);
+    const warning=pending.length?'승인 소분이 없어 인쇄를 보류한 교재 '+pending.length+'건: '+
+      [...new Set(pending.map(track=>track.book))].join(', '):'';
+    if(!records.length){printError(popup,warning||'인쇄할 교재가 없습니다.');return;}
+    await renderPrintWindow(popup,records,warning);
+  }catch(error){printError(popup,'책갈피를 준비하지 못했습니다. '+error.message);}
+}
+function classTrackTargets(cls){
+  const students=new Set(cls?.studentIds||[]);
+  return currentTrackTargets().filter(({student})=>students.has(student.id));
+}
+function printSelection(){
+  return currentSubState.bookmarkPrintSelection ||= new Set();
+}
+function targetKey({student,track}){
+  return JSON.stringify([student.id,track.id]);
 }
 const BT=window.BT={
+openPrintWindow,
+printError,
+printStudentTracks(stuId,tracks,popup){
+  const student=studentById(stuId);
+  return printTrackTargets(student?tracks.map(track=>({student,track})):[],popup);
+},
+printTrack(stuId,trackId){
+  const target=currentTrackTargets().find(({student,track})=>student.id===stuId&&track.id===trackId);
+  if(!target)return alert('이 교재 배정을 찾을 수 없습니다.');
+  const popup=openPrintWindow();
+  if(popup)return printTrackTargets([target],popup);
+},
+printClassBundle(clsId,courseId,books){
+  const titles=new Set(books.map(norm));
+  const targets=classTrackTargets(classById(clsId)).filter(({track})=>track.courseId===courseId&&titles.has(norm(track.book)));
+  if(!targets.length)return alert('이 묶음으로 배정된 교재가 없습니다.');
+  const popup=openPrintWindow();
+  if(popup)return printTrackTargets(targets,popup);
+},
+selectClassTrack(input){
+  const selection=printSelection();
+  if(input.checked)selection.add(input.value);else selection.delete(input.value);
+},
+selectTrackGroup(input,scope){
+  for(const item of input.closest(scope).querySelectorAll('input[name="track"]')){
+    item.checked=input.checked;
+    BT.selectClassTrack(item);
+  }
+},
+printClassSelection(form,clsId){
+  const ids=new Set(new FormData(form).getAll('track'));
+  const targets=classTrackTargets(classById(clsId)).filter(target=>ids.has(targetKey(target)));
+  if(!targets.length)return alert('인쇄할 학생과 교재를 선택하세요.');
+  const popup=openPrintWindow();
+  if(popup)return printTrackTargets(targets,popup);
+},
 async importApprovedAreas(input){
   const file=input.files?.[0];
   input.value='';
@@ -327,6 +395,29 @@ function renderTrackerInner(){
     '<details><summary>기존 진행 교재 책갈피 생성 ('+eligible.length+'건)</summary>'+existing+'</details></div>'+printQueue;
 }
 window.renderBookTracker=function(){try{return renderTrackerInner();}catch(e){console.error('완북공작소',e);return '<div class="card" style="padding:20px"><h3>완북공작소 오류</h3><p>'+esc(e.message)+'</p><button onclick="BT.reset()">초기화 후 다시 시도</button></div>';}};
+window.renderClassBookmarkPrint=function(cls){
+  const groups=new Map();
+  const selection=printSelection();
+  for(const target of classTrackTargets(cls)){
+    const {student,track}=target;
+    if(!groups.has(student.id))groups.set(student.id,{student,tracks:[]});
+    const value=targetKey(target);
+    groups.get(student.id).tracks.push('<label style="display:block"><input type="checkbox" name="track" value="'+esc(value)+
+      '" onchange="BT.selectClassTrack(this)" '+(selection.has(value)?'checked':'')+'> '+
+      esc(track.book)+' · '+esc(courseById(track.courseId)?.name||'과정 미상')+'</label>');
+  }
+  return '<details style="margin-top:12px" '+(currentSubState.bookmarkPrintOpen?'open':'')+
+    ' ontoggle="if(this.isConnected)currentSubState.bookmarkPrintOpen=this.open"><summary>학생·교재 선택 인쇄</summary>'+
+    (!groups.size?'<p>배정된 진행 교재가 없습니다.</p>':
+      '<form onsubmit="event.preventDefault();'+esc('BT.printClassSelection(this,'+JSON.stringify(cls.id)+')')+'">'+
+      '<p><label><input type="checkbox" onchange="BT.selectTrackGroup(this,\'form\')"> 반 전체 교재 선택</label></p>'+
+      '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:8px;max-height:310px;overflow:auto">'+
+      [...groups.values()].map(({student,tracks})=>
+        '<fieldset style="min-width:0;border:1px solid var(--line);border-radius:6px"><legend><label>'+
+        '<input type="checkbox" onchange="BT.selectTrackGroup(this,\'fieldset\')"> '+esc(student.name)+' 전체 교재</label></legend>'+
+        tracks.join('')+'</fieldset>').join('')+
+      '</div><button class="btn sm gold" type="submit" style="margin-top:8px">선택한 교재 책갈피 인쇄</button></form>')+'</details>';
+};
 BT.reset=function(){state.course='';state.book='';state.draft=null;render();};
 window.BTcourse=()=>state.course;
 BT.pending=function(){
