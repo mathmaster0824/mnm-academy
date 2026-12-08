@@ -38,7 +38,7 @@ const {chromium}=require('playwright');
     const dlPromise=page.waitForEvent('download');
     await page.getByRole('button',{name:'검수 JSON 저장'}).click();
     const audit=JSON.parse(await fs.readFile(await (await dlPromise).path(),'utf8'));
-    check('기존 JSON에 버전, 시간, 검수 결과 포함',audit.autoAudit.version==='pdf-evidence-v1'&&audit.autoAudit.counts.checked>0&&audit.autoAudit.ai.calls===0);
+    check('기존 JSON에 버전, 시간, 검수 결과 포함',audit.autoAudit.version==='pdf-evidence-v2'&&audit.autoAudit.counts.checked>0&&audit.autoAudit.ai.calls===0);
     const run=async (file,kind)=>page.evaluate(async ({base64,kind})=>{
       const bytes=Uint8Array.from(atob(base64),character=>character.charCodeAt(0)),time=performance.now();
       const analysis=await analyzeLocalProblemPdf(new Blob([bytes],{type:'application/pdf'}));

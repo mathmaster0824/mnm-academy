@@ -431,6 +431,7 @@ async function openTextbookOriginal(id,startPage=1,region=null){
   dialog.id='textbookOriginal';dialog.setAttribute('aria-label','교재 PDF 원본');
   dialog.style.cssText='width:min(92vw,900px);max-height:90vh;padding:16px;margin:auto;';
   dialog.innerHTML=`<div class="row between"><b>${escapeHtml(source.fileName)}</b><form method="dialog"><button class="btn outline">닫기</button></form></div>
+    <details><summary>PDF 교재 정보 후보</summary><p data-original-metadata>PDF 정보 확인 중…</p></details>
     <label>PDF 쪽 <input type="number" min="1" value="${Number(startPage)||1}" style="width:85px" disabled></label><p role="status">원본 확인 중…</p><div data-original-page></div>`;
   const input=dialog.querySelector('input'),status=dialog.querySelector('[role=status]'),content=dialog.querySelector('[data-original-page]');
   document.body.append(dialog);dialog.showModal();
@@ -457,6 +458,7 @@ async function openTextbookOriginal(id,startPage=1,region=null){
     pdf=await openBackgroundPdf(await readTextbookOriginal(source));
     if(!dialog.isConnected){await pdf.destroy();return;}
     input.max=String(pdf.numPages);input.disabled=false;input.onchange=viewPage;
+    void displayTextbookCoverMetadata(pdf,dialog.querySelector('[data-original-metadata]'));
     await viewPage();
   }catch(error){if(dialog.isConnected)status.textContent=problemErrorText(error);}
 }

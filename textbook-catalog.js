@@ -94,6 +94,66 @@ async function suggestTextbookCatalog(form) {
   });
 }
 
+async function outlineTextbookCandidates(pdf) {
+  const [outline,labels]=await Promise.all([pdf.getOutline(),pdf.getPageLabels()]);
+  const sections=[];
+  const unitHeading=/^(?:제?\s*\d{1,2}\s*단원|(?:chapter|unit|part)\s+\d+\b|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩIVX]+[.·\s]|\d{1,2}[.·]\s+)/i;
+  for(const section of outline||[]){
+    const unit=String(section.title||'').trim().replace(/\s+/g,' ');
+    if(!unitHeading.test(unit))continue;
+    if(unit.length>120||!section.dest)return [];
+    const dest=typeof section.dest==='string'?await pdf.getDestination(section.dest):section.dest;
+    if(!Array.isArray(dest)||!dest.length)return [];
+    const target=dest[0];
+    const firstPage=1+(Number.isInteger(target)?target:target&&Number.isInteger(target.num)?await pdf.getPageIndex(target):-1);
+    if(firstPage<1||firstPage>pdf.numPages)return [];
+    sections.push({unit,concept:unit,firstPage});
+  }
+  if(!sections.length||sections.some((row,i)=>i&&row.firstPage<=sections[i-1].firstPage))return [];
+  return sections.map((row,i)=>{
+    const lastPage=sections[i+1]?sections[i+1].firstPage-1:row.firstPage;
+    const first=labels?.[row.firstPage-1],last=labels?.[lastPage-1];
+    return {...row,lastPage,printedRange:first&&last?(first===last?first:`${first}–${last}`).slice(0,48):''};
+  });
+}
+function textbookCoverMetadata(info,text) {
+  const unique=matches=>[...new Set(matches)].length===1?matches[0]:'';
+  const grade=unique([...text.matchAll(/(초등|중등|고등)(?:학교)?\s*([1-6])\s*학년/g)]
+    .filter(([,school,number])=>school==='초등'||Number(number)<=3).map(([,school,number])=>school[0]+number));
+  const semester=unique([...text.matchAll(/(?:^|\D)([12])\s*학기/g)].map(([,number])=>number+'학기'));
+  const edition=unique([...text.matchAll(/(?:^|\D)(20\d{2})\s*개정/g)].map(([,year])=>year+' 개정'));
+  return {title:String(info?.Title||'').trim().slice(0,120),grade,semester,edition};
+}
+if(typeof module==='object'&&module.exports)module.exports={outlineTextbookCandidates,textbookCoverMetadata};
+
+async function displayTextbookCoverMetadata(pdf,target) {
+  try{
+    const [metadata,page]=await Promise.all([pdf.getMetadata(),pdf.getPage(1)]);
+    const {items}=await page.getTextContent();
+    const cover=textbookCoverMetadata(metadata?.info,items.slice(0,120).map(item=>item.str||'').join(' '));
+    const labels={title:'문서 제목',grade:'학년',semester:'학기',edition:'개정판'};
+    const rows=Object.entries(cover).filter(([,value])=>value);
+    target.textContent=rows.length?rows.map(([key,value])=>labels[key]+' '+value).join(' · '):'원본에서 자동으로 확인된 교재 정보가 없습니다.';
+  }catch{target.textContent='원본 표지에서 교재 정보를 확인해주세요.';}
+}
+
+async function suggestTextbookPdfOutline(form) {
+  const book=textbookSelected(),catalog=textbookShelf.catalog;
+  const source=textbookCatalogSources(book.id).find(item=>item.id===form.elements.sourceId.value);
+  if(!source)return;
+  if(readTextbookCatalogFields(form).some(row=>row.unit||row.concept||row.typeId||row.skillIds)&&
+      !confirm('화면의 편집 내용을 PDF 목차 후보로 바꿀까요?'))return;
+  await textbookAction(async()=>{
+    const pdf=await openBackgroundPdf(await readTextbookOriginal(source));
+    try{
+      const rows=await outlineTextbookCandidates(pdf);
+      if(!rows.length||rows.length>textbookCatalogRowLimit)throw new Error('자동 확인할 단원 목차가 없습니다. 원본에서 단원과 쪽을 확인해주세요.');
+      Object.assign(catalog,{sourceId:source.id,reviewed:false,rows});
+      textbookShelf.notice='PDF 목차에서 단원 '+rows.length+'개를 찾았습니다. 마지막 단원의 종료 쪽과 표시 쪽을 확인해주세요.';
+    }finally{await pdf.destroy();}
+  });
+}
+
 async function saveTextbookCatalog(form) {
   const book = textbookSelected();
   const catalog = textbookShelf.catalog;
@@ -143,7 +203,8 @@ function renderTextbookCatalog(book) {
     <div class="row between"><h3>교재 분류와 소분</h3><button class="btn sm outline" ${disabled} onclick="textbookShelf.catalog=null;render()">닫기</button></div>
     <form onsubmit="event.preventDefault();saveTextbookCatalog(this)" oninput="if(event.target.name!=='reviewed'){this.elements.reviewed.checked=false;this.querySelector('[data-catalog-bookmark-submit]')?.setAttribute('disabled','')}">
       <div class="row textbook-fields"><label>분류의 문제 PDF<select name="sourceId" required>${textbookOption('','선택',catalog.sourceId)}${sources.map(source => textbookOption(source.id,source.fileName,catalog.sourceId)).join('')}</select></label>
-      <button type="button" class="btn outline" ${disabled} onclick="suggestTextbookCatalog(this.form)">페이지 구조에서 초안 만들기</button></div>
+      <button type="button" class="btn outline" ${disabled} onclick="suggestTextbookCatalog(this.form)">페이지 구조에서 초안 만들기</button>
+      ${pdfBackgroundState.archiveOnly===false?`<button type="button" class="btn outline" ${disabled} onclick="suggestTextbookPdfOutline(this.form)">PDF 목차에서 초안 만들기</button>`:''}</div>
       ${catalog.rows.map((row,index) => `<fieldset data-textbook-catalog-row class="textbook-fields"><legend>소분 ${index+1}</legend>
         ${textbookCatalogFields.map(([field,label,max]) => `<label>${label}<input name="${field}" ${max ? `maxlength="${max}"` : 'type="number" min="1" step="1"'} value="${escapeHtml(Array.isArray(row[field]) ? row[field].join(', ') : row[field] ?? '')}"></label>`).join('')}
         <button type="button" class="btn sm outline" ${disabled} onclick="editTextbookCatalogRows(this.form,${index})">행 삭제</button></fieldset>`).join('')}

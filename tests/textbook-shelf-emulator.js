@@ -618,6 +618,19 @@ function pdfAnswerTable() {
       (await request('/photo?key='+encodeURIComponent(pristine.cropKey),null)).status===200);
     const latest=await page.evaluate(()=>textbookShelf.autoAudit);
     check('재검수에서 수정한 문항의 잘림 경고가 사라짐',!latest.findings.some(row=>row.id===auditDraft.id&&row.issues.includes('clipped')));
+    const normal=await page.evaluate(()=>pdfAuditClearCandidates(textbookShelf.autoAudit));
+    assert.ok(normal.length,'일괄 확인 가능한 깨끗한 문항이 있어야 합니다.');
+    const sample=normal.find(row=>row.id!==auditDraft.id)||normal[0];
+    const sampleRef=owner.doc('problemDrafts/'+sample.id);
+    const beforeReview=(await sampleRef.get()).data();
+    page.once('dialog',dialog=>dialog.accept());
+    await page.getByRole('button',{name:/이미지·출처 \d+건 일괄 확인/}).click();
+    await page.waitForFunction(()=>!textbookShelf.busy&&textbookShelf.notice.includes('건 확인'));
+    const afterReview=(await sampleRef.get()).data();
+    check('정상 이미지·출처를 일괄 확인해도 답·정답 검증·확정 유형은 보존',
+      afterReview.imageSourceVerified===true&&afterReview.imageSourceAuditId===latest.id&&
+      ['answer','answerMethod','answerNeedsRecheck','taxonomyReviewStatus'].every(key=>beforeReview[key]===afterReview[key])&&
+      (await owner.doc('problemSources/'+sourceId+'/auditRuns/'+latest.id+'/approvals/'+sample.id).get()).exists);
     await page.getByRole('button',{name:'수정 전 검수 결과 보기'}).click();
     await page.waitForFunction(id=>textbookShelf.autoAudit?.id===id,firstRun.id);
     check('수정 전 교차 검수 결과를 다시 열 수 있음',await page.getByText(/synthetic reviewer/).isVisible());

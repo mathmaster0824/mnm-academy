@@ -1,6 +1,6 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {auditPdfEvidence,attachPdfAuditSecondOpinion}=require('../problem-auto-audit.js');
+const {auditPdfEvidence,attachPdfAuditSecondOpinion,pdfAuditClearCandidates}=require('../problem-auto-audit.js');
 
 const box=(left,top,right,bottom)=>({left,top,right,bottom});
 function sample(){
@@ -68,4 +68,14 @@ test('external audit accepts only valid targets and marks without modifying the 
   assert.throws(()=>attachPdfAuditSecondOpinion(run,{...packet,runId:'older-run'}));
   assert.throws(()=>attachPdfAuditSecondOpinion(run,{...packet,findings:[...packet.findings,...packet.findings]}));
   assert.throws(()=>attachPdfAuditSecondOpinion(run,{...packet,findings:[{page:1,key:'03',issues:['unknown']}]}));
+});
+test('batch review includes only text-backed clean crops and excludes independent warnings',()=>{
+  const data=sample(),crop=data.crops[0];
+  Object.assign(crop,{reviewable:true,revision:'original',cropKey:'image',hash:'fingerprint'});
+  const clean=auditPdfEvidence(data);
+  assert.deepEqual(pdfAuditClearCandidates(clean).map(row=>row.id),[crop.id]);
+  assert.equal(pdfAuditClearCandidates({...clean,opinions:[{findings:[{page:1,key:'03',issues:['formula']}]}]}).length,0);
+  assert.equal(pdfAuditClearCandidates(auditPdfEvidence({...data,diagnostics:[{page:2,key:'PDF',issues:['scan']}]})).length,0);
+  data.references[0].evidence=[];
+  assert.equal(pdfAuditClearCandidates(auditPdfEvidence(data)).length,0);
 });

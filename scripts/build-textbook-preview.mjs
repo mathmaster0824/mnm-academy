@@ -11,7 +11,7 @@ const productionWorker = 'mnm-photo-api';
 const productionBucket = 'mnm-private-photos';
 const previewBinding = 'TEXTBOOK_BUCKET';
 const previewAssets = new Set(['book-tracker.js','book-tracker-areas.js','book-tracker-print.js',
-  'textbook-shelf.js','textbook-catalog.js','textbook-answer-material.js','pdf-background-import.js']);
+  'textbook-shelf.js','textbook-catalog.js','textbook-answer-material.js','pdf-background-import.js','problem-auto-audit.js']);
 const typeLearningScripts = ['type-learning-core.js','type-learning-store.js','type-learning-page.js'];
 const examIntegrationScripts = ['exam-integration-core.js','exam-integration-store.js','exam-integration-page.js'];
 const schoolExamScripts = ['school-exam-core.js','school-exam-store.js','school-exam-print.js','school-exam-page.js'];
@@ -101,7 +101,8 @@ async function build(configPath, outputPath) {
     .replace(`const DIRECTOR_UID = '${productionUid}';`, `const DIRECTOR_UID = '${directorUid}';`)
     .replace(`const PHOTO_API_BASE = '${productionApi}';`, 'const PHOTO_API_BASE = window.location.origin;')
     .replace(/<script src="textbook-shelf\.js[^\"]*"><\/script>/,
-      '<script src="textbook-shelf.js?v=20261208-collection"></script>\n<script src="textbook-catalog.js"></script>')
+      '<script src="textbook-shelf.js?v=20261208-metadata"></script>\n<script src="textbook-catalog.js?v=20261208-metadata"></script>')
+    .replace('<script src="problem-auto-audit.js"></script>', '<script src="problem-auto-audit.js?v=20261208-batch-review"></script>')
     .replace('<script src="textbook-answer-material.js"></script>', '<script src="textbook-answer-material.js?v=20261208-evidence"></script>')
     .replace(/<script src="pdf-background-import\.js[^\"]*"><\/script>/, '<script src="pdf-background-import.js?v=2026-12-02-archive"></script>')
     .replace(/<script src="book-tracker\.js[^"]*"><\/script>/, () => bookmarkScripts)

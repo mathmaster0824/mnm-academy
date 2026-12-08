@@ -1,4 +1,4 @@
-const PDF_AUTO_AUDIT_VERSION='pdf-evidence-v1';
+const PDF_AUTO_AUDIT_VERSION='pdf-evidence-v2';
 const PDF_AUTO_AUDIT_LABELS={
   missing:'문항 누락',duplicate:'문항 중복',clipped:'문항 잘림',formula:'수식 영역 누락',figure:'도형·비텍스트 영역 누락',
   condition:'조건 영역 누락',title:'유형 제목 혼입',exposure:'정답·해설 노출',answerMatch:'출처 정답 불일치',
@@ -66,7 +66,7 @@ function pdfAuditCropIssues(reference,crop){
   return {issues:[...issues],mathChecked:!!(solution&&observed)};
 }
 function auditPdfEvidence({references,crops,diagnostics=[]}){
-  const start=performance.now(),findings=[],repairs=[],attention=new Set();
+  const start=performance.now(),findings=[],repairs=[],clearCrops=[],attention=new Set();
   const referenceGroups=pdfAuditGroup(references,row=>pdfAuditOccurrence(row.labelPage,row.key));
   const cropGroups=pdfAuditGroup(crops,row=>pdfAuditOccurrence(row.labelPage,row.key));
   const identical=pdfAuditGroup(crops.filter(row=>row.hash),row=>row.hash);
@@ -88,6 +88,10 @@ function auditPdfEvidence({references,crops,diagnostics=[]}){
     if(result.mathChecked)mathChecked++;
     if((reference.answer&&(crop.linkedAnswer||crop.answer))||(crop.answer&&crop.linkedAnswer))crossMatched++;
     if(duplicateIds.has(crop.id))result.issues.push('duplicate');
+    if(!result.issues.length&&crop.reviewable&&reference.evidence?.some(item=>item.kind==='clipped')){
+      clearCrops.push({id:crop.id,key:crop.key,page:crop.page,labelPage:crop.labelPage,rect:crop.rect,
+        revision:crop.revision,cropKey:crop.cropKey,hash:crop.hash});
+    }
     const canRepair=crop.repairable&&reference.page===crop.page&&pdfAuditValidBox(reference.rect)&&pdfAuditValidBox(crop.rect)
       &&reference.evidence?.some(item=>item.kind==='clipped')&&result.issues.some(issue=>['clipped','formula','figure','condition','title','exposure'].includes(issue));
     // Only the working copy changes. Re-check the proposed region with the same source evidence.
@@ -108,7 +112,7 @@ function auditPdfEvidence({references,crops,diagnostics=[]}){
   }
   for(const flag of diagnostics)report(flag,flag.issues);
   return {version:PDF_AUTO_AUDIT_VERSION,counts:{references:references.length,crops:crops.length,checked,mathChecked,crossMatched,unresolved:attention.size},
-    elapsedMs:Math.round(performance.now()-start),findings,repairs,ai:{calls:0,tokens:0,apiUsd:0}};
+    elapsedMs:Math.round(performance.now()-start),findings,repairs,clearCrops,ai:{calls:0,tokens:0,apiUsd:0}};
 }
 function attachPdfAuditSecondOpinion(run,packet){
   if(packet?.schema!=='mnm-pdf-audit-second-opinion-v1'||packet.runId!==run.id||packet.version!==run.version
@@ -125,7 +129,13 @@ function attachPdfAuditSecondOpinion(run,packet){
   });
   return {method:packet.method,model:packet.model.trim(),apiUsd:packet.apiUsd,tokens:packet.tokens,findings};
 }
-if(typeof module==='object'&&module.exports)module.exports={auditPdfEvidence,attachPdfAuditSecondOpinion};
+function pdfAuditClearCandidates(run){
+  const blockers=[...run.findings.filter(row=>row.issues.length),...(run.opinions||[]).flatMap(opinion=>opinion.findings.filter(row=>row.issues.length))];
+  const specific=new Set(blockers.map(row=>pdfAuditOccurrence(row.page,row.key)));
+  const pages=new Set(blockers.filter(row=>row.issues.some(issue=>['scan','inventory','missing','unmatched'].includes(issue))).map(row=>row.page));
+  return (run.clearCrops||[]).filter(row=>!specific.has(pdfAuditOccurrence(row.labelPage,row.key))&&!pages.has(row.page)&&!pages.has(row.labelPage));
+}
+if(typeof module==='object'&&module.exports)module.exports={auditPdfEvidence,attachPdfAuditSecondOpinion,pdfAuditClearCandidates};
 
 function pdfAuditBox(left,top,right,bottom,width,height){
   const bounded=(value,size)=>Math.max(0,Math.min(1,value/size));
@@ -241,6 +251,7 @@ async function preparePdfEvidence(analysis,{drafts,assetKind,answerSources,onPag
     return {id:draft.id,key:pdfAuditQuestionKey(draft),page:Number(draft.page),labelPage:Number(draft.labelOrigin?.page||draft.page),
       rect:draft.originalRegion,hash:draft.cropHash||'',answer:draft.answer||'',linkedAnswer:suggestion?.value||'',linkedSourceOk,
       teacherOnly:assetKind==='teacher',containsAnswer:/^(?:정답|해설|풀이)(?:[ :：①②③④⑤]|$)/m.test(String(draft.rawText||draft.problemText||'')),
+      reviewable:problemCanVerifyImage(draft)&&!draft.imageSourceVerified&&!!draft.cropKey&&!!draft.cropHash,
       repairable:pdfAuditRepairable(draft),revision:draft.updatedAt||'',cropKey:draft.cropKey||''};
   }):references.map((reference,i)=>({...reference,id:'reference-'+(i+1),teacherOnly:assetKind==='teacher'}));
   return {references,crops,diagnostics};
@@ -265,9 +276,9 @@ function pdfAuditJournal(sourceId){
   return fsdb.collection('problemSources').doc(sourceId).collection('auditRuns');
 }
 async function persistPdfEvidenceRun(sourceId,run){
-  const {targets,findings,repairs,...summary}=run;
+  const {targets,findings,repairs,clearCrops,...summary}=run;
   const ref=pdfAuditJournal(sourceId).doc(run.id);
-  for(const [kind,rows] of Object.entries({targets,findings,repairs})){
+  for(const [kind,rows] of Object.entries({targets,findings,repairs,clearCrops})){
     for(let i=0;i<rows.length;i+=100)await ref.collection('results').doc(kind+'_'+i).set({kind,offset:i,rows:rows.slice(i,i+100)});
   }
   await ref.set({...summary,sourceId});
@@ -276,25 +287,70 @@ async function readPdfEvidenceRun(sourceId,runId=''){
   const journal=pdfAuditJournal(sourceId);
   const doc=runId?await journal.doc(runId).get():(await journal.orderBy('createdAt','desc').limit(1).get()).docs[0];
   if(!doc?.exists)return null;
-  const run={...doc.data(),targets:[],findings:[],repairs:[]};
+  const run={...doc.data(),targets:[],findings:[],repairs:[],clearCrops:[]};
   const chunks=await doc.ref.collection('results').get();
-  for(const {kind,rows} of chunks.docs.map(row=>row.data()).sort((a,b)=>a.offset-b.offset))run[kind].push(...rows);
-  const opinions=await doc.ref.collection('opinions').get();
+  for(const {kind,rows} of chunks.docs.map(row=>row.data()).sort((a,b)=>a.offset-b.offset)){
+    if(['targets','findings','repairs','clearCrops'].includes(kind))run[kind].push(...rows);
+  }
+  const [opinions,approvals]=await Promise.all([doc.ref.collection('opinions').get(),doc.ref.collection('approvals').get()]);
   run.opinions=opinions.docs.map(row=>row.data());
+  const completed=new Set(approvals.docs.map(row=>row.id));
+  run.clearCrops=run.clearCrops.filter(row=>!completed.has(row.id));
   return run;
 }
 async function examineTextbookPdf(source,{parentRunId=''}={}){
-  const blob=await pdfBackgroundApi('/'+encodeURIComponent(source.backgroundJobId)+'/source',{binary:true});
+  const blob=await readTextbookOriginal(source);
   const snapshot=await fsdb.collection('problemDrafts').where('sourceId','==',source.id).get();
   const drafts=snapshot.docs.map(textbookRow).filter(row=>!['excluded','superseded'].includes(row.status));
   const analysis=await analyzeLocalProblemPdf(blob,(page,total)=>pdfBackgroundMessage('원본 번호·영역 확인 '+page+'/'+total+'쪽'));
   try{
     const answerSources=new Map(textbookSources(source.textbookId).filter(row=>['answers','teacher'].includes(row.assetKind)&&row.backgroundImportState==='archived').map(row=>[row.id,row]));
     const run=await runPdfEvidenceAudit(analysis,{drafts,assetKind:source.assetKind,answerSources,onPage:(page,total)=>pdfBackgroundMessage('원본 근거 검사 '+page+'/'+total+'쪽')});
-    run.sourceId=source.id;run.parentRunId=parentRunId;
+    run.sourceId=source.id;run.parentRunId=parentRunId;run.sourceEvidence=textbookAssetEvidence(source);
     await persistPdfEvidenceRun(source.id,run);
     return run;
   }finally{await analysis.pdf.destroy();}
+}
+async function confirmCleanTextbookCrops(){
+  const previous=textbookShelf.autoAudit,source=textbookAutoAuditSource(previous?.sourceId);
+  if(!source||previous.version!==PDF_AUTO_AUDIT_VERSION)return;
+  const count=pdfAuditClearCandidates(previous).length;
+  if(!count||!confirm('경고 없는 문항 '+count+'건의 이미지와 원본 출처를 일괄 확인할까요?'))return;
+  await textbookAction(async()=>{
+    const journal=pdfAuditJournal(source.id).doc(previous.id);
+    const run=await readPdfEvidenceRun(source.id,previous.id);
+    if(!run||run.sourceEvidence!==textbookAssetEvidence(source))throw new Error('원본 정보가 바뀌었습니다. 자동 검수를 다시 실행해주세요.');
+    const candidates=pdfAuditClearCandidates(run),sourceRef=fsdb.collection('problemSources').doc(source.id);
+    let confirmed=0;
+    for(let start=0;start<candidates.length;start+=30){
+      const group=candidates.slice(start,start+30);
+      confirmed+=await fsdb.runTransaction(async tx=>{
+        const refs=group.map(row=>fsdb.collection('problemDrafts').doc(row.id));
+        const [savedRun,savedSource,...drafts]=await Promise.all([tx.get(journal),tx.get(sourceRef),...refs.map(ref=>tx.get(ref))]);
+        if(!savedRun.exists||textbookAssetEvidence(savedSource.data())!==run.sourceEvidence||
+          (savedRun.data().opinionRevision||'')!==(run.opinionRevision||'')){
+          throw new Error('원본 또는 교차 검수 결과가 바뀌었습니다. 자동 검수를 다시 열어주세요.');
+        }
+        let updated=0;
+        for(const [i,snapshot] of drafts.entries()){
+          const row=snapshot.data(),candidate=group[i];
+          if(!snapshot.exists||!problemCanVerifyImage(row)||row.sourceId!==source.id||row.imageSourceVerified||
+            (row.updatedAt||'')!==candidate.revision||row.cropKey!==candidate.cropKey||row.cropHash!==candidate.hash||
+            Number(row.page)!==candidate.page||pdfAuditQuestionKey(row)!==candidate.key||
+            !pdfAuditValidBox(row.originalRegion)||Object.keys(candidate.rect).some(edge=>row.originalRegion[edge]!==candidate.rect[edge]))continue;
+          const now=new Date().toISOString();
+          tx.update(refs[i],{imageSourceVerified:true,imageSourceVerifiedAt:now,imageSourceAuditId:run.id,
+            status:problemDraftStatus({...row,imageSourceVerified:true}),updatedAt:now});
+          tx.set(journal.collection('approvals').doc(candidate.id),{draftId:candidate.id,page:candidate.page,at:now});
+          updated++;
+        }
+        return updated;
+      });
+    }
+    textbookShelf.autoAudit=await readPdfEvidenceRun(source.id,run.id);
+    problemStore.ingest.loaded=false;
+    textbookShelf.notice='이미지·출처 '+confirmed+'건 확인 · 보류 '+Math.max(0,count-confirmed)+'건';
+  });
 }
 function textbookAutoAuditSource(id){
   return textbookSources(textbookSelected()?.id).find(row=>row.id===id&&row.assetKind==='problems'&&row.sourceUploaded&&['complete','partial'].includes(row.backgroundImportState));
@@ -363,23 +419,41 @@ async function importTextbookAuditOpinion(input){
   await textbookAction(async()=>{
     if(file.size>2*1024*1024)throw new Error('검수 JSON은 2MB 이하로 선택하세요.');
     const opinion=attachPdfAuditSecondOpinion(run,JSON.parse(await file.text()));
-    await pdfAuditJournal(source.id).doc(run.id).collection('opinions').add({...opinion,at:new Date().toISOString()});
+    const journal=pdfAuditJournal(source.id).doc(run.id),batch=fsdb.batch();
+    const revision=crypto.randomUUID();
+    batch.set(journal.collection('opinions').doc(),{...opinion,at:new Date().toISOString()});
+    batch.update(journal,{opinionRevision:revision});
+    await batch.commit();
+    run.opinionRevision=revision;
     (run.opinions??=[]).push(opinion);
   });
 }
 function renderPdfEvidenceFindings(run){
-  const effective=[...run.findings.filter(row=>row.phase==='open')];
-  for(const opinion of run.opinions||[])for(const row of opinion.findings)if(row.issues.length)effective.push({...row,model:opinion.model});
+  const rows=new Map();
+  function group(row,model=''){
+    if(!row.issues.length)return;
+    const key=pdfAuditOccurrence(row.page,row.key);
+    if(!rows.has(key))rows.set(key,{page:row.page,key:row.key,issues:new Set(),models:new Set()});
+    const target=rows.get(key);
+    for(const issue of row.issues)target.issues.add(issue);
+    if(model)target.models.add(model);
+  }
+  for(const row of run.findings.filter(row=>row.phase==='open'))group(row);
+  for(const opinion of run.opinions||[])for(const row of opinion.findings)group(row,opinion.model);
+  const effective=[...rows.values()];
   return '<p>대조 문항 '+run.counts.checked+'/'+run.counts.references+'건 · 계산 대조 '+run.counts.mathChecked+'건 · 재검수된 수정안 '+run.repairs.length+'건</p>'+
     '<p>확인할 항목 '+effective.length+'건 · 자동 검사에서 경고가 없는 문항도 표본 확인 대상입니다.</p>'+
-    '<ul>'+effective.map(row=>'<li>PDF '+escapeHtml(row.page||'확인 필요')+'쪽 · '+escapeHtml(row.key||'문항')+' · '+escapeHtml(row.issues.map(key=>PDF_AUTO_AUDIT_LABELS[key]).join(' / '))+(row.model?' · '+escapeHtml(row.model):'')+'</li>').join('')+'</ul>';
+    '<ul>'+effective.map(row=>'<li>PDF '+escapeHtml(row.page||'확인 필요')+'쪽 · '+escapeHtml(row.key||'문항')+' · '+
+      escapeHtml([...row.issues].map(key=>PDF_AUTO_AUDIT_LABELS[key]).join(' / '))+(row.models.size?' · '+escapeHtml([...row.models].join(', ')):'')+'</li>').join('')+'</ul>';
 }
 function renderTextbookAutoAudit(){
   const run=textbookShelf.autoAudit;
   if(!run)return '';
   const details=renderPdfEvidenceFindings(run),clear=run.version===PDF_AUTO_AUDIT_VERSION&&run.repairs.some(row=>pdfAuditCanApply(run,row));
+  const normal=run.version===PDF_AUTO_AUDIT_VERSION?pdfAuditClearCandidates(run).length:0;
   return '<section class="card"><h3>자동 검수 결과</h3><p>실행 ID '+escapeHtml(run.id)+' · '+run.durationMs+'ms · '+escapeHtml(run.version)+'</p>'+
-    details+'<div class="row">'+(clear?'<button class="btn outline" onclick="applyTextbookAuditRepairs()">수정안 일괄 반영 및 재검수</button>':'')+
+    details+'<div class="row">'+(normal?'<button class="btn outline" onclick="confirmCleanTextbookCrops()">이미지·출처 '+normal+'건 일괄 확인</button>':'')+
+    (clear?'<button class="btn outline" onclick="applyTextbookAuditRepairs()">수정안 일괄 반영 및 재검수</button>':'')+
     '<label>교차 검수 JSON 가져오기 <input type="file" accept="application/json,.json" onchange="importTextbookAuditOpinion(this)"></label>'+
     '<button class="btn outline" onclick="downloadTextbookAuditTargets()">교차 검수 대상 목록 저장</button>'+
     (run.parentRunId?'<button class="btn outline" onclick="openTextbookAutoAudit(textbookShelf.autoAudit.sourceId,textbookShelf.autoAudit.parentRunId)">수정 전 검수 결과 보기</button>':'')+
