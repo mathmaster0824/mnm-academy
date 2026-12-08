@@ -276,6 +276,21 @@ function pdfAnswerTable() {
         (await kid.doc(retestSubmission).get()).data().autoResults[0].state==='correct'&&
         (await studentSub.get()).data().originalAnswers[1]==='x2'&&
         (await assignments.doc('other-set').get()).data().studentIds.join()==='different-student');
+      const learningCore=require('../preview/type-learning-core');
+      globalThis.TypeLearningCore=learningCore;
+      require('../preview/type-learning-store');
+      await owner.doc('problems/power').set({primaryTypeId:'approved-type',skillIds:['approved-skill','draft-skill']});
+      const catalog={mergedIds:{},records:[
+        {id:'approved-type',kind:'type',courseId:'test-course',stage:'유형',status:'approved'},
+        {id:'approved-skill',kind:'skill',courseId:'test-course',status:'approved'},
+      ]};
+      const store=globalThis.openTypeLearningStore(owner,{});
+      const learned=await store.learning(studentId,catalog);
+      check('기존 Firestore 답지와 재시험을 승인 TYPE·SKILL 이력에 중복 없이 조회',
+        learned.attempts.length===2&&learned.attempts.some(row=>row.kind==='first'&&row.outcome==='wrong')&&
+        learned.attempts.some(row=>row.kind==='retest'&&row.outcome==='correct')&&
+        learned.attempts.every(row=>row.typeId==='approved-type'&&row.skillIds.join()==='approved-skill')&&
+        learningCore.signalFor(learned.attempts,null).status==='insufficient');
       await page.evaluate(async ({subId,original})=>{
         const sub={...original};
         const results=original.originalAnswers.map(()=>({state:'correct',earnedPoints:1,maxPoints:1}));
