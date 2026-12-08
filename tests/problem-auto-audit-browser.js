@@ -15,10 +15,11 @@ const {chromium}=require('playwright');
     const app='http://localhost:19874';
     await page.route('**/*',async route=>{
       const url=new URL(route.request().url()),name=path.basename(url.pathname);
-      if(url.origin===app&&/^[\w.-]+\.(?:html|js)$/.test(name)){
-        let body=await fs.readFile(path.join(__dirname,'..',name),'utf8');
+      if(url.origin===app&&/^\/(?:preview\/)?[\w.-]+\.(?:html|js|css)$/.test(url.pathname)){
+        let body=await fs.readFile(path.join(__dirname,'..',url.pathname.slice(1)),'utf8');
         if(name==='index.html')body=body.replace('\ninitFirebase();\n</script>','\n</script>');
-        return route.fulfill({contentType:name.endsWith('.html')?'text/html':'application/javascript',body});
+        const contentType=name.endsWith('.html')?'text/html':name.endsWith('.css')?'text/css':'application/javascript';
+        return route.fulfill({contentType,body});
       }
       if(url.host==='www.gstatic.com'&&name.startsWith('firebase-'))return route.fulfill({contentType:'application/javascript',
         body:'window.firebase={initializeApp(){},firestore(){return {enablePersistence:async()=>true}},auth(){return {}}};'});
