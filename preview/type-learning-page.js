@@ -57,13 +57,13 @@
     state.item = 0;
     state.kind = 'first';
     state.attemptDraft = {};
-    if (state.studentId) state.data = await store.learning(state.studentId);
+    if (state.studentId) state.data = await store.learning(state.studentId,state.catalog?.data);
     state.sheetId = state.data?.sheets[0]?.id || '';
   }
 
   function renderDate(timestamp) {
-    const value = timestamp?.toDate?.();
-    return value instanceof Date ? new Intl.DateTimeFormat('ko-KR',{
+    const value = typeof timestamp==='string'?new Date(timestamp):timestamp?.toDate?.();
+    return value instanceof Date&&!Number.isNaN(value.valueOf()) ? new Intl.DateTimeFormat('ko-KR',{
       timeZone:'Asia/Seoul',dateStyle:'short',timeStyle:'short'
     }).format(value) : '저장 중';
   }
@@ -137,7 +137,7 @@
       <h4>대표 문항</h4><p class="tl-prompt">${esc(type.representativeQuestion?.prompt || '승인된 대표 문항 없음')}</p>
       <h4>학습 이력</h4>
       ${history.length?`<ol>${history.map(attempt=>`<li>${esc(renderDate(attempt.recordedAt))} · ${core.kinds[attempt.kind]} · ${core.outcomes[attempt.outcome]} · ${{unknown:'도움 여부 미기록',independent:'독립 풀이',helped:'도움 사용'}[attempt.help]}
-        <small>${esc(attempt.problemId)}${attempt.relatedAttemptId?' · 연결 '+esc(attempt.relatedAttemptId):''}</small></li>`).join('')}</ol>`:'<p>이 기능에 저장된 풀이가 없습니다.</p>'}
+        <small>${esc(attempt.problemId)}${attempt.evidenceSource==='answer-submission'?' · 답지 채점':''}${attempt.relatedAttemptId?' · 연결 '+esc(attempt.relatedAttemptId):''}</small></li>`).join('')}</ol>`:'<p>이 기능에 저장된 풀이가 없습니다.</p>'}
       <h4>선수학습 경로</h4>
       ${prerequisites.length?`<ul>${prerequisites.map(({row,path})=>{
         const evidence = row.kind==='type' ? typeHistory(row.id) : state.data.attempts.filter(a=>a.skillIds.some(id=>currentId(id)===row.id));
@@ -164,7 +164,7 @@
     const item = sheet?.items[state.item];
     const draft = state.attemptDraft;
     const possible = !item || state.kind==='first'?[]:state.data.attempts.filter(attempt=>
-      currentId(attempt.typeId)===currentId(item.typeId) && (state.kind==='retest'?
+      attempt.evidenceSource!=='answer-submission'&&currentId(attempt.typeId)===currentId(item.typeId) && (state.kind==='retest'?
         attempt.outcome==='wrong' && attempt.problemId===item.problemId:attempt.problemId!==item.problemId));
     return `<section class="card"><h3>저장된 학습지와 풀이 기록</h3>
       ${sheet?`<div class="tl-line">
@@ -224,6 +224,7 @@
       return perform(async ()=>{
         if (file.size>5000000) throw Error('승인 JSON은 5MB까지 불러올 수 있습니다.');
         setCatalog(await store.importCatalog(JSON.parse(await file.text())));
+        await loadStudent();
         state.message = '승인 분류를 저장했습니다.';
       });
     },
@@ -256,7 +257,7 @@
       return perform(async ()=>{
         const sheetId = state.sheetId;
         await store.setSignal(state.studentId,id,color,state.catalog.id);
-        state.data = await store.learning(state.studentId);
+        state.data = await store.learning(state.studentId,state.catalog?.data);
         state.sheetId = sheetId;
         state.message = '테스트 판정을 저장했습니다.';
       });
@@ -295,7 +296,7 @@
         await store.saveAttempt({studentId:state.studentId, worksheetId:sheetId, itemIndex:Number(values.get('item')),
           kind:values.get('kind'), outcome:values.get('outcome'), help:values.get('help'), relatedId:values.get('related'),
           confirmedSimilar:values.has('confirmedSimilar'), aliases:state.catalog?.data.mergedIds || {}});
-        state.data = await store.learning(state.studentId);
+        state.data = await store.learning(state.studentId,state.catalog?.data);
         state.kind = 'first';
         state.attemptDraft = {};
         state.message = '풀이 결과를 저장했습니다.';

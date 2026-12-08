@@ -11,7 +11,7 @@ const productionWorker = 'mnm-photo-api';
 const productionBucket = 'mnm-private-photos';
 const previewBinding = 'TEXTBOOK_BUCKET';
 const previewAssets = new Set(['book-tracker.js','book-tracker-areas.js','book-tracker-print.js',
-  'textbook-shelf.js','textbook-catalog.js','pdf-background-import.js']);
+  'textbook-shelf.js','textbook-catalog.js','textbook-answer-material.js','pdf-background-import.js']);
 const typeLearningScripts = ['type-learning-core.js','type-learning-store.js','type-learning-page.js'];
 const examIntegrationScripts = ['exam-integration-core.js','exam-integration-store.js','exam-integration-page.js'];
 const schoolExamScripts = ['school-exam-core.js','school-exam-store.js','school-exam-print.js','school-exam-page.js'];
@@ -47,6 +47,7 @@ async function build(configPath, outputPath) {
   const applicationSections = [
     /  <div class="card">\n    <h3[^>]*>📖 반 전체 교재 일괄 등록<\/h3>[\s\S]*?(?=\n\n  <div class="card">)/,
     /function renderAddTrackForm\(stuId\)\{[\s\S]*?(?=async function toggleTrackUnit\()/,
+    /function renderOneTrack\(stuId, track, date\)\{[\s\S]*?(?=\/\/ 교재 묶음)/,
     /async function applyBulkTrack\(clsId, btn\)\{[\s\S]*?(?=async function applyBulk\()/,
     /function startNewExamMaker\(\)\{[\s\S]*?(?=function printExamPaper\()/,
     /function renderSchoolExamHistoryTable\(stuId,[\s\S]*?(?=function normalizeSchoolExamDate\()/,
@@ -100,7 +101,8 @@ async function build(configPath, outputPath) {
     .replace(`const DIRECTOR_UID = '${productionUid}';`, `const DIRECTOR_UID = '${directorUid}';`)
     .replace(`const PHOTO_API_BASE = '${productionApi}';`, 'const PHOTO_API_BASE = window.location.origin;')
     .replace(/<script src="textbook-shelf\.js[^\"]*"><\/script>/,
-      '<script src="textbook-shelf.js?v=2026-12-03-approved"></script>\n<script src="textbook-catalog.js"></script>')
+      '<script src="textbook-shelf.js?v=20261208-collection"></script>\n<script src="textbook-catalog.js"></script>')
+    .replace('<script src="textbook-answer-material.js"></script>', '<script src="textbook-answer-material.js?v=20261208-evidence"></script>')
     .replace(/<script src="pdf-background-import\.js[^\"]*"><\/script>/, '<script src="pdf-background-import.js?v=2026-12-02-archive"></script>')
     .replace(/<script src="book-tracker\.js[^"]*"><\/script>/, () => bookmarkScripts)
     .replace(navAnchor, `  {id:'typeLearning', label:'유형별 학습완성도', icon:'🚦', group:'자료'},\n${navAnchor}`)

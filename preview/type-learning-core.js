@@ -134,6 +134,34 @@
     return {id, typeIds, prompt:row.problemText, source:'repository', sourceRef:id};
   }
 
+  function homeworkAttempts(studentId,submissions,assignments,problems,catalog) {
+    const records=byId(catalog.records);
+    function approved(ids,kind,courseId) {
+      return [...new Set(ids.filter(validId).map(id=>resolveId(catalog.mergedIds,id)))].filter(id=>{
+        const row=records.get(id);
+        return row?.status==='approved'&&row.kind===kind&&(!courseId||row.courseId===courseId);
+      });
+    }
+    return submissions.flatMap(submission=>{
+      const assignment=assignments.get(submission.assignmentId);
+      if(submission.studentId!==studentId||submission.gradingSchema!=='private-v1'||
+        assignment?.source!=='problem-repository'||!assignment.studentIds?.includes(studentId))return [];
+      const marks=submission.review?.finalResults||submission.autoResults||[];
+      return (assignment.problems||[]).flatMap((item,index)=>{
+        const outcome=marks[index]?.state, problemId=item?.problemId, problem=problems.get(problemId);
+        if(!['correct','wrong'].includes(outcome)||!problem)return [];
+        const [typeId]=approved(treeTypeIds(problem),'type');
+        if(!typeId)return [];
+        const type=records.get(typeId);
+        return [{id:`answer:${submission.id}:${index}`,studentId,problemId,typeId,courseId:type.courseId,stage:type.stage,
+          skillIds:approved([...(problem.skillIds||[]),...(problem.textbookLearning?.skillIds||[])],'skill',type.courseId),
+          kind:assignment.attemptKind==='retest'?'retest':'first',outcome,help:'unknown',
+          recordedAt:submission.submittedAt,assignmentId:submission.assignmentId,submissionId:submission.id,
+          relatedSubmissionId:assignment.parentSubmissionId||null,evidenceSource:'answer-submission'}];
+      });
+    });
+  }
+
   function makeWorksheet(requests, pool, catalog) {
     const index = byId(catalog.records);
     if (requests.length < 1 || requests.length > 20 || new Set(requests.map(row=>row.typeId)).size !== requests.length ||
@@ -195,7 +223,7 @@
   }
 
   const api = {stages, signals, kinds, outcomes, validId, resolveId, digest, readApproved, catalogChunks, signalFor, prerequisites,
-    representative, repositoryProblem, makeWorksheet, makeAttempt};
+    representative, repositoryProblem, homeworkAttempts, makeWorksheet, makeAttempt};
   if (typeof module === 'object') module.exports = api;
   else scope.TypeLearningCore = Object.freeze(api);
 })(globalThis);

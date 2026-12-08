@@ -15,7 +15,8 @@ const { gradeInitialAnswerSubmission } = require('../functions/answerGradingCore
 
 const projectId = 'demo-mnm-textbooks';
 const preview = process.env.MNM_TEXTBOOK_PREVIEW_DIR && path.resolve(process.env.MNM_TEXTBOOK_PREVIEW_DIR);
-const publicDir = preview ? path.join(preview, 'public') : '.';
+const archiveRelease = process.env.MNM_ARCHIVE_RELEASE_ROOT && path.resolve(process.env.MNM_ARCHIVE_RELEASE_ROOT);
+const publicDir = preview ? path.join(preview, 'public') : archiveRelease||'.';
 const firestore = '127.0.0.1:' + (process.env.MNM_FIRESTORE_PORT || '18181');
 const fixture = name => path.join(__dirname, 'fixtures', name);
 const appHost = 'http://' + firestore;
@@ -55,7 +56,7 @@ function pdfAnswerTable() {
     assert.equal(config.triggers, undefined);
     assert.deepEqual(config.r2_buckets.map(item => item.binding), ['TEXTBOOK_BUCKET']);
   }
-  const rules = await fs.readFile(preview ? path.join(preview, 'firebase/firestore.rules') : 'firestore.rules', 'utf8');
+  const rules = await fs.readFile(path.join(publicDir,preview?'../firebase/firestore.rules':'firestore.rules'),'utf8');
   const director = rules.match(/request\.auth\.uid == '([^']+)'/)[1];
   const student = 'test-student-uid';
   const [host, port] = firestore.split(':');
@@ -67,7 +68,8 @@ function pdfAnswerTable() {
   let worker, browser, page;
   let aiCalls = 0;
   const startWorker = () => new Miniflare({
-    modules:true, scriptPath:preview ? path.join(preview, config.main) : 'worker/mnm-photo-api.js', modulesRoot:preview || undefined,
+    modules:true, scriptPath:preview ? path.join(preview, config.main) : path.join(publicDir,'worker/mnm-photo-api.js'),
+    modulesRoot:preview || archiveRelease || undefined,
     compatibilityDate:config?.compatibility_date || '2026-01-01',
     r2Buckets:preview ? Object.fromEntries(config.r2_buckets.map(item => [item.binding, item.bucket_name])) : ['PHOTOS'],
     r2Persist:storage, bindings:preview ? config.vars : {FIREBASE_PROJECT_ID:projectId,TEXTBOOK_ARCHIVE_ONLY:archiveOnly?'1':'0'},
@@ -107,12 +109,14 @@ function pdfAnswerTable() {
     tab.on('pageerror',error=>console.error('Browser error:',error));
     await tab.route('**/*',async route => {
       const req = route.request(), url = new URL(req.url()), filename = path.basename(url.pathname);
-      if (url.origin === appHost && (url.pathname === '/index.html' || /^[a-z0-9.-]+\.js$/.test(filename))) {
-        let body = await fs.readFile(path.join(publicDir,filename),'utf8');
+      if (url.origin === appHost && /^\/(?:preview\/)?[a-z0-9.-]+\.(js|html|css)$/.test(url.pathname)) {
+        const file=path.join(publicDir,url.pathname.slice(1));
+        let body = await fs.readFile(file,'utf8');
         if(filename==='index.html') body = body.replace('firebase.initializeApp(firebaseConfig);',
           'firebase.initializeApp({projectId:' + JSON.stringify(projectId) + '});').replace('const fsdb = firebase.firestore();',
           'const fsdb=firebase.firestore(); fsdb.useEmulator("127.0.0.1",' + port + ',{mockUserToken:{sub:' + JSON.stringify(director) + '}});');
-        return route.fulfill({contentType:filename.endsWith('.js')?'application/javascript':'text/html',body});
+        const contentType=filename.endsWith('.js')?'application/javascript':filename.endsWith('.css')?'text/css':'text/html';
+        return route.fulfill({contentType,body});
       }
       if (url.host==='www.gstatic.com' && filename.startsWith('firebase-')) {
         const body = filename === 'firebase-auth-compat.js' ?
@@ -191,12 +195,43 @@ function pdfAnswerTable() {
     await page.getByRole('button',{name:/합성 교재/}).waitFor();
     const books = await owner.collection('textbooks').get(), bookId=books.docs[0]?.id;
     check('브라우저 교재 등록을 Firestore에서 읽음', books.size===1 && books.docs[0].data().stages[1].dailyPages===4&&books.docs[0].data().curriculum==='2022 개정');
+    if(process.env.MNM_TRACK_LINK_TEST==='1'){
+      const sid='synthetic-student',courseId='link-course';
+      const track={id:'original-track',book:'기존 표시 교재',courseId,startDate:'2026-12-01',completedUnits:['기존 단원'],done:false};
+      const progress={tracks:[track],otherData:{attempts:['prior-attempt']}};
+      await Promise.all([owner.doc('practiceProgress/'+sid).set(progress),owner.doc('textbooks/'+bookId).update({courseId}),
+        owner.doc('textbooks/different-course').set({title:'다른 학년 교재',courseId:'other-course'})]);
+      await page.evaluate(async ({sid,track,progress})=>{
+        db.practiceProgress[sid]=progress;
+        const host=document.createElement('div');host.id='track-link-test-host';host.innerHTML=renderOneTrack(sid,track,todayISO());
+        document.body.append(host);
+      },{sid,track,progress});
+      await page.getByRole('button',{name:'교재 서재 연결',exact:true}).click();
+      const dialog=page.getByRole('dialog',{name:'배정 교재에 서재 연결'});
+      const picker=dialog.getByLabel('연결할 교재');
+      await picker.selectOption(bookId);
+      check('반 관리 링크에서 같은 과정의 기존 교재만 제시',await picker.locator('option').count()===2);
+      await dialog.getByRole('button',{name:'교재 연결 저장'}).click();
+      await dialog.waitFor({state:'hidden'});
+      const linked=(await owner.doc('practiceProgress/'+sid).get()).data();
+      check('교재 ID 연결 시 교재 배정 ID, 진행·시도 정보, 시작일과 표시명 보존',
+        JSON.stringify(linked.otherData)===JSON.stringify(progress.otherData)&&
+        Object.entries({...track,textbookId:bookId}).every(([key,value])=>JSON.stringify(linked.tracks[0][key])===JSON.stringify(value)));
+      await page.evaluate(({sid,track})=>openTextbookTrackLink(sid,track.id),{sid,track});
+      await picker.selectOption('');
+      await dialog.getByRole('button',{name:'교재 연결 저장'}).click();
+      await dialog.waitFor({state:'hidden'});
+      check('연결 해제는 교재 관계만 제거하고 기존 진도와 소속 배정 유지',
+        !(await owner.doc('practiceProgress/'+sid).get()).data().tracks[0].textbookId);
+      return;
+    }
     if(process.env.MNM_GRADING_TEST==='1'){
       const assignmentId='private-set',studentId='synthetic-student';
       const assignments=owner.collection('assignments'),submissions=owner.collection('answerSubmissions');
       const problems=[{problemId:'choice',type:'mc',points:2},{problemId:'power',type:'short'},
         {problemId:'candidate',type:'short'},{problemId:'missing',type:'short'},{type:'constructed'},{problemId:'fraction',type:'short'},{problemId:'compound',type:'short'}];
-      const assignment={source:'problem-repository',status:'open',studentIds:[studentId],problems};
+      const assignment={source:'problem-repository',status:'open',studentIds:[studentId],problems,classId:'grading-class'};
+      await owner.doc('classes/grading-class').set({name:'채점 검증반',studentIds:[studentId]});
       await assignments.doc(assignmentId).set(assignment);
       await assignments.doc('other-set').set({...assignment,studentIds:['different-student']});
       await assignments.doc('legacy-set').set({...assignment,source:'manual-test',problems:[{type:'short',answer:'16'}]});
@@ -224,6 +259,23 @@ function pdfAnswerTable() {
       await assertFails(kid.doc('answerSubmissions/'+subId+'/gradingEvents/initial').get());
       await studentSub.update({wrongReasons:{1:'계산실수'}});
       check('학생의 결과·최초 답안 수정은 금지하고 오답 사유 입력은 유지',true);
+      await page.evaluate(async ({assignmentId,studentId})=>{
+        await Promise.all([assignWrongAnswerRetest(assignmentId,studentId),assignWrongAnswerRetest(assignmentId,studentId)]);
+      },{assignmentId,studentId});
+      const retests=await assignments.where('parentSubmissionId','==',subId).get();
+      assert.equal(retests.size,1);
+      const retest=retests.docs[0];
+      const retestData=(await studentSets.doc(retest.id).get()).data();
+      check('같은 오답을 중복 배정하지 않고 채점 완료된 원본 오답만 2회독으로 연결',
+        retestData.attemptKind==='retest'&&retestData.parentAssignmentId===assignmentId&&retestData.problems.length===1&&
+        retestData.problems[0].problemId==='power'&&retestData.problems[0].originalNo===2&&!Object.hasOwn(retestData.problems[0],'answer'));
+      const retestSubmission='answerSubmissions/'+retest.id+'_'+studentId;
+      await kid.doc(retestSubmission).set({...original,assignmentId:retest.id,originalAnswers:['x²']});
+      await gradeInitialAnswerSubmission(owner,owner.doc(retestSubmission));
+      check('2회독 응답을 원본과 독립 채점하고 다른 학생의 배정과 최초 답안을 보존',
+        (await kid.doc(retestSubmission).get()).data().autoResults[0].state==='correct'&&
+        (await studentSub.get()).data().originalAnswers[1]==='x2'&&
+        (await assignments.doc('other-set').get()).data().studentIds.join()==='different-student');
       await page.evaluate(async ({subId,original})=>{
         const sub={...original};
         const results=original.originalAnswers.map(()=>({state:'correct',earnedPoints:1,maxPoints:1}));
@@ -267,59 +319,61 @@ function pdfAnswerTable() {
       check('세 종류 원본 보관 및 동일 파일명 변경 재등록 중복 방지',before.textbookArchiveOnly&&before.jobs.length===3&&
         before.jobs.every(j=>j.sourceFingerprintVerified&&j.sourceUploaded&&!j.uploadedPages.length));
       const teacherJob=before.jobs.find(job=>job.assetKind==='teacher'), problemJob=before.jobs.find(job=>job.assetKind==='problems');
-      const problemSource=(await owner.collection('problemSources').get()).docs.find(doc=>doc.data().assetKind==='problems');
-      const outlinePath=`textbooks/${bookId}/catalog/outline`;
-      const course='catalog-integration-course', alias='분류 연동 교재';
-      await owner.doc(`textbooks/${bookId}`).update({courseId:course});
-      await problemSource.ref.collection('pages').doc('1').set({textbookId:bookId,pdfPage:1,unit:'다항식',subunit:'전개',printedPage:'11'});
-      await page.evaluate(({course,alias})=>{
-        db.courses.push({id:course,name:'[중등] 중3-1',steps:[]});
-        db.practiceProgress['synthetic-student']={tracks:[{id:'existing-catalog-track',courseId:course,book:alias}]};
-      },{course,alias});
-      await page.getByRole('button',{name:'새로고침',exact:true}).click();
-      await page.waitForFunction(id=>textbookSelected()?.courseId===id,course);
-      await page.getByRole('button',{name:'분류·소분',exact:true}).click();
-      const catalog=page.locator('#textbookCatalog');
-      await catalog.getByRole('button',{name:'페이지 구조에서 초안 만들기'}).click();
-      await page.waitForFunction(()=>document.querySelector('#textbookCatalog input[name=concept]')?.value==='전개');
-      await catalog.getByLabel('TYPE ID',{exact:true}).fill('M3-1-T01');
-      await catalog.getByLabel('TYPE 이름',{exact:true}).fill('다항식 전개');
-      await catalog.getByLabel('SKILL ID (쉼표 구분)',{exact:true}).fill('SK-01, SK-02, SK-01');
-      await catalog.getByLabel('소분 검수 완료').check();
-      await catalog.getByRole('button',{name:'분류 저장'}).click();
-      await page.waitForFunction(()=>!textbookShelf.busy&&textbookShelf.catalog?.revision===1);
-      const outline=(await owner.doc(outlinePath).get()).data();
-      await Promise.all([assertFails(kid.doc(outlinePath).get()),assertFails(anon.doc(outlinePath).get())]);
-      check('기존 PDF 페이지에서 교재 단원·개념·TYPE·SKILL을 저장하고 학생에게 숨김',outline.sourceId===problemSource.id&&
-        outline.reviewed&&outline.rows[0].typeId==='M3-1-T01'&&outline.rows[0].skillIds.join()==='SK-01,SK-02'&&outline.rows[0].printedRange==='11');
+      if(!archiveRelease){
+        const problemSource=(await owner.collection('problemSources').get()).docs.find(doc=>doc.data().assetKind==='problems');
+        const outlinePath=`textbooks/${bookId}/catalog/outline`;
+        const course='catalog-integration-course', alias='분류 연동 교재';
+        await owner.doc(`textbooks/${bookId}`).update({courseId:course});
+        await problemSource.ref.collection('pages').doc('1').set({textbookId:bookId,pdfPage:1,unit:'다항식',subunit:'전개',printedPage:'11'});
+        await page.evaluate(({course,alias})=>{
+          db.courses.push({id:course,name:'[중등] 중3-1',steps:[]});
+          db.practiceProgress['synthetic-student']={tracks:[{id:'existing-catalog-track',courseId:course,book:alias}]};
+        },{course,alias});
+        await page.getByRole('button',{name:'새로고침',exact:true}).click();
+        await page.waitForFunction(id=>textbookSelected()?.courseId===id,course);
+        await page.getByRole('button',{name:'분류·소분',exact:true}).click();
+        const catalog=page.locator('#textbookCatalog');
+        await catalog.getByRole('button',{name:'페이지 구조에서 초안 만들기'}).click();
+        await page.waitForFunction(()=>document.querySelector('#textbookCatalog input[name=concept]')?.value==='전개');
+        await catalog.getByLabel('TYPE ID',{exact:true}).fill('M3-1-T01');
+        await catalog.getByLabel('TYPE 이름',{exact:true}).fill('다항식 전개');
+        await catalog.getByLabel('SKILL ID (쉼표 구분)',{exact:true}).fill('SK-01, SK-02, SK-01');
+        await catalog.getByLabel('소분 검수 완료').check();
+        await catalog.getByRole('button',{name:'분류 저장'}).click();
+        await page.waitForFunction(()=>!textbookShelf.busy&&textbookShelf.catalog?.revision===1);
+        const outline=(await owner.doc(outlinePath).get()).data();
+        await Promise.all([assertFails(kid.doc(outlinePath).get()),assertFails(anon.doc(outlinePath).get())]);
+        check('기존 PDF 페이지에서 교재 단원·개념·TYPE·SKILL을 저장하고 학생에게 숨김',outline.sourceId===problemSource.id&&
+          outline.reviewed&&outline.rows[0].typeId==='M3-1-T01'&&outline.rows[0].skillIds.join()==='SK-01,SK-02'&&outline.rows[0].printedRange==='11');
 
-      const templateKey=encodeURIComponent(course)+'|'+encodeURIComponent(alias);
-      const manual={course,book:alias,rows:[{unit:'기존',name:'원장 소분'}],verified:true};
-      const settings=owner.doc('meta/settings');
-      await settings.set({bookTrackerV1:{templates:{[templateKey]:manual}}});
-      await catalog.getByLabel('배정 화면 교재명').selectOption(alias);
-      await catalog.getByRole('button',{name:'책갈피 교재에 연결'}).click();
-      await page.waitForFunction(()=>!textbookShelf.busy&&textbookShelf.error.includes('별도 책갈피'));
-      check('기존 원장 책갈피 설정을 덮어쓰지 않음',(await settings.get()).data().bookTrackerV1.templates[templateKey].rows[0].name==='원장 소분');
-      await settings.set({bookTrackerV1:{templates:{},cards:{priorBookmark:{student:'기존'}}}});
-      await catalog.getByLabel('배정 화면 교재명').selectOption(alias);
-      await catalog.getByRole('button',{name:'책갈피 교재에 연결'}).click();
-      await page.waitForFunction(()=>!textbookShelf.busy&&textbookShelf.notice.includes('새 배정'));
-      await page.evaluate(async ({course,alias})=>{
-        db.settings={...db.settings,...(await fsdb.doc('meta/settings').get()).data()};
-        db.students.push({id:'synthetic-student',name:'합성 학생'});
-        const newTrack={id:'new-catalog-track',courseId:course,book:alias};
-        await window.BTassigned('synthetic-student',[newTrack]);
-        const before=(await fsdb.doc('meta/settings').get()).data().bookTrackerV1.cards['track_new-catalog-track'];
-        await window.BTassigned('synthetic-student',[newTrack]);
-        const after=(await fsdb.doc('meta/settings').get()).data().bookTrackerV1.cards['track_new-catalog-track'];
-        if (JSON.stringify(before)!==JSON.stringify(after)) throw new Error('Existing card changed on retry');
-      },{course,alias});
-      const tracker=(await settings.get()).data().bookTrackerV1;
-      check('검수한 소분으로 새 배정의 책갈피를 자동 생성하고 기존 책갈피 보존',tracker.templates[templateKey].catalogTextbookId===bookId&&
-        tracker.cards['track_new-catalog-track']?.rows[0].range==='11'&&tracker.cards.priorBookmark.student==='기존'&&
-        !tracker.cards['track_existing-catalog-track']);
-      if (preview) {
+        const templateKey=encodeURIComponent(course)+'|'+encodeURIComponent(alias);
+        const manual={course,book:alias,rows:[{unit:'기존',name:'원장 소분'}],verified:true};
+        const settings=owner.doc('meta/settings');
+        await settings.set({bookTrackerV1:{templates:{[templateKey]:manual}}});
+        await catalog.getByLabel('배정 화면 교재명').selectOption(alias);
+        await catalog.getByRole('button',{name:'책갈피 교재에 연결'}).click();
+        await page.waitForFunction(()=>!textbookShelf.busy&&textbookShelf.error.includes('별도 책갈피'));
+        check('기존 원장 책갈피 설정을 덮어쓰지 않음',(await settings.get()).data().bookTrackerV1.templates[templateKey].rows[0].name==='원장 소분');
+        await settings.set({bookTrackerV1:{templates:{},cards:{priorBookmark:{student:'기존'}}}});
+        await catalog.getByLabel('배정 화면 교재명').selectOption(alias);
+        await catalog.getByRole('button',{name:'책갈피 교재에 연결'}).click();
+        await page.waitForFunction(()=>!textbookShelf.busy&&textbookShelf.notice.includes('새 배정'));
+        await page.evaluate(async ({course,alias})=>{
+          db.settings={...db.settings,...(await fsdb.doc('meta/settings').get()).data()};
+          db.students.push({id:'synthetic-student',name:'합성 학생'});
+          const newTrack={id:'new-catalog-track',courseId:course,book:alias};
+          await window.BTassigned('synthetic-student',[newTrack]);
+          const before=(await fsdb.doc('meta/settings').get()).data().bookTrackerV1.cards['track_new-catalog-track'];
+          await window.BTassigned('synthetic-student',[newTrack]);
+          const after=(await fsdb.doc('meta/settings').get()).data().bookTrackerV1.cards['track_new-catalog-track'];
+          if (JSON.stringify(before)!==JSON.stringify(after)) throw new Error('Existing card changed on retry');
+        },{course,alias});
+        const tracker=(await settings.get()).data().bookTrackerV1;
+        check('검수한 소분으로 새 배정의 책갈피를 자동 생성하고 기존 책갈피 보존',tracker.templates[templateKey].catalogTextbookId===bookId&&
+          tracker.cards['track_new-catalog-track']?.rows[0].range==='11'&&tracker.cards.priorBookmark.student==='기존'&&
+          !tracker.cards['track_existing-catalog-track']);
+      }
+      if (preview||archiveRelease) {
         const sourcePath=(await owner.collection('problemSources').get()).docs.find(doc=>doc.data().assetKind==='teacher')?.ref.path;
         assert.ok(sourcePath);
         await Promise.all([kid,anon].flatMap(db=>[assertFails(db.doc('textbooks/'+bookId).get()),assertFails(db.doc(sourcePath).get())]));
@@ -344,10 +398,12 @@ function pdfAnswerTable() {
       await page.getByText('PDF 원본 보관 모드',{exact:true}).waitFor();
       check('재접속 시 서재에서 분리·정답 추출·제거 버튼을 숨김',
         await page.getByRole('button',{name:/문항 분리 시작|정답·해설 후보 확인|정답 제거 검수/}).count()===0);
-      await page.evaluate(()=>goto('problemWorkshop'));
-      const workshopReview=page.locator('[data-local-teacher-review]');
-      check('공작소의 교사용 제거 검수도 원본 모드에서는 숨김',await workshopReview.count()===1&&await workshopReview.isHidden());
-      await page.evaluate(()=>goto('textbookShelf'));
+      if(!archiveRelease){
+        await page.evaluate(()=>goto('problemWorkshop'));
+        const workshopReview=page.locator('[data-local-teacher-review]');
+        check('공작소의 교사용 제거 검수도 원본 모드에서는 숨김',await workshopReview.count()===1&&await workshopReview.isHidden());
+        await page.evaluate(()=>goto('textbookShelf'));
+      }
       const original=page.locator('#textbookShelfFiles li').filter({hasText:teacherName});
       await original.getByRole('button',{name:'원본 열람'}).click();
       await page.locator('#textbookOriginal canvas').waitFor();
@@ -360,7 +416,23 @@ function pdfAnswerTable() {
       const savedProblem=Buffer.from(await (await request(issue+'/source')).arrayBuffer());
       check('문제 PDF의 전체 바이트와 SHA-256 일치',savedProblem.equals(problems)&&
         createHash('sha256').update(savedProblem).digest('hex')===problemJob.fileHash);
+      const legacyFile=Buffer.concat([problems,Buffer.from('\n% legacy reference only\n')]);
+      const legacyHash=createHash('sha256').update(legacyFile).digest('hex');
+      await owner.doc('problemSources/legacy-role-check').set({textbookId:bookId,assetKind:'problems',fileHash:legacyHash,
+        fileName:'이전 분리 자료.pdf',backgroundImportState:'complete',sourceUploaded:false,pageCount:1});
+      await page.getByLabel('정답 PDF 일괄 등록').setInputFiles(file('wrong-role.pdf',legacyFile));
+      await page.waitForFunction(()=>!textbookShelf.busy&&textbookShelf.error.includes('다른 역할'));
+      check('서버 작업 등록 이전의 기존 Firestore 출처와도 역할 중복을 방지',
+        !(await listing()).jobs.some(job=>job.fileHash===legacyHash)&&
+        (await owner.doc('problemSources/legacy-role-check').get()).data().assetKind==='problems');
       check('원장 이외의 원본 접근 거부',(await request(route+'/source',null)).status===401&&(await request(route+'/source',stuToken)).status===403);
+      if(archiveRelease){
+        const bucket=await worker.getR2Bucket('PHOTOS');
+        const record=await (await bucket.get('_pdf-import/jobs/'+director+'/'+teacherJob.id+'.json')).json();
+        const media='/photo?key='+encodeURIComponent(record.mediaPrefix+'/source.pdf');
+        check('운영 후보에서는 비공개 원본의 공개 사진 경로 읽기와 삭제를 함께 차단',
+          (await request(media,null)).status===400&&(await request(media,token,'DELETE')).status===400);
+      }
       check('기존 문항 ID·자필 연결·학생 기록 유지',(await owner.doc('problems/legacy001').get()).data().solutionAssetIds[0]==='handwriting001'&&
         (await owner.doc('solutionPhotos/handwriting001').get()).data().problemId==='legacy001'&&
         (await owner.doc('students/synthetic-student').get()).exists&&(await owner.collection('problemDrafts').get()).empty);
@@ -502,6 +574,7 @@ function pdfAnswerTable() {
     await waitUpload(page);
     const saved = (await owner.doc('problemSources/'+sourceId+'/pages/1').get()).data();
     check('PDF 쪽과 인쇄 쪽, 단원, 단계, PASS가 함께 저장',saved.pdfPage===1&&saved.printedPage==='17'&&saved.stage==='B'&&saved.pass===true&&saved.subunit==='합성 소단원');
+    await owner.doc('problemSources/'+sourceId+'/pages/1').update({pass:false});
 
     const auditDrafts=await owner.collection('problemDrafts').where('sourceId','==',sourceId).get();
     const auditDraft=auditDrafts.docs[0],pristine=auditDraft.data();
@@ -547,6 +620,25 @@ function pdfAnswerTable() {
     check('일반 정답·해설 PDF 3개 정답과 표기된 해설 추출',tableMeasure.matches.every(row=>row.suggestion.value.replace(/\s/g,'')===standaloneExpected[row.key])&&
       tableMeasure.matches.find(row=>row.key==='02').suggestion.explanation==='Divide both terms.',JSON.stringify(tableMeasure.matches));
     console.log('MEASURE',JSON.stringify({format:'standalone',expectedAnswers:3,answers:3,expectedExplanations:1,explanations:1,parseAndMatchMs:tableMeasure.elapsedMs,readMs:tableMeasure.readMs}));
+    const currentEvidence=tableMeasure.matches.find(row=>row.key==='02').evidence.find(row=>row.sourceId===sourceId);
+    const evidencePage=owner.doc(`problemSources/${sourceId}/pages/${currentEvidence.page}`);
+    const originalEvidence=(await evidencePage.get()).data();
+    await evidencePage.set({pass:true},{merge:true});
+    await page.getByRole('button',{name:'검수 후보로 저장'}).click();
+    await page.waitForFunction(()=>!textbookShelf.busy&&textbookShelf.notice.includes('자료가 바뀐'));
+    check('검수 화면을 연 뒤 PASS 또는 페이지 대응이 바뀌면 이전 후보 저장을 보류',
+      !(await owner.doc('problemDrafts/'+tableMeasure.matches.find(row=>row.key==='02').id).get()).data().answerSuggestion);
+    await page.locator('select[name=questionSource]').selectOption(sourceId);
+    await page.locator('select[name=answerSource]').selectOption('pdfjob_'+archived.id);
+    await page.getByRole('button',{name:'정답·해설 후보 확인'}).click();
+    await page.waitForFunction(()=>Array.isArray(textbookShelf.answerPreview?.matches));
+    check('PASS로 표시한 학생용 페이지는 다시 대조해도 후보에서 제외',
+      !await page.evaluate(()=>textbookShelf.answerPreview.matches.some(row=>row.key==='02')));
+    if(originalEvidence)await evidencePage.set(originalEvidence);else await evidencePage.delete();
+    await page.locator('select[name=questionSource]').selectOption(sourceId);
+    await page.locator('select[name=answerSource]').selectOption('pdfjob_'+archived.id);
+    await page.getByRole('button',{name:'정답·해설 후보 확인'}).click();
+    await page.waitForFunction(()=>textbookShelf.answerPreview?.matches.length===3&&!textbookShelf.busy);
     await page.getByRole('button',{name:'검수 후보로 저장'}).click();
     await waitUpload(page);
     const drafts=(await owner.collection('problemDrafts').where('sourceId','==',sourceId).get()).docs;

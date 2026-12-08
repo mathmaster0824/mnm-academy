@@ -115,6 +115,71 @@ function selectTextbook(id){
   Object.assign(textbookShelf,{selected:id,editing:false,sourceId:'',pageInfo:null,answerPreview:null,legacySearch:null,autoAudit:null,catalog:null,error:'',notice:''});
   textbookShelf.pageRequest++;render();loadTextbookCovers();refreshPdfBackgroundJobs();
 }
+function openAssignedTextbook(id){
+  if(session?.mode!=='director')return;
+  selectTextbook(id);
+  goto('textbookShelf');
+}
+async function openTextbookTrackLink(studentId,trackId){
+  if(session?.mode!=='director'||document.getElementById('textbookTrackLink'))return;
+  const track=db.practiceProgress[studentId]?.tracks?.find(row=>row.id===trackId);
+  if(!track)return;
+  const dialog=document.createElement('dialog');
+  dialog.id='textbookTrackLink';dialog.setAttribute('aria-label','배정 교재에 서재 연결');
+  dialog.innerHTML=`<form class="card textbook-fields"><h3>${escapeHtml(track.book)} · 교재 서재 연결</h3>
+    <label>연결할 교재 <select name="textbookId" disabled></select></label><p role="status">같은 과정의 교재를 불러오는 중…</p>
+    <button class="btn gold" disabled>교재 연결 저장</button><button type="button" class="btn outline">닫기</button></form>`;
+  document.body.append(dialog);dialog.showModal();
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  const form=dialog.querySelector('form'), status=dialog.querySelector('[role=status]');
+  const picker=form.elements.textbookId,submit=form.querySelector('button:not([type])');
+  form.querySelector('button[type=button]').onclick=()=>dialog.close();
+  try{
+    const books=(await fsdb.collection('textbooks').where('courseId','==',track.courseId).get()).docs.map(textbookRow);
+    picker.innerHTML=textbookOption('','연결 안 함',track.textbookId||'')+
+      books.map(book=>textbookOption(book.id,[book.title,book.publisher,book.edition].filter(Boolean).join(' · '),track.textbookId)).join('');
+    if(track.textbookId&&!books.some(book=>book.id===track.textbookId)){
+      picker.insertAdjacentHTML('beforeend',textbookOption(track.textbookId,'현재 연결 교재',track.textbookId));
+    }
+    status.textContent=books.length?'':'서재에서 이 과정으로 지정한 교재가 없습니다.';
+    picker.disabled=false;submit.disabled=false;
+  }catch(error){status.textContent=problemErrorText(error);return;}
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(submit.disabled||session?.mode!=='director')return;
+    const id=picker.value;
+    submit.disabled=true;picker.disabled=true;
+    const ref=fsdb.collection('practiceProgress').doc(studentId);
+    const before=db.practiceProgress[studentId];
+    try{
+      const snapshot=await fsdb.runTransaction(async tx=>{
+        const current=(await tx.get(ref)).data();
+        const latest=current?.tracks?.find(row=>row.id===trackId);
+        if(!latest||latest.courseId!==track.courseId)throw new Error('교재 배정이 바뀌었습니다. 화면을 다시 열어 주세요.');
+        if((latest.textbookId||'')!== (track.textbookId||''))throw new Error('연결 상태가 바뀌었습니다. 화면을 다시 열어 주세요.');
+        if((latest.textbookId||'')===id)return current;
+        if(id){
+          const book=(await tx.get(fsdb.collection('textbooks').doc(id))).data();
+          if(!book||book.courseId!==latest.courseId)throw new Error('같은 과정의 서재 교재를 선택해 주세요.');
+        }
+        const tracks=current.tracks.map(row=>{
+          if(row.id!==trackId)return row;
+          const updated={...row};
+          if(id)updated.textbookId=id;else delete updated.textbookId;
+          return updated;
+        });
+        tx.update(ref,{tracks});
+        return {...current,tracks};
+      });
+      if(session?.mode==='director'){
+        if(db.practiceProgress[studentId]===before)db.practiceProgress[studentId]=snapshot;
+        render();
+      }
+      if(dialog.open)dialog.close();
+    }catch(error){status.textContent=problemErrorText(error);}
+    finally{submit.disabled=false;picker.disabled=false;}
+  };
+}
 async function loadTextbookCovers(){
   if(session?.mode!=='director'||currentView!=='textbookShelf')return;
   const generation=textbookShelf.generation;
@@ -220,6 +285,7 @@ async function attachTextbookPdfJob(jobId){
   await textbookAction(async()=>{
     const [{job},original,info]=await Promise.all([pdfBackgroundApi('/'+jobId),pdfBackgroundApi('/'+jobId+'/original-status'),pdfBackgroundApi('/'+jobId+'/resume')]);
     if(job.textbookId)throw new Error('이 PDF 작업에는 이미 교재가 지정되어 있습니다.');
+    await textbookSourcesWithFingerprint(book.id,job.fileHash,'problems');
     await persistTextbookPdfSource({...job,textbookId:book.id,assetKind:'problems',sourceUploaded:original.stored,originalChecked:true},info.sourceMeta);
     textbookShelf.legacySearch.originals[jobId]=original;
     if(job.status==='ready'||(job.status==='error'&&job.donePages.length))await importPdfBackgroundResult(jobId,job.status==='error');
@@ -227,19 +293,34 @@ async function attachTextbookPdfJob(jobId){
     textbookShelf.notice='기존 PDF 작업을 교재에 연결했습니다.';
   });
 }
-async function linkExistingTextbookPdf(book,hash){
-  const snap=await fsdb.collection('problemSources').where('fileHash','==',hash).get();
-  const existing=snap.docs.find(doc=>{
+async function textbookSourcesWithFingerprint(bookId,hash,kind){
+  const snap=await fsdb.collection('problemSources').where('fileHash','==',hash).get({source:'server'});
+  const isProblem=kind==='problems';
+  if(snap.docs.some(doc=>{
+    const row=doc.data();
+    return row.textbookId===bookId&&row.assetKind&&
+      (row.assetKind==='problems')!==isProblem;
+  }))throw new Error('같은 파일이 이 교재의 다른 역할로 이미 등록됐습니다.');
+  return snap.docs;
+}
+async function linkExistingTextbookPdf(book,hash,docs){
+  const existing=docs.find(doc=>{
     const row=doc.data();
     return row.textbookId===book.id&&row.backgroundJobId&&!['answers','teacher'].includes(row.assetKind)&&['complete','partial','stored'].includes(row.backgroundImportState);
   });
-  if(existing)return existing.data().pageCount!==null;
-  const legacy=snap.docs.filter(doc=>{
+  if(existing){
+    const row=existing.data();
+    if(!row.sourceUploaded||row.pageCount===null)return false;
+    const proof=await pdfBackgroundApi('/'+encodeURIComponent(row.backgroundJobId)+'/original-status');
+    return proof.stored===true;
+  }
+  const legacy=docs.filter(doc=>{
     const row=doc.data();
     return !row.textbookId&&row.backgroundJobId&&row.backgroundImportState==='complete';
   });
   if(legacy.length!==1)return false;
   const proof=await pdfBackgroundApi('/'+encodeURIComponent(legacy[0].data().backgroundJobId)+'/original-status');
+  if(!proof.stored)return false;
   return fsdb.runTransaction(async tx=>{
     const current=await tx.get(legacy[0].ref),source=current.data();
     if(!current.exists||source.fileHash!==hash||source.backgroundImportState!=='complete')return false;
@@ -271,11 +352,12 @@ async function storeTextbookPdf(book,file,assetKind){
   if(assetKind==='problems'&&filenameRole==='teacher')throw new Error('교사용 자료는 정답 PDF에서 등록해주세요.');
   if(assetKind!=='problems'&&filenameRole==='student')throw new Error('학생용 자료는 문제 PDF에서 등록해주세요.');
   const fileHash=await pdfSourceFingerprint(file);
-  const prior=textbookSources(book.id).find(row=>row.fileHash===fileHash&&row.assetKind);
-  if(prior&&(prior.assetKind==='problems')!==(assetKind==='problems'))throw new Error('같은 파일이 이 교재의 다른 역할로 이미 등록됐습니다.');
-  if(assetKind==='problems'&&await linkExistingTextbookPdf(book,fileHash))return;
-  await backgroundIngestProblemPdf(file,{textbookId:book.id,assetKind,fileHash,sourceMeta:{grade:book.grade,semester:book.semester,
+  const sameFile=await textbookSourcesWithFingerprint(book.id,fileHash,assetKind);
+  if(assetKind==='problems'&&await linkExistingTextbookPdf(book,fileHash,sameFile))return;
+  const job=await backgroundIngestProblemPdf(file,{textbookId:book.id,assetKind,fileHash,sourceMeta:{grade:book.grade,semester:book.semester,
     curriculum:book.curriculum||'',edition:book.edition||'',materialKind:'textbook'}});
+  const proof=await pdfBackgroundApi('/'+encodeURIComponent(job.id)+'/original-status');
+  if(!proof.stored)throw new Error('서버에서 보관 원본을 확인하지 못했습니다. 기존 문항은 그대로 두고 PDF 보관 상태를 다시 확인해주세요.');
 }
 function addTextbookBatchRow(list){
   if(list.children.length>=10)return;
@@ -326,6 +408,7 @@ async function runTextbookBatch(entries){
 async function readTextbookOriginal(source){
   const path='/'+encodeURIComponent(source.backgroundJobId);
   const [{job},blob]=await Promise.all([pdfBackgroundApi(path),pdfBackgroundApi(path+'/source',{binary:true})]);
+  if(source.fileHash&&source.fileHash!==job.fileHash)throw new Error('교재에 연결된 원본의 지문이 다릅니다.');
   if(job.sourceFingerprintVerified&&await pdfSourceFingerprint(blob)!==job.fileHash)throw new Error('보관 원본과 받은 파일의 지문이 다릅니다.');
   return blob;
 }
@@ -446,6 +529,23 @@ function textbookMaterialCandidate(item,asset){
     answerEvidence:item.answerPage?{page:item.answerPage,fileHash:asset.fileHash||'',region:item.answerRegion||null}:null,
     sourceId:asset.id,fileName:asset.fileName,assetKind:asset.assetKind,basis:item.basis||'인쇄 문항번호 대조'};
 }
+const textbookEvidenceFields=['unit','subunit','numberingSection','counterpartSourceId','counterpartPage','pass'];
+function textbookPageEvidence(meta){
+  return JSON.stringify(textbookEvidenceFields.map(field=>meta?.[field]??null));
+}
+function textbookAssetEvidence(row){
+  return JSON.stringify(['textbookId','assetKind','backgroundJobId','fileHash','edition','curriculum','backgroundImportState','sourceUploaded']
+    .map(field=>row?.[field]??null));
+}
+function textbookCheckAnswerPair(source,asset){
+  if(!source)return;
+  if(source.fileHash&&source.fileHash===asset.fileHash)throw new Error('같은 PDF를 문제와 정답 자료로 대조할 수 없습니다.');
+  const normalized=value=>String(value||'').normalize('NFKC').trim().replace(/\s+/g,'').toLowerCase();
+  for(const [field,label] of [['edition','판본'],['curriculum','교육과정']]){
+    if(source[field]&&asset[field]&&normalized(source[field])!==normalized(asset[field]))
+      throw new Error('문제 PDF와 정답 PDF의 등록 '+label+'이 서로 다릅니다.');
+  }
+}
 async function previewTextbookAnswers(form){
   if(pdfBackgroundState.archiveOnly!==false)return;
   const book=textbookSelected(),data=new FormData(form),sources=textbookSources(book?.id);
@@ -453,9 +553,9 @@ async function previewTextbookAnswers(form){
   const asset=sources.find(row=>row.id===data.get('answerSource')&&['answers','teacher'].includes(row.assetKind)&&row.backgroundImportState==='archived');
   if(!asset||(data.get('questionSource')&&!source))return;
   await textbookAction(async()=>{
-    if(source?.edition&&asset.edition&&source.edition!==asset.edition)throw new Error('문제 PDF와 정답 PDF의 등록 판본이 서로 다릅니다.');
+    textbookCheckAnswerPair(source,asset);
     const teacher=asset.assetKind==='teacher';
-    const readAt=performance.now(),pdf=await openStoredBackgroundPdf(asset.backgroundJobId);
+    const readAt=performance.now(),pdf=await openBackgroundPdf(await readTextbookOriginal(asset));
     const start=performance.now();
     let material;
     try{material=await extractTextbookAnswerMaterial(pdf,teacher);}
@@ -468,34 +568,52 @@ async function previewTextbookAnswers(form){
       eligible=drafts.filter(problemDraftIsOpen).length;
       matches=matchTextbookAnswerMaterial(drafts,material,teacher,context).flatMap(({draft,key,item})=>{
         const suggestion=textbookDraftMaterial(draft,textbookMaterialCandidate(item,asset));
-        return suggestion?[{id:draft.id,number:problemSourceNumber(draft),key,updatedAt:draft.updatedAt||'',suggestion}]:[];
+        const [studentPage,answerPage]=textbookMatchPageNumbers(draft,item);
+        const evidence=[
+          {sourceId:source.id,page:studentPage,signature:textbookPageEvidence(studentPages.get(studentPage))},
+          {sourceId:asset.id,page:answerPage,signature:textbookPageEvidence(answerPages.get(answerPage))},
+        ].filter(row=>Number.isInteger(row.page)&&row.page>0);
+        return suggestion?[{id:draft.id,number:problemSourceNumber(draft),key,updatedAt:draft.updatedAt||'',suggestion,evidence}]:[];
       });
     }else{
       matches=[...material].flatMap(([key,item])=>item.conflict?[]:[{key,number:key,suggestion:textbookMaterialCandidate(item,asset)}]);
     }
-    textbookShelf.answerPreview={bookId:book.id,sourceId:source?.id||'',assetId:asset.id,teacher,matches,eligible,
+    const assets=[source,asset].filter(Boolean).map(row=>({id:row.id,signature:textbookAssetEvidence(row)}));
+    textbookShelf.answerPreview={bookId:book.id,sourceId:source?.id||'',assetId:asset.id,teacher,matches,eligible,assets,
       readMs:Math.round(start-readAt),elapsedMs:Math.round(performance.now()-start)};
   });
 }
 async function saveTextbookAnswerSuggestions(){
   const preview=textbookShelf.answerPreview;
-  if(pdfBackgroundState.archiveOnly!==false||!preview||preview.bookId!==textbookSelected()?.id)return;
+  if(pdfBackgroundState.archiveOnly!==false||!preview||preview.stored||preview.bookId!==textbookSelected()?.id)return;
   await textbookAction(async()=>{
     let stored=0;
     for(let i=0;i<preview.matches.length;i+=30){
       const group=preview.matches.slice(i,i+30);
-      if(!preview.sourceId){
-        const candidates=fsdb.collection('problemSources').doc(preview.assetId).collection('materialCandidates'),batch=fsdb.batch();
-        for(const match of group)batch.set(candidates.doc('item_'+encodeURIComponent(match.key)),{...match.suggestion,key:match.key,state:'unverified'});
-        await batch.commit();stored+=group.length;
-        continue;
-      }
-      const refs=group.map(match=>fsdb.collection('problemDrafts').doc(match.id));
       stored+=await fsdb.runTransaction(async tx=>{
-        const snapshots=await Promise.all(refs.map(ref=>tx.get(ref)));let count=0;
+        const assetSnapshots=await Promise.all(preview.assets.map(row=>tx.get(fsdb.collection('problemSources').doc(row.id))));
+        if(assetSnapshots.some((snap,i)=>!snap.exists||textbookAssetEvidence(snap.data())!==preview.assets[i].signature))return 0;
+        if(!preview.sourceId){
+          const candidates=fsdb.collection('problemSources').doc(preview.assetId).collection('materialCandidates');
+          for(const match of group)tx.set(candidates.doc('item_'+encodeURIComponent(match.key)),{...match.suggestion,key:match.key,state:'unverified'});
+          return group.length;
+        }
+        const refs=group.map(match=>fsdb.collection('problemDrafts').doc(match.id));
+        const pageReads=new Map();
+        for(const match of group){
+          for(const row of match.evidence){
+            const ref=textbookPageDoc(row.sourceId,row.page);
+            if(!pageReads.has(ref.path))pageReads.set(ref.path,tx.get(ref));
+          }
+        }
+        const [snapshots,pages]=await Promise.all([Promise.all(refs.map(ref=>tx.get(ref))),
+          Promise.all([...pageReads].map(async ([path,read])=>[path,textbookPageEvidence((await read).data())]))]);
+        const currentPages=new Map(pages);
+        let count=0;
         for(const [i,snap] of snapshots.entries()){
           const row=snap.data(),match=group[i];
           if(!snap.exists||row.sourceId!==preview.sourceId||problemPdfRegionAnswerKey(row)!==match.key||(row.updatedAt||'')!==match.updatedAt)continue;
+          if(match.evidence.some(evidence=>currentPages.get(textbookPageDoc(evidence.sourceId,evidence.page).path)!==evidence.signature))continue;
           const suggestion=textbookDraftMaterial(row,match.suggestion);
           if(!suggestion)continue;
           tx.update(refs[i],{answerSuggestion:suggestion,updatedAt:new Date().toISOString()});count++;
@@ -504,7 +622,9 @@ async function saveTextbookAnswerSuggestions(){
       });
     }
     textbookShelf.answerPreview=null;problemStore.ingest.loaded=false;
-    textbookShelf.notice=`검수 후보 ${stored}건 저장 · 원장 확인 대기`;
+    const skipped=preview.matches.length-stored;
+    textbookShelf.notice=`검수 후보 ${stored}건 저장 · 원장 확인 대기`+
+      (skipped?` · 자료가 바뀐 ${skipped}건은 대조 후 다시 확인해주세요.`:'');
   });
 }
 async function confirmTextbookExplanation(id,value){

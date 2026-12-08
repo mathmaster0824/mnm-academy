@@ -39,14 +39,29 @@
       return {id, data:core.readApproved(JSON.parse(sorted.map(row=>row.json).join('')))};
     }
 
-    async function learning(studentId) {
+    async function answerHistory(studentId,catalog) {
+      if(!catalog)return [];
+      const submissions=rows(await db.collection('answerSubmissions').where('studentId','==',studentId).get())
+        .filter(row=>row.gradingSchema==='private-v1'&&(row.autoResults||row.review?.finalResults));
+      const docs=async (collection,ids)=>new Map((await Promise.all([...new Set(ids.filter(core.validId))].map(async id=>
+        [id,(await db.collection(collection).doc(id).get()).data()]))).filter(([,value])=>value));
+      const assignments=await docs('assignments',submissions.map(row=>row.assignmentId));
+      const problems=await docs('problems',[...assignments.values()].filter(row=>row.source==='problem-repository')
+        .flatMap(row=>(row.problems||[]).map(item=>item?.problemId)));
+      return core.homeworkAttempts(studentId,submissions,assignments,problems,catalog);
+    }
+
+    async function learning(studentId,catalog) {
       const ref = student(studentId);
-      const [attempts, sheets, signals] = await Promise.all([
+      const [attempts, sheets, signals, answerAttempts] = await Promise.all([
         ref.collection('attempts').orderBy('recordedAt','desc').get(),
         ref.collection('worksheets').orderBy('createdAt','desc').get(),
-        ref.collection('signals').get()
+        ref.collection('signals').get(),
+        answerHistory(studentId,catalog)
       ]);
-      return {attempts:rows(attempts), sheets:rows(sheets), signals:rows(signals)};
+      const milliseconds=row=>row.recordedAt?.toMillis?.()??(Date.parse(row.recordedAt)||0);
+      return {attempts:[...rows(attempts),...answerAttempts].sort((a,b)=>milliseconds(b)-milliseconds(a)),
+        sheets:rows(sheets),signals:rows(signals)};
     }
 
     async function setSignal(studentId, typeId, color, catalogVersionId) {

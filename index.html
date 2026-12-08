@@ -3356,6 +3356,8 @@ function renderOneTrack(stuId, track, date){
     <div class="row" style="margin-top:3px;gap:4px;">
       <button class="btn sm outline" style="font-size:10px;padding:2px 6px;" onclick="currentSubState._trackOpen['${rowKey}']=${!isOpen};render();">${isOpen?'단원 숨기기':'단원 체크'}</button>
       <button class="btn sm gold" style="font-size:10px;padding:2px 6px;" onclick="markTrackDone('${stuId}','${track.id}','${date}')">✅ 교재완료</button>
+      ${session?.mode==='director'&&track.courseId?`<button class="btn sm outline" data-student="${escapeHtml(stuId)}" data-track="${escapeHtml(track.id)}" onclick="openTextbookTrackLink(this.dataset.student,this.dataset.track)">교재 서재 연결</button>
+      ${track.textbookId?`<button class="btn sm outline" data-book="${escapeHtml(track.textbookId)}" onclick="openAssignedTextbook(this.dataset.book)">연결 교재 보기</button>`:''}`:''}
     </div>
     ${isOpen ? `<div style="margin-top:5px;max-height:150px;overflow-y:auto;">
       ${units.length ? units.map(u=>`<label style="display:block;font-size:10.5px;margin-bottom:2px;"><input type="checkbox" ${completedSet.has(u)?'checked':''} onchange="toggleTrackUnit('${stuId}','${track.id}', this.checked, '${u.replace(/'/g,"\\'")}')"> ${u}</label>`).join('') : '<span style="font-size:10px;color:#aaa;">이 학년학기에 등록된 단원이 없어요. 커리큘럼 설정에서 STEP을 먼저 등록해주세요.</span>'}
@@ -12114,7 +12116,7 @@ function renderOneStudentAnswerSheet(a,stuId){
   const problems=a.problems||[];
   if(!sub){
     return `<div class="card"><div class="row between"><div><b>${escapeHtml(a.title||'문제세트')}</b><div style="font-size:11px;color:#8a8674;">종이에 푼 뒤 답만 입력하세요.</div></div><span class="badge gray">${problems.length}문항</span></div>
-      <div style="margin-top:10px;">${problems.map((p,i)=>`<div class="row" style="padding:7px 0;border-bottom:1px solid var(--line);"><b style="width:42px;">${p.no||i+1}번</b>${p.type==='mc'?`<select id="ans_${a.id}_${i}"><option value="">선택</option>${[1,2,3,4,5].map(n=>`<option value="${n}">${n}</option>`).join('')}</select>`:`<input id="ans_${a.id}_${i}" placeholder="${p.type==='constructed'?'서술형 — 종이에 풀이':'답 입력'}" ${p.type==='constructed'?'readonly':''}>`}<span style="font-size:11px;color:#8a8674;">${p.points||1}점</span></div>`).join('')}</div>
+      <div style="margin-top:10px;">${problems.map((p,i)=>`<div class="row" style="padding:7px 0;border-bottom:1px solid var(--line);"><b style="width:42px;">${p.no||i+1}번</b>${p.originalNo?`<small>원래 ${escapeHtml(p.originalNo)}번</small>`:''}${p.type==='mc'?`<select id="ans_${a.id}_${i}"><option value="">선택</option>${[1,2,3,4,5].map(n=>`<option value="${n}">${n}</option>`).join('')}</select>`:`<input id="ans_${a.id}_${i}" placeholder="${p.type==='constructed'?'서술형 — 종이에 풀이':'답 입력'}" ${p.type==='constructed'?'readonly':''}>`}<span style="font-size:11px;color:#8a8674;">${p.points||1}점</span></div>`).join('')}</div>
       <button class="btn gold" style="width:100%;margin-top:12px;" onclick="submitAnswerSheet('${a.id}','${stuId}')">답지 제출하기</button></div>`;
   }
   const results=answerMarks(a,sub);
@@ -12213,10 +12215,55 @@ async function directorGradeAllPending(assignmentId){
   alert(`채점 완료 ${done}명`+(failed?` · 저장 실패 ${failed}명(다시 눌러주세요)`:'')+(missing?`\n정답키를 찾지 못한 문항이 있어 '확인중'으로 남았어요(합계 ${missing}건).`:''));
   render();
 }
+function verifiedWrongRepositoryItems(assignment,submission){
+  if(assignment?.source!=='problem-repository'||assignment.attemptKind==='retest'||submission?.gradingSchema!=='private-v1')return [];
+  const marks=submission.review?.finalResults||submission.autoResults||[];
+  const unique=new Map();
+  (assignment.problems||[]).forEach((item,index)=>{
+    const id=item?.problemId;
+    if(marks[index]?.state!=='wrong'||typeof id!=='string'||!id||id.includes('/')||unique.has(id))return;
+    unique.set(id,{problemId:id,originalNo:item.no||index+1,type:item.type||'short',points:Number(item.points)||1});
+  });
+  return [...unique.values()];
+}
+async function assignWrongAnswerRetest(assignmentId,studentId){
+  if(session?.mode!=='director')return;
+  const dbRef=fsdb.collection('assignments');
+  const submissionId=answerSubmissionId(assignmentId,studentId);
+  const id='retest_'+await sha256BlobHex(new Blob([JSON.stringify([assignmentId,studentId])]));
+  try{
+    const result=await fsdb.runTransaction(async tx=>{
+      const ref=dbRef.doc(id);
+      const [existing,source,original]=await Promise.all([
+        tx.get(ref),tx.get(dbRef.doc(assignmentId)),tx.get(fsdb.collection('answerSubmissions').doc(submissionId)),
+      ]);
+      if(existing.exists)return existing.data();
+      const assignment=source.data(),submission=original.data();
+      if(!assignment?.classId||!assignment.studentIds?.includes(studentId)||submission?.assignmentId!==assignmentId||submission.studentId!==studentId)return null;
+      const wrong=verifiedWrongRepositoryItems(assignment,submission);
+      if(!wrong.length)return null;
+      const classroom=(await tx.get(fsdb.collection('classes').doc(assignment.classId))).data();
+      if(!classroom?.studentIds?.includes(studentId))return null;
+      const problems=wrong.map((problem,i)=>({...problem,no:i+1}));
+      const record={title:`${assignment.title||'문제세트'} · 오답 2회독`,classId:assignment.classId,studentIds:[studentId],
+        problems,status:'open',assignedAt:new Date().toISOString(),source:'problem-repository',attemptKind:'retest',
+        parentAssignmentId:assignmentId,parentSubmissionId:submissionId};
+      tx.set(ref,record);
+      return record;
+    });
+    if(!result){alert('이 반에서 2회독으로 배정할 채점 완료 오답이 없습니다.');return;}
+    db.assignments[id]={id,...result};
+    render();
+  }catch(error){alert('2회독 배정 실패 · '+problemErrorText(error));}
+}
 function renderDirectorAnswerReview(a,stuId){
   const id=answerSubmissionId(a.id,stuId), sub=db.answerSubmissions[id]; if(!sub)return '<div class="empty">아직 답지를 제출하지 않았어요.</div>';
   const results=directorGradeDetails.get(id)||answerMarks(a,sub);
-  return `<div style="margin-top:8px;">${(a.problems||[]).map((p,i)=>{const r=results[i]||{};return `<div class="row" style="padding:6px 0;border-bottom:1px solid var(--line);"><b style="width:40px;">${p.no||i+1}번</b><span style="min-width:90px;">${escapeHtml((sub.originalAnswers||[])[i]||'(서술형)')}</span><span class="badge ${r.state==='correct'?'green':r.state==='wrong'?'red':'yellow'}">${r.state==='correct'?'○':r.state==='wrong'?'×':'확인중'}</span><input type="number" min="0" max="${p.points||1}" step="0.5" id="reviewPts_${id}_${i}" value="${r.earnedPoints??(r.state==='correct'?p.points||1:r.state==='wrong'?0:'')}" placeholder="점수" style="width:70px;"></div>`;}).join('')}<button class="btn sm gold" style="margin-top:8px;" onclick="finalizeAnswerReview('${a.id}','${stuId}')">최종 채점 저장</button></div>`;
+  const wrong=verifiedWrongRepositoryItems(a,sub);
+  const retest=Object.values(db.assignments).find(row=>row.parentSubmissionId===id&&row.attemptKind==='retest');
+  const retestUi=retest?`<span class="badge green">2회독 ${retest.problems.length}문항 배정됨</span>`:
+    wrong.length?`<button class="btn sm outline" data-assignment="${escapeHtml(a.id)}" data-student="${escapeHtml(stuId)}" onclick="assignWrongAnswerRetest(this.dataset.assignment,this.dataset.student)">오답 ${wrong.length}문항 2회독 배정</button>`:'';
+  return `<div style="margin-top:8px;">${(a.problems||[]).map((p,i)=>{const r=results[i]||{};return `<div class="row" style="padding:6px 0;border-bottom:1px solid var(--line);"><b style="width:40px;">${p.no||i+1}번</b><span style="min-width:90px;">${escapeHtml((sub.originalAnswers||[])[i]||'(서술형)')}</span><span class="badge ${r.state==='correct'?'green':r.state==='wrong'?'red':'yellow'}">${r.state==='correct'?'○':r.state==='wrong'?'×':'확인중'}</span><input type="number" min="0" max="${p.points||1}" step="0.5" id="reviewPts_${id}_${i}" value="${r.earnedPoints??(r.state==='correct'?p.points||1:r.state==='wrong'?0:'')}" placeholder="점수" style="width:70px;"></div>`;}).join('')}<div class="row" style="margin-top:8px;"><button class="btn sm gold" onclick="finalizeAnswerReview('${a.id}','${stuId}')">최종 채점 저장</button>${retestUi}</div></div>`;
 }
 async function finalizeAnswerReview(assignmentId,stuId){
   const a=db.assignments[assignmentId], id=answerSubmissionId(assignmentId,stuId), sub=db.answerSubmissions[id]; if(!a||!sub)return;
@@ -12806,9 +12853,9 @@ initFirebase();
 <script src="pdf-background-import.js?v=2026-12-02-archive"></script>
 <script src="problem-pdf-audit.js"></script>
 <script src="problem-auto-audit.js"></script>
-<script src="textbook-answer-material.js"></script>
+<script src="textbook-answer-material.js?v=20261208-evidence"></script>
 <script src="textbook-teacher-annotations.js"></script>
-<script src="textbook-shelf.js?v=2026-12-03-approved"></script>
+<script src="textbook-shelf.js?v=20261208-collection"></script>
 <script src="textbook-catalog.js"></script>
 <script src="book-tracker-areas.js"></script>
 <script src="book-tracker-print.js?v=20261203-vertical"></script>

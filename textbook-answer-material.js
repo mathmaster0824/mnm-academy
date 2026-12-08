@@ -223,12 +223,16 @@ async function extractTextbookAnswerMaterial(pdf,teacher){
   }
   return out;
 }
+function textbookMatchPageNumbers(draft,item){
+  return [Number(draft.labelOrigin?.page||draft.page),Number(item.problemPage||item.answerPage||item.explanationPage)];
+}
 function textbookMatchingEvidence(draft,item,context){
   const part=String(draft.numberingSection||'').match(/^PART\s+(\d+)$/i);
   if(part&&item.part&&Number(part[1])!==item.part)return false;
   if(!context)return true;
-  const studentPage=Number(draft.labelOrigin?.page||draft.page),teacherPage=Number(item.problemPage||item.answerPage||item.explanationPage);
+  const [studentPage,teacherPage]=textbookMatchPageNumbers(draft,item);
   const student=context.studentPages.get(studentPage),answer=context.answerPages.get(teacherPage);
+  if(student?.pass||answer?.pass)return false;
   if(student?.counterpartSourceId===context.answerSourceId&&student.counterpartPage!==teacherPage)return false;
   if(answer?.counterpartSourceId===context.studentSourceId&&answer.counterpartPage!==studentPage)return false;
   const comparable=value=>String(value||'').normalize('NFKC').replace(/\s/g,'').toLowerCase();

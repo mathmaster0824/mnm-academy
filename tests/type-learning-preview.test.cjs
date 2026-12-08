@@ -83,6 +83,27 @@ test('repository prompts require active text, matching IDs and no image dependen
   assert.equal(core.repositoryProblem('doc_A',entry,['B']),null);
 });
 
+test('homework answers contribute only graded evidence in approved TYPE and SKILL IDs',()=>{
+  const catalog=core.readApproved(transfer());
+  const first={source:'problem-repository',studentIds:['stu'],problems:[{problemId:'one'},{problemId:'unapproved'},{problemId:'pending'}]};
+  const retry={source:'problem-repository',studentIds:['stu'],problems:[{problemId:'one'}],attemptKind:'retest',parentSubmissionId:'sub-first'};
+  const assignments=new Map([['first',first],['retry',retry]]);
+  const problems=new Map([['one',{primaryTypeId:'OLD',skillIds:['S','DRAFT-S'],answer:'protected'}],
+    ['unapproved',{primaryTypeId:'DRAFT'}],['pending',{primaryTypeId:'A'}]]);
+  const submitted={studentId:'stu',gradingSchema:'private-v1',originalAnswers:['not returned']};
+  const history=core.homeworkAttempts('stu',[
+    {...submitted,id:'sub-first',assignmentId:'first',autoResults:[{state:'correct'},{state:'wrong'},{state:'pending'}],
+      review:{finalResults:[{state:'wrong'},{state:'wrong'},{state:'pending'}]}},
+    {...submitted,id:'sub-second',assignmentId:'retry',autoResults:[{state:'correct'}]},
+    {...submitted,id:'sub-other',studentId:'other',assignmentId:'first',autoResults:[{state:'wrong'}]},
+  ],assignments,problems,catalog);
+  assert.deepEqual(history.map(({kind,outcome,typeId,skillIds})=>[kind,outcome,typeId,skillIds]),
+    [['first','wrong','A',['S']],['retest','correct','A',['S']]]);
+  assert.equal(history[1].relatedSubmissionId,'sub-first');
+  assert.ok(history.every(row=>!Object.hasOwn(row,'answer')&&!Object.hasOwn(row,'originalAnswers')));
+  assert.equal(core.signalFor(history,null).status,'insufficient');
+});
+
 test('attempt types retain independent identities and require related evidence',async()=>{
   const data = core.readApproved(transfer());
   const choices = [await core.representative(data.records[0]),{id:'new-A',typeIds:['A'],prompt:'변형',source:'repository',sourceRef:'new-A'}];
