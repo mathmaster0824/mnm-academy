@@ -39,9 +39,8 @@ async function build(configPath, outputPath) {
     throw new Error('Set the Firebase test director UID.');
   }
 
-  const [html, workerBuffer, rulesBuffer] = await Promise.all([
-    source('index.html'), readFileSync(resolve(repo,'worker/mnm-photo-api.js')), source('firestore.rules'),
-  ]);
+  const html = await source('index.html');
+  const workerBuffer = readFileSync(resolve(repo,'worker/mnm-photo-api.js'));
   const index = html.toString();
   const liveIndex = readFileSync(resolve(repo,'index.html'),'utf8');
   const applicationSections = [
@@ -55,6 +54,7 @@ async function build(configPath, outputPath) {
     /async function problemPdfPagePlan\(page,pageNo\)\{[\s\S]*?(?=async function problemPdfPlanDocument\()/,
     /function problemPdfGroupAnswerRows\(items\)\{[\s\S]*?(?=\/\/ 한 칸의 답이 여러 text item)/,
     /async function problemPdfExtractAnswerCandidates\(pdf,[\s\S]*?(?=function problemPdfPairedRole\()/,
+    /const ANSWER_WRONG_REASONS = [\s\S]*?(?=function renderStudentHomeworkPage\()/,
   ];
   let assignmentIndex = index;
   for (const section of applicationSections) {
@@ -108,6 +108,10 @@ async function build(configPath, outputPath) {
     .replace(/<script src="book-tracker\.js[^"]*"><\/script>/, () => bookmarkScripts)
     .replace(navAnchor, `  {id:'typeLearning', label:'유형별 학습완성도', icon:'🚦', group:'자료'},\n${navAnchor}`)
     .replace(viewAnchor, `      case 'typeLearning': html+=window.typeLearningPage?.render() || ''; break;\n${viewAnchor}`)
+    .replace("case 'monthlyReport': html+=renderMonthlyReports(); break;",
+      "case 'monthlyReport': html+=renderMonthlyReports()+(window.typeLearningPage?.renderMonthlyEvidence(mrState().open,mrState().month)||''); break;")
+    .replace(/(<div class="class-field"><label>일일테스트<\/label>.*?)<\/div>/,
+      '$1<button type="button" class="btn sm outline" data-student="${escapeHtml(s.id)}" onclick="typeLearningPage.openForDaily(this.dataset.student)">일일테스트용 학습지</button></div>')
     .replace(examView, "      case 'examMaker': html+=renderExamMaker()+(window.examIntegration?.render() || ''); break;")
     .replace(/(  \{id:'schoolExams',[^\n]+\n)/, "$1  {id:'schoolAnalysis', label:'내신분석소', icon:'▤', group:'기록 · 보고'},\n")
     .replace("      case 'schoolExams': html+=renderSchoolExams(); break;", "      case 'schoolExams': html+=renderSchoolExams(); break;\n      case 'schoolAnalysis': html+=window.schoolExamAnalysis?.render() || ''; break;")
@@ -127,10 +131,10 @@ async function build(configPath, outputPath) {
     .replace(`binding: "${previewBinding}",`, `binding: "${previewBinding}",\n        r2Binding: true,\n        status: 'ready',`)
     .replace(jobTextbook, `${jobTextbook}\n    if(!textbookId)return json({ok:false,error:'교재 서재에서 원본을 등록해주세요.'},400,corsHeaders);`);
   const fallbackRule = '    match /{coll}/{rest=**} {\n      allow read, write: if isDirector();\n    }';
-  const pinnedRules = rulesBuffer.toString().replaceAll(productionUid, directorUid);
-  if (!pinnedRules.includes(fallbackRule)) throw new Error('The preview Firestore fallback rule has changed.');
+  const testRules = readFileSync(resolve(repo,'firestore.rules'),'utf8').replaceAll(productionUid,directorUid);
+  if (!testRules.includes(fallbackRule)) throw new Error('The preview Firestore fallback rule has changed.');
   const previewTypeRules = readFileSync(resolve(repo,'preview/type-learning.rules'),'utf8');
-  const rules = pinnedRules.replace(fallbackRule, () => "    match /{parent=**}/schoolExamPapers/{paperId} { allow read: if isDirector(); }\n" + previewTypeRules +
+  const rules = testRules.replace(fallbackRule, () => previewTypeRules +
     fallbackRule.replace('if isDirector();', "if coll != 'typeLearningPreview' && isDirector();"));
   const wrapper = `import archive from './mnm-photo-api.mjs';
 

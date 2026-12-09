@@ -280,6 +280,42 @@ async function main() {
     assert.deepEqual(browserErrors,[]);
     pass('두 학생의 학습지·풀이 분리, 브라우저 재접속, 기존 진도·답지·서재·완북공작소 회귀');
 
+    if(process.env.MNM_TAXONOMY_SYSTEM_TEST==='1'){
+      step='approved textbook occurrence, daily test and monthly evidence';
+      await Promise.all([
+        db.doc('problems/legacy-textbook-occurrence').set({status:'active',problemText:'합성 교재 문항',
+          sourceOccurrences:[{textbookId:'bk-fixture',textbookLearning:{typeIds:['B'],skillIds:['S']}}]}),
+        db.doc('problemDrafts/legacy-textbook-draft').set({status:'saved',canonicalProblemId:'legacy-textbook-occurrence',
+          textbookLearning:{typeIds:['B'],skillIds:['S']}}),
+        db.doc('problemKeys/legacy-textbook-occurrence').set({verification:'director-confirmed-v1',verifiedAt:'2026-11-01',answer:'private'})
+      ]);
+      const matches=await tab.evaluate(async()=>{
+        const store=openTypeLearningStore(fsdb,firebase);
+        const catalog=await store.currentCatalog();
+        return store.candidates(['B'],catalog.data);
+      });
+      assert.equal(matches.find(problem=>problem.id==='legacy-textbook-occurrence').typeIds[0],'B');
+      assert.ok(matches.every(problem=>!Object.hasOwn(problem,'answer')));
+      await db.doc('classes/class-synthetic').set({studentIds:[studentId]},{merge:true});
+      await nav('반 관리');
+      await tab.locator('button[data-student='+studentId+']').filter({hasText:'일일테스트용 학습지'}).click();
+      await status('일일테스트에 사용할 승인 TYPE과 문항 수를 선택하세요.');
+      assert.equal(await tab.locator('#tl-student').inputValue(),studentId);
+      const month=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit'})
+        .format(events.get('first').recordedAt.toDate());
+      await nav('월말 리포트');
+      await tab.locator('input[type=month]').fill(month);
+      await tab.locator('[onclick="mrOpen(\''+studentId+'\')"]').click();
+      await tab.getByRole('button',{name:'이 학생의 유형 기록 조회'}).click();
+      const summary=tab.getByRole('row').filter({hasText:'합성 개념'});
+      await summary.waitFor();
+      assert.deepEqual(await summary.locator('td').allTextContents(),['O 0 · X 1','O 1 · X 0','O 1 · X 0']);
+      assert.equal((await db.collection('monthlyReports').get()).size,0);
+      assert.deepEqual((await db.doc('practiceProgress/'+studentId).get()).data(),oldProgress);
+      assert.deepEqual(browserErrors,[]);
+      pass('기존 교재 출처 TYPE 조회, 반 관리 일일테스트 학습지 연결, 월별 최초·재시험·유사 기록 읽기');
+    }
+
     step = 'security boundary';
     const session = (await kid.doc('studentSessions/synthetic-student-auth').get()).data();
     assert.equal(session.studentId,studentId);

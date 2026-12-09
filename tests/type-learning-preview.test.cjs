@@ -104,6 +104,39 @@ test('homework answers contribute only graded evidence in approved TYPE and SKIL
   assert.equal(core.signalFor(history,null).status,'insufficient');
 });
 
+test('approved textbook occurrence IDs are retained through original grading and retest without unrelated skills',()=>{
+  const source=transfer();
+  source.records.push({id:'unrelated-skill',courseId:'M1-1',kind:'skill',name:'다른 문제 기술',status:'approved'});
+  const catalog=core.readApproved(source);
+  const assignment={source:'problem-repository',studentIds:['stu'],problems:[{problemId:'original'}]};
+  const assignments=new Map([['homework',assignment],['retry',{...assignment,attemptKind:'retest',parentSubmissionId:'first'}]]);
+  const problems=new Map([['original',{status:'active',problemText:'문항',sourceOccurrences:[
+    {textbookLearning:{typeIds:['OLD'],skillIds:['S','not-approved']}},
+    {textbookLearning:{typeIds:['B'],skillIds:['unrelated-skill']}}
+  ]}]]);
+  const submissions=[{id:'first',assignmentId:'homework',studentId:'stu',gradingSchema:'private-v1',autoResults:[{state:'wrong'}]},
+    {id:'second',assignmentId:'retry',studentId:'stu',gradingSchema:'private-v1',autoResults:[{state:'correct'}]}];
+  const rows=core.homeworkAttempts('stu',submissions,assignments,problems,catalog);
+  assert.deepEqual(rows.map(({problemId,typeId,skillIds,kind})=>[problemId,typeId,skillIds,kind]),[
+    ['original','A',['S'],'first'],['original','A',['S'],'retest']
+  ]);
+  assert.equal(core.repositoryProblem('original',problems.get('original'),['OLD']).typeIds[0],'OLD');
+});
+
+test('monthly evidence uses Korea month, deduplicates attempts and omits candidates, other students and ungraded outcomes',()=>{
+  const catalog=core.readApproved(transfer());
+  const row={studentId:'stu',typeId:'OLD',recordedAt:'2026-11-30T15:00:00Z',outcome:'wrong',kind:'first',id:'one'};
+  const rows=core.monthlyEvidence('stu','2026-12',[
+    row,row,{...row,id:'two',kind:'retest',outcome:'correct'},
+    {...row,id:'three',kind:'similar',outcome:'correct'},
+    {...row,id:'old',recordedAt:'2026-11-30T14:59:59Z'},
+    {...row,id:'pending',outcome:'pending'}, {...row,id:'foreign',studentId:'another'},
+    {...row,id:'unapproved',typeId:'DRAFT'}, {...row,id:'skill',typeId:'S'},
+  ],catalog);
+  assert.deepEqual(rows,[{typeId:'A',courseId:'M1-1',name:'개념 A',stage:'개념',
+    first:{correct:0,wrong:1},retest:{correct:1,wrong:0},similar:{correct:1,wrong:0}}]);
+});
+
 test('attempt types retain independent identities and require related evidence',async()=>{
   const data = core.readApproved(transfer());
   const choices = [await core.representative(data.records[0]),{id:'new-A',typeIds:['A'],prompt:'변형',source:'repository',sourceRef:'new-A'}];

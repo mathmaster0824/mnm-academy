@@ -5,6 +5,7 @@
   const store = scope.openTypeLearningStore(fsdb,firebase);
   const state = {catalog:null, loaded:false, busy:false, studentId:'', courseId:'', data:null,
     typeId:'', picks:new Map(), sheetId:'', item:0, kind:'first', message:'', shortage:[], attemptDraft:{}};
+  let monthly=null;
   const labels = (entries,selected) => entries.map(([value,label]) =>
     '<option value="'+escapeHtml(value)+'"'+(value===selected?' selected':'')+'>'+escapeHtml(label)+'</option>').join('');
   const esc = escapeHtml;
@@ -187,6 +188,41 @@
   }
 
   const api = {
+    async openForDaily(studentId) {
+      if(!canOpen()||!studentById(studentId))return;
+      goto('typeLearning');
+      await perform(async ()=>{
+        state.loaded=true;
+        setCatalog(await store.currentCatalog());
+        state.studentId=studentId;
+        await loadStudent();
+        state.message='일일테스트에 사용할 승인 TYPE과 문항 수를 선택하세요.';
+      });
+    },
+    renderMonthlyEvidence(studentId,month) {
+      if(!canOpen()||!studentId)return '';
+      const data=monthly?.studentId===studentId&&monthly?.month===month?monthly:null;
+      const cell=counts=>`<td>O ${counts.correct} · X ${counts.wrong}</td>`;
+      const body=data?.rows?.length?`<table><thead><tr><th>승인 TYPE</th><th>최초</th><th>재시험</th><th>유사</th></tr></thead><tbody>${
+        data.rows.map(row=>`<tr><th scope="row">${esc(row.name)}</th>${cell(row.first)}${cell(row.retest)}${cell(row.similar)}</tr>`).join('')
+      }</tbody></table>`:'';
+      return `<section class="card"><h3>월말 승인 유형 학습 근거</h3><button class="btn outline" data-student="${esc(studentId)}" data-month="${esc(month)}"
+        onclick="typeLearningPage.loadMonthlyEvidence(this.dataset.student,this.dataset.month)"${data?.loading?' disabled':''}>이 학생의 유형 기록 조회</button>
+        <p role="status">${esc(data?.message||'')}</p>${body}</section>`;
+    },
+    async loadMonthlyEvidence(studentId,month) {
+      if(!canOpen()||!studentById(studentId))return;
+      const request={studentId,month,loading:true,message:'유형 기록을 불러오고 있습니다.'};
+      monthly=request;
+      scheduleRender();
+      try{
+        const catalog=await store.currentCatalog();
+        if(!catalog){request.message='승인 분류를 먼저 불러오세요.';return;}
+        request.rows=core.monthlyEvidence(studentId,month,await store.attemptHistory(studentId,catalog.data),catalog.data);
+        request.message=request.rows.length?'기록된 결과를 풀이 구분별로 표시합니다.':'이 달에 확인된 승인 유형 풀이 기록이 없습니다.';
+      }catch(error){request.message=error.message||'유형 기록을 불러오지 못했습니다.';}
+      finally{request.loading=false;if(monthly===request&&canOpen())scheduleRender();}
+    },
     async openForExam(studentId,typeIds) {
       if (!canOpen()) return;
       goto('typeLearning');

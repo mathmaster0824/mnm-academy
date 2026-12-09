@@ -119,10 +119,34 @@
       sourceRef:type.id};
   }
 
+  const array = value => Array.isArray(value) ? value : [];
+
+  function textbookTaxonomy(row) {
+    return [row.textbookLearning,...array(row.sourceOccurrences).map(source=>source?.textbookLearning)].filter(Boolean);
+  }
+
   function treeTypeIds(row) {
-    return [row.primaryTypeId, ...(row.secondaryTypeIds || []),
-      ...(row.textbookLearning?.typeIds || []),
-      ...(row.sourceOccurrences || []).flatMap(source => source.textbookLearning?.typeIds || [])];
+    return [row.primaryTypeId,...array(row.secondaryTypeIds),...textbookTaxonomy(row).flatMap(source=>array(source.typeIds))];
+  }
+
+  function approvedReferences(ids,kind,index,aliases,courseId) {
+    return [...new Set(ids.filter(validId).map(id=>resolveId(aliases,id)))].filter(id=>{
+      const row=index.get(id);
+      return row?.status==='approved'&&row.kind===kind&&(!courseId||row.courseId===courseId);
+    });
+  }
+
+  function taxonomyForProblem(problem,index,catalog) {
+    const aliases=catalog.mergedIds;
+    const [typeId]=approvedReferences(treeTypeIds(problem),'type',index,aliases);
+    if(!typeId)return null;
+    const type=index.get(typeId);
+    // Alternate sources contribute skills only when they identify this same TYPE.
+    const sourceSkills=textbookTaxonomy(problem).filter(source=>
+      source===problem.textbookLearning&&!array(source.typeIds).length||
+      array(source.typeIds).some(id=>validId(id)&&resolveId(aliases,id)===typeId)).flatMap(source=>array(source.skillIds));
+    return {typeId,courseId:type.courseId,stage:type.stage,
+      skillIds:approvedReferences([...array(problem.skillIds),...sourceSkills],'skill',index,aliases,type.courseId)};
   }
 
   function repositoryProblem(id, row, candidateTypeIds) {
@@ -136,12 +160,6 @@
 
   function homeworkAttempts(studentId,submissions,assignments,problems,catalog) {
     const records=byId(catalog.records);
-    function approved(ids,kind,courseId) {
-      return [...new Set(ids.filter(validId).map(id=>resolveId(catalog.mergedIds,id)))].filter(id=>{
-        const row=records.get(id);
-        return row?.status==='approved'&&row.kind===kind&&(!courseId||row.courseId===courseId);
-      });
-    }
     return submissions.flatMap(submission=>{
       const assignment=assignments.get(submission.assignmentId);
       if(submission.studentId!==studentId||submission.gradingSchema!=='private-v1'||
@@ -150,16 +168,34 @@
       return (assignment.problems||[]).flatMap((item,index)=>{
         const outcome=marks[index]?.state, problemId=item?.problemId, problem=problems.get(problemId);
         if(!['correct','wrong'].includes(outcome)||!problem)return [];
-        const [typeId]=approved(treeTypeIds(problem),'type');
-        if(!typeId)return [];
-        const type=records.get(typeId);
-        return [{id:`answer:${submission.id}:${index}`,studentId,problemId,typeId,courseId:type.courseId,stage:type.stage,
-          skillIds:approved([...(problem.skillIds||[]),...(problem.textbookLearning?.skillIds||[])],'skill',type.courseId),
+        const taxonomy=taxonomyForProblem(problem,records,catalog);
+        if(!taxonomy)return [];
+        return [{id:`answer:${submission.id}:${index}`,studentId,problemId,...taxonomy,
           kind:assignment.attemptKind==='retest'?'retest':'first',outcome,help:'unknown',
           recordedAt:submission.submittedAt,assignmentId:submission.assignmentId,submissionId:submission.id,
           relatedSubmissionId:assignment.parentSubmissionId||null,evidenceSource:'answer-submission'}];
       });
     });
+  }
+
+  function monthlyEvidence(studentId,month,attempts,catalog) {
+    if(!/^\d{4}-(?:0[1-9]|1[0-2])$/.test(month))throw Error('대상 월을 확인하세요.');
+    const index=byId(catalog.records), byType=new Map(), seen=new Set();
+    const monthInKorea=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit'});
+    for(const attempt of attempts){
+      if(attempt.studentId!==studentId||seen.has(attempt.id)||!has(kinds,attempt.kind)||!['correct','wrong'].includes(attempt.outcome))continue;
+      const typeId=resolveId(catalog.mergedIds,attempt.typeId), type=index.get(typeId);
+      if(type?.kind!=='type'||type.status!=='approved')continue;
+      const date=attempt.recordedAt?.toDate?.()??new Date(attempt.recordedAt||NaN);
+      if(isNaN(date))continue;
+      const parts=monthInKorea.formatToParts(date);
+      if(parts.find(part=>part.type==='year').value+'-'+parts.find(part=>part.type==='month').value!==month)continue;
+      seen.add(attempt.id);
+      if(!byType.has(typeId))byType.set(typeId,{typeId,courseId:type.courseId,name:type.name,stage:type.stage,
+        first:{correct:0,wrong:0},retest:{correct:0,wrong:0},similar:{correct:0,wrong:0}});
+      byType.get(typeId)[attempt.kind][attempt.outcome]++;
+    }
+    return [...byType.values()].sort((a,b)=>a.typeId.localeCompare(b.typeId));
   }
 
   function makeWorksheet(requests, pool, catalog) {
@@ -223,7 +259,7 @@
   }
 
   const api = {stages, signals, kinds, outcomes, validId, resolveId, digest, readApproved, catalogChunks, signalFor, prerequisites,
-    representative, repositoryProblem, homeworkAttempts, makeWorksheet, makeAttempt};
+    representative, repositoryProblem, homeworkAttempts, monthlyEvidence, makeWorksheet, makeAttempt};
   if (typeof module === 'object') module.exports = api;
   else scope.TypeLearningCore = Object.freeze(api);
 })(globalThis);

@@ -51,17 +51,22 @@
       return core.homeworkAttempts(studentId,submissions,assignments,problems,catalog);
     }
 
-    async function learning(studentId,catalog) {
-      const ref = student(studentId);
-      const [attempts, sheets, signals, answerAttempts] = await Promise.all([
-        ref.collection('attempts').orderBy('recordedAt','desc').get(),
-        ref.collection('worksheets').orderBy('createdAt','desc').get(),
-        ref.collection('signals').get(),
-        answerHistory(studentId,catalog)
+    async function attemptHistory(studentId,catalog) {
+      const [manual,graded]=await Promise.all([
+        student(studentId).collection('attempts').orderBy('recordedAt','desc').get(),answerHistory(studentId,catalog)
       ]);
       const milliseconds=row=>row.recordedAt?.toMillis?.()??(Date.parse(row.recordedAt)||0);
-      return {attempts:[...rows(attempts),...answerAttempts].sort((a,b)=>milliseconds(b)-milliseconds(a)),
-        sheets:rows(sheets),signals:rows(signals)};
+      return [...rows(manual),...graded].sort((a,b)=>milliseconds(b)-milliseconds(a));
+    }
+
+    async function learning(studentId,catalog) {
+      const ref = student(studentId);
+      const [attempts, sheets, signals] = await Promise.all([
+        attemptHistory(studentId,catalog),
+        ref.collection('worksheets').orderBy('createdAt','desc').get(),
+        ref.collection('signals').get()
+      ]);
+      return {attempts,sheets:rows(sheets),signals:rows(signals)};
     }
 
     async function setSignal(studentId, typeId, color, catalogVersionId) {
@@ -74,14 +79,24 @@
       // Only previously verified text that can be rendered in full without a source image.
       const pool = new Map();
       const aliases = Object.entries(catalog.mergedIds).filter(([,id])=>typeIds.includes(id)).map(([id])=>id);
+      const ids = [...typeIds, ...aliases], draftProblems=new Set();
       for (const field of ['primaryTypeId','secondaryTypeIds','textbookLearning.typeIds']) {
-        const ids = [...typeIds, ...aliases];
         for (let i=0; i<ids.length; i+=30) {
           const lookup = field==='primaryTypeId'?'in':'array-contains-any';
           const snapshot = await db.collection('problems').where(field,lookup,ids.slice(i,i+30)).limit(80).get();
           for (const doc of snapshot.docs) pool.set(doc.id,doc.data());
         }
       }
+      // Older approved imports retain the textbook TYPE on the saved draft and source occurrence.
+      for(let i=0;i<ids.length;i+=30){
+        const snapshot=await db.collection('problemDrafts').where('textbookLearning.typeIds','array-contains-any',ids.slice(i,i+30)).get();
+        for(const draft of rows(snapshot)){
+          if(draft.status==='saved'&&core.validId(draft.canonicalProblemId)&&!pool.has(draft.canonicalProblemId))
+            draftProblems.add(draft.canonicalProblemId);
+        }
+      }
+      const sourceProblems=await Promise.all([...draftProblems].map(id=>db.collection('problems').doc(id).get()));
+      for(const doc of sourceProblems)if(doc.exists)pool.set(doc.id,doc.data());
       const verified = await Promise.all([...pool].map(async ([id,row])=>{
         const problem = core.repositoryProblem(id,row,[...typeIds,...aliases]);
         if (!problem) return null;
@@ -123,7 +138,7 @@
       });
     }
 
-    return {currentCatalog, importCatalog, learning, setSignal, candidates, saveSheet, saveAttempt};
+    return {currentCatalog, importCatalog, learning, attemptHistory, setSignal, candidates, saveSheet, saveAttempt};
   }
 
   scope.openTypeLearningStore = openStore;
