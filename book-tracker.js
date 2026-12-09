@@ -99,7 +99,6 @@ function savedTrackLookup(cards){
 }
 function generateTrackCards(targets){
   return commitTracker(async (tracker,tx)=>{
-    await loadAreaVersion(tracker.approvedAreaVersion,tx);
     const cards={...tracker.cards},pending=[],selected=[];
     const findExisting=savedTrackLookup(cards);
     let created=0;
@@ -107,6 +106,7 @@ function generateTrackCards(targets){
       if(!track.id||track.done)continue;
       const existing=findExisting({student,track});
       if(existing){selected.push(existing);continue;}
+      await loadAreaVersion(tracker.approvedAreaVersion,tx);
       const id='track_'+track.id;
       const template=approvedTemplate(tracker,track.courseId,track.book);
       if(!template){pending.push(track);continue;}
@@ -293,7 +293,8 @@ function readQueue(key){
   const entries=JSON.parse(localStorage.getItem(key)||'[]');
   if(!Array.isArray(entries)||entries.some(entry=>typeof entry?.id!=='string'||typeof entry.token!=='string'))
     throw new Error('대기함 데이터를 읽을 수 없습니다.');
-  return entries;
+  // Keep the latest print token if older storage contains the same card twice.
+  return [...new Map(entries.map(entry=>[entry.id,entry])).values()];
 }
 async function changeQueue(update,key=queueKey()){
   const write=()=>{
@@ -352,6 +353,8 @@ window.renderBookmarkQueueBar=function(){
   let entries;
   try{entries=readQueue(key);}
   catch(error){return '<section id="btPrintQueue" role="status">인쇄 대기함을 열 수 없습니다. '+esc(error.message)+'</section>';}
+  const activeTokens=new Set(entries.map(({token})=>token));
+  for(const token of queueState.selected)if(!activeTokens.has(token))queueState.selected.delete(token);
   const cards=data().cards||{};
   const anySelected=entries.some(({token})=>queueState.selected.has(token));
   const rows=queueState.open?entries.map(({id,token})=>
@@ -369,6 +372,7 @@ window.renderBookmarkQueueBar=function(){
       '</div></div>':'')+'</section>';
 };
 window.addEventListener('storage',event=>{if(event.key===null||event.key===queueKey())refreshQueueBar();});
+window.addEventListener('pageshow',event=>{if(event.persisted)refreshQueueBar();});
 
 function queueButton(label,action,options){
   return '<button class="btn sm outline" type="button" data-bookmark-queue="'+esc(JSON.stringify(options))+
@@ -480,14 +484,16 @@ syncQueueButtons,
 async useQueueButton(button,add){
   if(button.disabled)return;
   const key=queueKey();
-  const remove=button.getAttribute('aria-pressed')==='true';
+  const askedToRemove=button.getAttribute('aria-pressed')==='true';
   button.disabled=true;
   button.setAttribute('aria-busy','true');
   try{
     const entries=new Map(readQueue(key).map(entry=>[entry.id,entry]));
-    if(remove){
-      const {queued}=queueButtonStatus(button,savedTrackLookup(data().cards||{}),entries);
+    const {queued,complete}=queueButtonStatus(button,savedTrackLookup(data().cards||{}),entries);
+    if(complete&&askedToRemove){
       await clearQueuedEntries(queued,key);
+    }else if(complete){
+      refreshQueueBar('이미 대기함에 담긴 책갈피입니다.');
     }else await add();
   }catch(error){refreshQueueBar(error.message,true);}
   finally{
