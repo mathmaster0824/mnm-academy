@@ -40,6 +40,15 @@ test('restoration blocks missing, duplicate, unverified and teacher-only rows',(
   assert.throws(()=>core.planRestoration({...source,materialKind:'textbook'},[one],pool,1));
 });
 
+test('restoration leaves missing printed scores blank and distinguishes total from subpart scores',()=>{
+  const existing = new Map([['a',{...p,points:1}],['b',q]]);
+  const one = {...verifiedDraft('1','a',1),rawText:'의자의 개수는?\n① 5개\n② 6개'};
+  const two = {...verifiedDraft('2','b',2),rawText:'다음 물음에 답하시오. (총 6점)\n(1) ... (2점)\n(2) ... (4점)'};
+  assert.deepEqual(core.planRestoration(source,[one,two],existing,2).items.map(x=>x.points),[null,6]);
+  const edited = {...one,points:0,rawText:'의자의 개수는? (4점)'};
+  assert.equal(core.planRestoration(source,[edited],existing,1).items[0].points,0);
+});
+
 test('analysis keeps the approved catalog and exact TYPE/SKILL identities',()=>{
   const params={catalog,typeId:'T',skillIds:['S'],difficulty:'3',intent:' 수의 합 ',problem:p,match:'matched'};
   const out=core.analysisFor(params);

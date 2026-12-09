@@ -11,6 +11,16 @@
   const region = box => box && ['left','top','right','bottom'].every(key=>Number.isFinite(box[key])&&box[key]>=0&&box[key]<=1) &&
     box.left<box.right&&box.top<box.bottom ? {left:box.left,top:box.top,right:box.right,bottom:box.bottom} : null;
 
+  function originalPoints(draft) {
+    const explicit = String(draft.points ?? '').trim();
+    if (/^\d+(?:\.\d+)?$/.test(explicit) && Number.isFinite(Number(explicit))) return Number(explicit);
+    const text = String(draft.rawText || '').normalize('NFKC');
+    const marks = [...text.matchAll(/\(\s*(총\s*)?(\d+(?:\.\d+)?)\s*점\s*\)/g)];
+    const totals = marks.filter(mark=>mark[1]);
+    if (totals.length===1) return Number(totals[0][2]);
+    return marks.length===1 ? Number(marks[0][2]) : null;
+  }
+
   function planRestoration(source, drafts, problems, count) {
     if (source?.materialKind !== 'exam' || !positiveInt(count) || count > maximumItems) {
       throw Error('기출 원본과 원본 기준 문항 수(1~100)를 입력하세요.');
@@ -53,7 +63,7 @@
       }
       used.add(id);
       items.push({problemId:id,problem,draftId:draft.id,originalNumber:raw,sourcePage:page,
-        region:region(draft.originalRegion),points:Number(draft.points ?? problem.points ?? 1)});
+        region:region(draft.originalRegion),points:originalPoints(draft)});
     }
     return {items,issues,expected,ready:issues.length===0 && items.length===expected};
   }

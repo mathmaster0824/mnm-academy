@@ -220,7 +220,7 @@
         snapshot.problemNo=row.originalNumber;
         snapshot.examOrigin={sourceId:source.id,draftId:row.draftId,sourcePage:row.sourcePage,
           originalNumber:row.originalNumber,region:row.region};
-        return {problemId:row.problemId,points:Number.isFinite(row.points)&&row.points>=0?row.points:1,problemSnapshot:snapshot};
+        return {problemId:row.problemId,points:row.points,problemSnapshot:snapshot};
       });
       state.message='복원 문항을 담았습니다. 시험지 만들기에서 저장하세요.';
       render();
