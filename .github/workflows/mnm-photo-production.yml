@@ -1,0 +1,71 @@
+name: Production photo Worker deployment
+
+on:
+  push:
+    branches: [codex/textbook-archive-release]
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/mnm-photo-production.yml'
+      - 'scripts/deploy-photo-worker-production.mjs'
+      - 'tests/photo-worker-production-deploy.test.mjs'
+      - 'worker/mnm-photo-api.js'
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Verify the live configuration or deploy the current Worker from main
+        required: true
+        type: choice
+        options: [verify, deploy]
+        default: verify
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mnm-photo-worker-production
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository_id == '1344754964'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: Test the Worker and production deployment checks
+        run: |
+          node --check worker/mnm-photo-api.js
+          node --test tests/photo-worker-production-deploy.test.mjs tests/pdf-background-client.test.cjs tests/pdf-background-jobs.test.cjs tests/pdf-audit-export.test.cjs
+
+  production:
+    if: >-
+      github.repository_id == '1344754964' &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/codex/textbook-archive-release' &&
+        contains(github.event.head_commit.message, '[deploy-photo-worker-production]')) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    needs: verify
+    environment: mnm-photo-production
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: Check the release base
+        run: git merge-base --is-ancestor origin/main HEAD
+      - name: Verify or deploy the production Worker
+        env:
+          MNM_PROD_CLOUDFLARE_ACCOUNT_ID: ${{ vars.MNM_PROD_CLOUDFLARE_ACCOUNT_ID }}
+          MNM_PROD_CLOUDFLARE_API_TOKEN: ${{ secrets.MNM_PROD_CLOUDFLARE_API_TOKEN }}
+          MNM_PROD_WORKER_OPERATION: ${{ github.event_name == 'push' && 'deploy' || inputs.operation }}
+        run: node scripts/deploy-photo-worker-production.mjs

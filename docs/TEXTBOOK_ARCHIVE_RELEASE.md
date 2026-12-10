@@ -6,10 +6,19 @@
 
 ## 배포와 복구
 
-1. 운영 승인 후 기존 Cloudflare Worker의 현재 버전, R2 바인딩, 예약 실행 설정을 기록한다. R2 공개 개발 URL과 사용자 지정 도메인이 꺼져 있으며 원본에 만료 규칙이 적용되지 않는지 확인한다.
-2. 기존 R2·인증·예약 설정을 유지한 상태에서 Worker 코드를 먼저 교체한다. 운영 응답에서 `textbookArchiveOnly`, `textbookSeparatedRolesSupported`, `textbookDeferredPageCount`를 확인한다. 비로그인·학생·원장 원본 접근 및 기존 공작소 처리 상태를 대조한다.
-3. Pages에 앱을 반영한 뒤 원장으로 문제 PDF와 정답 PDF를 각각 저장하고 해시·재다운로드·중복 차단을 확인한다. Firestore 규칙을 재게시하는 단계는 이 후보에 필요하지 않다.
-4. 문제가 생기면 Pages와 Worker를 각각 직전 버전으로 복구한다. Firestore 교재·출처 문서와 R2 원본을 삭제하거나 이전 백업으로 덮어쓰지 않는다.
+### 첫 배포 전 한 번 설정
+
+1. 일반 브라우저에서 [Cloudflare API Tokens](https://dash.cloudflare.com/profile/api-tokens)를 열고 **Create Token → Create Custom Token → Get started**를 누른다. 이름은 `mnm-photo-production-github`으로 지정한다.
+2. 권한은 **Account / Workers Scripts / Edit**, **Account / Workers R2 Storage / Read** 두 개를 선택한다. Workers 권한은 기존 Worker 버전 업로드·전환에, R2 읽기 권한은 버킷 공개 여부와 만료 규칙 조회에 사용한다. **Account Resources**에서 **Include → Specific account**를 선택해 `mnm-photo-api`와 `mnm-private-photos`가 있는 계정만 지정한다. 이 권한 구성의 계정 범위와 워크플로가 고정한 단일 Worker 대상은 별개다.
+3. [GitHub 환경 설정](https://github.com/mathmaster0824/mnm-academy/settings/environments)에서 **New environment**로 `mnm-photo-production`을 생성한다. **Deployment branches and tags → Selected branches and tags**에서 Branch 규칙 `codex/textbook-archive-release`와 `main`을 각각 추가한다.
+4. **Environment variables → Add variable**로 `MNM_PROD_CLOUDFLARE_ACCOUNT_ID`를 등록한다. 값은 기존 Worker 개요의 **Account ID**다. **Environment secrets → Add secret**으로 `MNM_PROD_CLOUDFLARE_API_TOKEN`을 등록하고 발급한 토큰을 붙여 넣는다. 토큰은 해당 Secret으로 전달한다.
+
+### 실행 및 확인
+
+1. 최초 공개는 `codex/textbook-archive-release`에서 커밋 메시지 `[deploy-photo-worker-production]`으로 승인된 배포를 실행한다. 이후 **Actions → Production photo Worker deployment → Run workflow → main**에서 `verify`는 설정만 조회하고 `deploy`는 현재 Worker 코드를 배포한다. Worker 코드를 수정할 때 `PDF_JOB_VERSION`도 갱신한다.
+2. 워크플로는 기존 Cloudflare 버전, PHOTOS·AI 바인딩, 호환 설정, 예약 실행, 비공개 R2 및 만료 규칙을 확인한다. 같은 바인딩을 기존 버전에서 상속한 새 버전을 올리고 설정을 대조한 뒤 트래픽을 전환한다. 운영 헬스와 비로그인 접근 차단을 확인한다. API 검사 실패로 전환한 후보가 여전히 활성 상태인 경우 이전 버전으로 자동 복구한다. 실행 로그의 이전 버전 ID로 복구 결과를 확인한다.
+3. Worker 검사를 통과한 후 PR을 병합하고 Pages를 확인한다. 원장으로 문제 PDF와 정답 PDF를 각각 저장하고 해시·재다운로드·중복 차단을 확인한다. 별도 학생 계정에서 원본과 교사용 자료 접근 차단을 확인한다. 이 배포의 Firebase 권한 검사는 기존 규칙을 사용한다.
+4. Pages에 문제가 생기면 해당 배포 커밋을 되돌린다. Worker 후속 변경에 문제가 생기면 마지막으로 검증된 코드를 새 버전 번호로 되돌린 커밋을 준비해 같은 워크플로로 배포한다. 교재·출처 문서와 R2 원본을 그대로 사용한다.
 
 ## 검증 범위
 
