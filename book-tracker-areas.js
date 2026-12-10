@@ -77,5 +77,96 @@ const bookTrackerAreas = (() => {
     }))) || [];
   }
 
-  return {courseKey,courseKeyForRecord,readApproved,rowsFor};
+  // Published revisions remain available so previously issued cards can be reprinted.
+  const grade3Approved = readApproved({
+    schemaVersion:1, dataset:'mnm-bookmark-areas-approved', seedRevision:'e3-20261209',
+    courses:[
+      {id:"bm-e3-1", name:"초3-1", curriculumVerified:false, textbookVerified:false, units:[
+        {id:"bm-e3-1-u01", name:"덧셈과 뺄셈", order:1, areas:[
+          {id:"bm-e3-1-u01-a01", name:"받아올림 없는 덧셈", order:1, status:"approved", typeIds:[]},
+          {id:"bm-e3-1-u01-a02", name:"받아올림 있는 덧셈", order:2, status:"approved", typeIds:[]},
+          {id:"bm-e3-1-u01-a03", name:"받아내림 없는 뺄셈", order:3, status:"approved", typeIds:[]},
+          {id:"bm-e3-1-u01-a04", name:"받아내림 있는 뺄셈", order:4, status:"approved", typeIds:[]},
+          {id:"bm-e3-1-u01-a05", name:"활용", order:5, status:"approved", typeIds:[]},
+        ]},
+        {id:"bm-e3-1-u02", name:"평면도형", order:2, areas:[
+          {id:"bm-e3-1-u02-a01", name:"선분·직선·반직선", order:1, status:"approved", typeIds:[]},
+          {id:"bm-e3-1-u02-a02", name:"각과 직각", order:2, status:"approved", typeIds:[]},
+          {id:"bm-e3-1-u02-a03", name:"직각삼각형", order:3, status:"approved", typeIds:[]},
+          {id:"bm-e3-1-u02-a04", name:"직사각형", order:4, status:"approved", typeIds:[]},
+          {id:"bm-e3-1-u02-a05", name:"정사각형", order:5, status:"approved", typeIds:[]},
+        ]},
+        {id:"bm-e3-1-u03", name:"나눗셈", order:3, areas:[
+          {id:"bm-e3-1-u03-a01", name:"나눗셈의 뜻", order:1, status:"approved", typeIds:[]},
+          {id:"bm-e3-1-u03-a02", name:"곱셈과 나눗셈의 관계", order:2, status:"approved", typeIds:[]},
+          {id:"bm-e3-1-u03-a03", name:"나눗셈 계산", order:3, status:"approved", typeIds:[]},
+          {id:"bm-e3-1-u03-a04", name:"활용", order:4, status:"approved", typeIds:[]},
+        ]},
+        {id:"bm-e3-1-u04", name:"곱셈", order:4, areas:[
+          {id:"bm-e3-1-u04-a01", name:"올림 없음", order:1, status:"approved", typeIds:[]},
+          {id:"bm-e3-1-u04-a02", name:"올림 한 번", order:2, status:"approved", typeIds:[]},
+          {id:"bm-e3-1-u04-a03", name:"올림 두 번", order:3, status:"approved", typeIds:[]},
+          {id:"bm-e3-1-u04-a04", name:"활용", order:4, status:"approved", typeIds:[]},
+        ]},
+        {id:"bm-e3-1-u05", name:"길이와 시간", order:5, areas:[
+          {id:"bm-e3-1-u05-a01", name:"mm와 cm", order:1, status:"approved", typeIds:[]},
+          {id:"bm-e3-1-u05-a02", name:"m와 km", order:2, status:"approved", typeIds:[]},
+          {id:"bm-e3-1-u05-a03", name:"길이 어림", order:3, status:"approved", typeIds:[]},
+          {id:"bm-e3-1-u05-a04", name:"초와 분", order:4, status:"approved", typeIds:[]},
+          {id:"bm-e3-1-u05-a05", name:"시간 계산", order:5, status:"approved", typeIds:[]},
+        ]},
+        {id:"bm-e3-1-u06", name:"분수와 소수", order:6, areas:[
+          {id:"bm-e3-1-u06-a01", name:"분수의 뜻", order:1, status:"approved", typeIds:[]},
+          {id:"bm-e3-1-u06-a02", name:"단위분수", order:2, status:"approved", typeIds:[]},
+          {id:"bm-e3-1-u06-a03", name:"분수의 크기 비교", order:3, status:"approved", typeIds:[]},
+          {id:"bm-e3-1-u06-a04", name:"소수의 뜻", order:4, status:"approved", typeIds:[]},
+          {id:"bm-e3-1-u06-a05", name:"소수의 크기 비교", order:5, status:"approved", typeIds:[]},
+        ]},
+      ]},
+      {id:"bm-e3-2", name:"초3-2", curriculumVerified:false, textbookVerified:false, units:[
+        {id:"bm-e3-2-u01", name:"곱셈", order:1, areas:[
+          {id:"bm-e3-2-u01-a01", name:"세 자리×한 자리", order:1, status:"approved", typeIds:[]},
+          {id:"bm-e3-2-u01-a02", name:"한 자리×두 자리", order:2, status:"approved", typeIds:[]},
+          {id:"bm-e3-2-u01-a03", name:"두 자리×두 자리", order:3, status:"approved", typeIds:[]},
+          {id:"bm-e3-2-u01-a04", name:"어림셈", order:4, status:"approved", typeIds:[]},
+          {id:"bm-e3-2-u01-a05", name:"활용", order:5, status:"approved", typeIds:[]},
+        ]},
+        {id:"bm-e3-2-u02", name:"나눗셈", order:2, areas:[
+          {id:"bm-e3-2-u02-a01", name:"두 자리÷한 자리", order:1, status:"approved", typeIds:[]},
+          {id:"bm-e3-2-u02-a02", name:"세 자리÷한 자리", order:2, status:"approved", typeIds:[]},
+          {id:"bm-e3-2-u02-a03", name:"몫과 나머지", order:3, status:"approved", typeIds:[]},
+          {id:"bm-e3-2-u02-a04", name:"검산", order:4, status:"approved", typeIds:[]},
+          {id:"bm-e3-2-u02-a05", name:"활용", order:5, status:"approved", typeIds:[]},
+        ]},
+        {id:"bm-e3-2-u03", name:"원", order:3, areas:[
+          {id:"bm-e3-2-u03-a01", name:"중심·반지름·지름", order:1, status:"approved", typeIds:[]},
+          {id:"bm-e3-2-u03-a02", name:"원의 성질", order:2, status:"approved", typeIds:[]},
+          {id:"bm-e3-2-u03-a03", name:"컴퍼스", order:3, status:"approved", typeIds:[]},
+          {id:"bm-e3-2-u03-a04", name:"원의 활용", order:4, status:"approved", typeIds:[]},
+        ]},
+        {id:"bm-e3-2-u04", name:"분수", order:4, areas:[
+          {id:"bm-e3-2-u04-a01", name:"분수로 나타내기", order:1, status:"approved", typeIds:[]},
+          {id:"bm-e3-2-u04-a02", name:"진분수·가분수·대분수", order:2, status:"approved", typeIds:[]},
+          {id:"bm-e3-2-u04-a03", name:"분수의 변환", order:3, status:"approved", typeIds:[]},
+          {id:"bm-e3-2-u04-a04", name:"크기 비교", order:4, status:"approved", typeIds:[]},
+        ]},
+        {id:"bm-e3-2-u05", name:"들이와 무게", order:5, areas:[
+          {id:"bm-e3-2-u05-a01", name:"L와 mL", order:1, status:"approved", typeIds:[]},
+          {id:"bm-e3-2-u05-a02", name:"들이 계산", order:2, status:"approved", typeIds:[]},
+          {id:"bm-e3-2-u05-a03", name:"kg·g·t", order:3, status:"approved", typeIds:[]},
+          {id:"bm-e3-2-u05-a04", name:"무게 계산", order:4, status:"approved", typeIds:[]},
+          {id:"bm-e3-2-u05-a05", name:"어림과 측정", order:5, status:"approved", typeIds:[]},
+        ]},
+        {id:"bm-e3-2-u06", name:"그림그래프", order:6, areas:[
+          {id:"bm-e3-2-u06-a01", name:"자료 수집", order:1, status:"approved", typeIds:[]},
+          {id:"bm-e3-2-u06-a02", name:"자료 정리", order:2, status:"approved", typeIds:[]},
+          {id:"bm-e3-2-u06-a03", name:"그래프 읽기", order:3, status:"approved", typeIds:[]},
+          {id:"bm-e3-2-u06-a04", name:"그래프 그리기", order:4, status:"approved", typeIds:[]},
+          {id:"bm-e3-2-u06-a05", name:"자료 해석", order:5, status:"approved", typeIds:[]},
+        ]},
+      ]},
+    ],
+  });
+
+  return {courseKey,courseKeyForRecord,readApproved,rowsFor,grade3Approved};
 })();
