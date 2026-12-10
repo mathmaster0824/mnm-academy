@@ -286,7 +286,6 @@ async function attachTextbookPdfJob(jobId){
     await textbookSourcesWithFingerprint(book.id,job.fileHash,'problems');
     await persistTextbookPdfSource({...job,textbookId:book.id,assetKind:'problems',sourceUploaded:original.stored,originalChecked:true},info.sourceMeta);
     textbookShelf.legacySearch.originals[jobId]=original;
-    
     textbookShelf.notice='기존 PDF 작업을 교재에 연결했습니다.';
   });
 }
