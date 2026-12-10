@@ -122,6 +122,14 @@ async function main(){
       const catalog=await verify('all-17-courses',courses.map(course=>({...course,book:'검증용 교재 '+course.courseName,student:'검증용 학생'})));
       assert.ok(catalog.papers<=5);
     }
+    const grade3=await page.evaluate(()=>bookTrackerAreas.grade3Approved.courses.map(course=>({
+      book:'검증용 '+course.name+' 개념책',courseName:course.name,student:'검증용 학생',ink:'#465A9E',
+      rows:bookTrackerAreas.rowsFor(bookTrackerAreas.grade3Approved,course.id),
+    })));
+    assert.deepEqual(grade3.map(course=>course.rows.length),[28,28]);
+    assert.equal(new Set(grade3.flatMap(course=>course.rows.map(row=>row.areaId))).size,56);
+    const elementary=await verify('grade3-56-approved-areas',grade3);
+    assert.equal(elementary.papers,1);
     await assert.rejects(page.evaluate(record=>bookTrackerPrint.render(document,[record]),{
       ...dense,rows:[...long,...long,...long],
     }),/한 장의 양면에 들어가지 않습니다/);
