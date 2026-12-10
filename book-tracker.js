@@ -26,29 +26,36 @@ async function loadAreaVersion(version,tx){
   approvedAreaCache.set(version,source);
   return source;
 }
+function approvedRowsFor(tracker,courseKey){
+  const snapshot=currentAreas(tracker);
+  const rows=bookTrackerAreas.rowsFor(snapshot,courseKey);
+  if(rows.length)return {rows,revision:snapshot.seedRevision,version:tracker.approvedAreaVersion};
+  const grade3=bookTrackerAreas.grade3Approved;
+  return {rows:bookTrackerAreas.rowsFor(grade3,courseKey),revision:grade3.seedRevision};
+}
 function approvedTemplate(tracker,c,b){
-  const course = courseById(c);
-  const courseKey = bookTrackerAreas.courseKeyForRecord(course);
-  const snapshot = currentAreas(tracker);
-  const rows = bookTrackerAreas.rowsFor(snapshot,courseKey);
+  const course=courseById(c), courseKey=bookTrackerAreas.courseKeyForRecord(course);
+  const {rows,revision,version}=approvedRowsFor(tracker,courseKey);
   if(!rows.length)return null;
-  const source = snapshot.courses.find(item=>item.id===courseKey);
-  const base = seed(c,norm(b)), saved=tracker.templates?.[key(c,b)];
+  const base=seed(c,norm(b)), saved=tracker.templates?.[key(c,b)];
   const level=courseKey.startsWith('bm-e')?'초':courseKey.startsWith('bm-m')?'중':'고';
   const preset=colors[level]?.[norm(b).replace(/ 2회독$/,'')];
-  return {...base,book:b,courseName:course?.name||source.name,color:saved?.color||preset||base.color,
+  return {...base,book:b,courseName:course.name,color:saved?.color||preset||base.color,
     size:saved?.size||base.size,condition:saved?.condition||base.condition,verified:true,rows,
-    source:'승인된 학년·학기 소분',bookmarkCourseId:source.id,bookmarkRevision:snapshot.seedRevision,
-    bookmarkVersionId:tracker.approvedAreaVersion};
+    source:version?'승인된 학년·학기 소분':'원장 승인 초3 공통 소분',bookmarkCourseId:courseKey,bookmarkRevision:revision,
+    ...(version?{bookmarkVersionId:version}:{})};
 }
 function storeTemplateSnapshot(template){
-  if(!template.bookmarkVersionId)return template;
+  if(!template.bookmarkVersionId&&template.bookmarkRevision!==bookTrackerAreas.grade3Approved.seedRevision)return template;
   const {rows,...reference}=template;
   return reference;
 }
 async function getCardRows(record){
   if(Array.isArray(record.rows))return record;
-  const rows=bookTrackerAreas.rowsFor(await loadAreaVersion(record.bookmarkVersionId),record.bookmarkCourseId);
+  const grade3=bookTrackerAreas.grade3Approved;
+  const source=record.bookmarkVersionId?await loadAreaVersion(record.bookmarkVersionId):
+    record.bookmarkRevision===grade3.seedRevision?grade3:null;
+  const rows=bookTrackerAreas.rowsFor(source,record.bookmarkCourseId);
   if(!rows.length)throw new Error('저장된 학습 영역의 승인 버전을 찾지 못했습니다.');
   return {...record,rows};
 }
@@ -701,7 +708,7 @@ function renderTrackerInner(){
   }
   const snapshot=currentAreas(tracker);
   const summary=courses.length
-    ? '선택 과정 승인 영역 '+bookTrackerAreas.rowsFor(snapshot,bookTrackerAreas.courseKeyForRecord(courseById(state.course))).length+'개'
+    ? '선택 과정 승인 영역 '+approvedRowsFor(tracker,bookTrackerAreas.courseKeyForRecord(courseById(state.course))).rows.length+'개'
     : '저장된 승인 영역 '+(snapshot?.courses.reduce((total,course)=>total+bookTrackerAreas.rowsFor(snapshot,course.id).length,0)??0)+'개';
   const approvalPanel='<h2>완북공작소</h2><section class="card" style="padding:12px"><h3>학년·학기 공통 책갈피 소분</h3>'+
     '<label>승인 영역 JSON 불러오기 <input type="file" accept=".json,application/json" onchange="BT.importApprovedAreas(this)"></label>'+

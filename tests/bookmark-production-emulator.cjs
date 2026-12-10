@@ -729,6 +729,86 @@ async function main() {
     assert.deepEqual(await tracker(),beforeRelogin);
     assert.deepEqual(await Promise.all([studentA,studentB,studentC].map(async id=>(await owner.doc('practiceProgress/'+id).get()).data())),originalProgress);
     pass('전체 비우기·새로고침·테스트 원장 재로그인 뒤 숨긴 책갈피도 같은 ID로 다시 담기');
+
+    const allFixturePath=process.env.MNM_BOOKMARK_ALL_APPROVED_FIXTURE;
+    if(allFixturePath){
+      const allFixture=JSON.parse(await fs.readFile(allFixturePath,'utf8'));
+      assert.equal(allFixture.courses.length,17);
+      await refresh(page);
+      page.once('dialog',dialog=>dialog.accept());
+      await upload(allFixture);
+      await page.getByText('승인 영역 519개를 공통 기준으로 저장했습니다.').waitFor();
+      const beforeE3=await tracker();
+      const allVersion=owner.doc('meta/bookmark_'+beforeE3.approvedAreaVersion);
+      const approvedBefore=(await allVersion.get()).data();
+      const term1='release-elementary-3-1', term2='release-elementary-3-2';
+      await Promise.all([
+        owner.doc('courses/'+term1).set({name:'[초등] 초3-1학기',steps:[]}),
+        owner.doc('courses/'+term2).set({name:'초등학교 3학년·2학기',steps:[]}),
+      ]);
+      const gradeStudents=[studentA,studentC];
+      const progressBefore=await Promise.all(gradeStudents.map(id=>owner.doc('practiceProgress/'+id).get().then(doc=>doc.data())));
+      await refresh(page,'classes');
+      for(const [index,stuId] of gradeStudents.entries()){
+        const courseId=[term1,term2][index];
+        await page.evaluate(({stuId,courseId})=>{
+          currentSubState._newTrackDraft={[stuId]:{courseId,category:'1회독',startDate:'2026-12-10',targetDate:'2027-02-10'}};
+          currentSubState._addingTrack={[stuId]:true};
+          return confirmAddPresetBundle(stuId,0);
+        },{stuId,courseId});
+      }
+      const afterE3=await tracker();
+      const newTracks=await Promise.all(gradeStudents.map(async (studentId,index)=>{
+        const after=(await owner.doc('practiceProgress/'+studentId).get()).data();
+        const {tracks:oldTracks=[],...other}=progressBefore[index]||{};
+        const {tracks,...updated}=after;
+        assert.deepEqual(tracks.slice(0,oldTracks.length),oldTracks);
+        assert.deepEqual(updated,other);
+        const added=tracks.slice(oldTracks.length);
+        assert.equal(added.length,3);
+        for(const track of added){
+          const card=afterE3.cards['track_'+track.id];
+          assert.equal(card.studentId,studentId);
+          assert.equal(card.student,index===0?'합성학생 0':'합성학생 2');
+          assert.equal(card.bookmarkCourseId,'bm-e3-'+(index+1));
+          assert.equal(card.bookmarkRevision,'e3-20261209');
+          assert.equal(card.rows,undefined);
+        }
+        return added[0];
+      }));
+      assert.equal(Object.keys(afterE3.cards).length,Object.keys(beforeE3.cards).length+6);
+      assert.deepEqual(Object.fromEntries(Object.keys(beforeE3.cards).map(id=>[id,afterE3.cards[id]])),beforeE3.cards);
+      assert.equal(afterE3.approvedAreaVersion,beforeE3.approvedAreaVersion);
+      assert.deepEqual((await allVersion.get()).data(),approvedBefore);
+      pass('초3 두 학기 자동 생성 6건·학생명 연결, 기존 17개 과정 519개 승인판·기존 카드·진도 원형 보존');
+
+      await refresh(page,'classes');
+      for(const [i,classId] of [classA,classB].entries()){
+        await openClass(classId);
+        await trackQueueButton(newTracks[i].id).click();
+        await waitQueued(trackQueueButton(newTracks[i].id),true);
+      }
+      await countButton(3).waitFor();
+      await page.reload();
+      await refresh(page);
+      await countButton(3).waitFor();
+      if(await countButton(3).getAttribute('aria-expanded')==='false')await countButton(3).click();
+      const gradePrint=await popupFor(page,()=>queue.getByRole('button',{name:'전체 인쇄',exact:true}).click());
+      for(const [index,studentName] of ['합성학생 0','합성학생 2'].entries()){
+        const card=gradePrint.locator('article[data-side=front]').filter({hasText:studentName});
+        assert.equal(await card.locator('.bt-course').textContent(),'초3-'+(index+1));
+        assert.equal(await card.locator('.bt-start .bt-field-value').textContent(),'2026-12-10');
+        assert.equal(await card.locator('.bt-target .bt-field-value').textContent(),'2027-02-10');
+        const ids=await card.locator('[data-area-id]').evaluateAll(items=>items.map(item=>item.dataset.areaId));
+        assert.equal(ids.length,28);
+        assert.ok(ids.every(id=>id.startsWith('bm-e3-'+(index+1)+'-')));
+        assert.ok(await card.locator('.bt-grid i').evaluateAll(dots=>dots.every(dot=>Math.abs(dot.getBoundingClientRect().width*25.4/96-10)<0.03)));
+      }
+      await gradePrint.close();
+      assert.equal((await storedQueue()).length,3);
+      assert.deepEqual(await tracker(),afterE3);
+      pass('초3 두 반의 대기함 합산·재접속·혼합 인쇄, 양 학기 10mm와 날짜 및 기존 카드 재사용');
+    }
     assert.deepEqual(errors,[]);
   }finally{
     if(browser)await browser.close();
