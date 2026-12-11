@@ -28,6 +28,7 @@ async function main() {
       const fixture = window.__store;
       fixture.students = { 'student-1': { name: '시험 학생' } };
       fixture.practiceProgress = { 'student-1': { tracks: [{ id: 'old-track', completedUnits: ['소인수분해'] }] } };
+      fixture.textbooks = { 'book-1': { title: '합성 교재', courseId: 'course-1' } };
       fixture.meta = {
         settings: { adminPassword: 'synthetic-secret', bookTrackerV1: { approvedAreaVersion: 'v1', cards: [{ bookmarkVersionId: 'v1' }] } },
         bookmark_v1: { rows: [{ id: 'area-1', name: '소인수분해' }] }
@@ -58,12 +59,12 @@ async function main() {
     const save = page.getByRole('button', { name: '2. 파일로 저장하기' });
     await page.getByRole('button', { name: '1. 백업 준비하기' }).click();
     await page.waitForFunction(() => Boolean(window.releaseMeta));
-    assert.match(await status.textContent(), /32\/32 \(meta\)/);
+    assert.match(await status.textContent(), /33\/33 \(meta\)/);
     await page.getByRole('button', { name: '텍스트로 보기' }).click();
     const preview = page.locator('#backupTextContent');
-    assert.match(await preview.inputValue(), /32\/32 \(meta\)/);
+    assert.match(await preview.inputValue(), /33\/33 \(meta\)/);
     await page.evaluate(() => { scheduleRender(); window.releaseMeta(); });
-    await page.waitForFunction(() => /준비 완료.*4,275/.test(document.querySelector('#backupStatus').textContent));
+    await page.waitForFunction(() => /준비 완료.*4,276/.test(document.querySelector('#backupStatus').textContent));
     assert.equal(await save.isVisible(), true, 'Firestore render must not hide the finished download button');
     await page.evaluate(() => scheduleRender());
     assert.equal(await save.isVisible(), true);
@@ -74,7 +75,7 @@ async function main() {
     assert.equal(await preview.isVisible(), true);
     assert.match(await preview.inputValue(), /"_backupMeta"/);
     assert.equal(await page.locator('#backupTextNote').isVisible(), true);
-    assert.equal(await page.evaluate(() => window.backupReads.length), 32);
+    assert.equal(await page.evaluate(() => window.backupReads.length), 33);
     assert.equal(await page.evaluate(() => window.backupReads.every(([, source]) => source === 'server')), true);
     console.log('PASS text preview reuses the prepared data and survives a render');
 
@@ -84,9 +85,10 @@ async function main() {
     assert.match(download.suggestedFilename(), /^mnm_backup_\d{4}-\d{2}-\d{2}\.json$/);
     const bytes = await fs.readFile(await download.path());
     const snapshot = JSON.parse(bytes);
-    assert.equal(snapshot._backupMeta.docCount, 4275);
+    assert.equal(snapshot._backupMeta.docCount, 4276);
     assert.deepEqual(snapshot._backupMeta.failed, []);
-    assert.equal(Object.values(snapshot).slice(1).reduce((count, collection) => count + Object.keys(collection).length, 0), 4275);
+    assert.equal(Object.values(snapshot).slice(1).reduce((count, collection) => count + Object.keys(collection).length, 0), 4276);
+    assert.deepEqual(snapshot.textbooks['book-1'],{title:'합성 교재',courseId:'course-1'});
     assert.deepEqual(snapshot.students, [{ id: 'student-1', name: '시험 학생' }]);
     assert.equal(snapshot.problems['question-4270'].text, '√2 + ⅓ = ?');
     assert.equal(snapshot.practiceProgress['student-1'].tracks[0].id, 'old-track');
@@ -95,7 +97,7 @@ async function main() {
     assert.equal(tracker.cards[0].bookmarkVersionId, 'v1');
     assert.equal(Object.hasOwn(snapshot.meta.settings, 'adminPassword'), false);
     const sha = createHash('sha256').update(bytes).digest('hex');
-    console.log(`PASS downloaded and parsed ${bytes.length} bytes with 4275 documents`);
+    console.log(`PASS downloaded and parsed ${bytes.length} bytes with 4276 documents`);
 
     const file = page.locator('#backupVerifyFile');
     const verifyStatus = page.locator('#backupVerifyStatus');
@@ -124,7 +126,7 @@ async function main() {
     await page.waitForFunction(() => /부분 백업이라/.test(document.querySelector('#backupVerifyStatus').textContent));
     await page.evaluate(() => { window.failCollection = null; });
     await page.getByRole('button', { name: '1. 백업 준비하기' }).click();
-    await page.waitForFunction(() => /준비 완료.*4,275/.test(document.querySelector('#backupStatus').textContent));
+    await page.waitForFunction(() => /준비 완료.*4,276/.test(document.querySelector('#backupStatus').textContent));
     assert.equal(await save.isVisible(), true);
     console.log('PASS partial reads cannot pass full-backup verification and a fresh attempt recovers');
 

@@ -1060,6 +1060,7 @@ async function syncStudentCodes(){
 }
 function saveSessionLocal(){ try{ localStorage.setItem('mnm_session', JSON.stringify(session)); }catch(e){} }
 async function logout(){
+  window.clearTextbookShelf?.();
   homeworkLoadGen++; homeworkRecentLoadState='idle'; homeworkKnownDates.clear(); homeworkKnownStudents.clear();
   roleUnsubscribers.forEach(u=>{ try{ u(); }catch(e){} });
   roleUnsubscribers = [];
@@ -1293,6 +1294,7 @@ const DIRECTOR_NAV = [
   {id:'kmmMakeup', label:'KMM 보강', icon:'📐', group:'오늘의 관리'},
   {id:'weekendStudy', label:'주말학습', icon:'🌙', group:'오늘의 관리'},
   {id:'problemWorkshop', label:'문제공작소', icon:'🛠️', group:'자료'},
+  {id:'textbookShelf', label:'교재 서재', icon:'📖', group:'자료'},
   {id:'bookTracker', label:'완북공작소', icon:'📘', group:'자료'},
   {id:'problemRepo', label:'문제저장소', icon:'🧩', group:'자료'},
   {id:'examMaker', label:'시험지 만들기', icon:'📝', group:'자료'},
@@ -2259,6 +2261,7 @@ function renderInner(){
       case 'curriculum': html+=renderCurriculum(); break;
       case 'videolib': html+=renderVideoLib(); break;
       case 'problemWorkshop': html+=renderProblemWorkshopPage(); break;
+      case 'textbookShelf': html+=window.renderTextbookShelf?.()||''; break;
       case 'bookTracker': html+=typeof renderBookTracker==='function'?renderBookTracker():'완북공작소 로딩 중'; break;
       case 'problemRepo': html+=renderProblemRepository(); break;
       case 'examMaker': html+=renderExamMaker(); break;
@@ -9095,7 +9098,7 @@ async function migrateWeekStartBug(){
 // (2) 저장 = 사용자가 다시 누른 순간 바로 다운로드. 태블릿 브라우저는 오래 기다린 뒤의
 // 자동 다운로드를 조용히 막기 때문에, 저장은 반드시 새 버튼 클릭에서 시작한다.
 const BACKUP_ARRAY_COLS=['classes','students','courses','videos','questions','feedbacks','kmm','schoolExams','weekendClasses','solutionPhotos'];
-const BACKUP_MAP_COLS=['classRecords','weeklyPlans','fridaySupp','submissions','practiceProgress','schoolScores','timerState','weekendSubmissions','stadApplications','stadDaily','focusHistory','assignments','answerSubmissions','problems','problemDrafts','problemSources','problemKeys','monthlyReports','weekendSettings','stadSettings','dashHwHidden','meta'];
+const BACKUP_MAP_COLS=['classRecords','weeklyPlans','fridaySupp','submissions','practiceProgress','schoolScores','timerState','weekendSubmissions','stadApplications','stadDaily','focusHistory','assignments','answerSubmissions','problems','problemDrafts','problemSources','problemKeys','textbooks','monthlyReports','weekendSettings','stadSettings','dashHwHidden','meta'];
 const BACKUP_TEXT_PREVIEW_LIMIT=64000;
 let backupExport={};
 function paintBackupExport(){
@@ -12646,6 +12649,7 @@ initFirebase();
 <script src="book-tracker-areas.js?v=20261210-grade3"></script>
 <script src="book-tracker-print.js?v=20261207-queue"></script>
 <script src="book-tracker.js?v=20261210-grade3"></script>
+<script src="textbook-shelf.js?v=20261208-archive"></script>
 </body>
 </html>
 
