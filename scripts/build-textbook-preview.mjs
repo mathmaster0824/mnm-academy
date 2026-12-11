@@ -186,7 +186,10 @@ export default {
   const files = {
     'public/index.html': app,
     'firebase/firestore.rules': rules,
-    'firebase/firebase.json': JSON.stringify({ firestore: { rules: 'firestore.rules' } }, null, 2) + '\n',
+    'firebase/firebase.json': JSON.stringify({
+      firestore: { rules: 'firestore.rules' },
+      emulators: { firestore: { host: '127.0.0.1', port: 18199 } },
+    }, null, 2) + '\n',
     'firebase/.firebaserc': JSON.stringify({ projects: { default: projectId } }, null, 2) + '\n',
     'mnm-photo-api.mjs': worker,
     'preview-worker.mjs': wrapper,

@@ -42,6 +42,12 @@ jobs:
           NODE
           node scripts/build-textbook-preview.mjs "$RUNNER_TEMP/textbook-build-config.json" "$RUNNER_TEMP/textbook-dry-run"
           npx --yes wrangler@4.169.1 deploy --dry-run --outdir "$RUNNER_TEMP/textbook-worker-output" --config "$RUNNER_TEMP/textbook-dry-run/wrangler.json"
+      - name: Verify class video assignments before approval
+        run: |
+          tools_dir="$RUNNER_TEMP/mnm-textbook-tools"
+          npm install --prefix "$tools_dir" --no-save firebase-tools@14.27.0 playwright@1.62.1 firebase@11.10.0 @firebase/rules-unit-testing@4.0.1
+          "$tools_dir/node_modules/.bin/playwright" install --with-deps chromium
+          PATH="$tools_dir/node_modules/.bin:$PATH" NODE_PATH="$tools_dir/node_modules" bash scripts/verify-class-bulk-video.sh "$RUNNER_TEMP/textbook-dry-run"
 
   deploy:
     if: >-
@@ -103,10 +109,7 @@ jobs:
           node scripts/prepare-textbook-test.mjs "$RUNNER_TEMP/textbook-test-build" --create-web-app
           wrangler deploy --dry-run --outdir "$RUNNER_TEMP/textbook-worker-output" --config "$RUNNER_TEMP/textbook-test-build/wrangler.json"
       - name: Verify class video assignments with the deployable bundle and local Firestore rules
-        run: |
-          export MNM_CHROMIUM="$(node -p "require('playwright').chromium.executablePath()")"
-          export MNM_BULK_VIDEO_APP_ROOT="$RUNNER_TEMP/textbook-test-build/public"
-          firebase emulators:exec --only firestore --project demo-mnm-class-video +            --config "$RUNNER_TEMP/textbook-test-build/firebase/firebase.json" +            "node tests/class-bulk-video-emulator.cjs"
+        run: bash scripts/verify-class-bulk-video.sh "$RUNNER_TEMP/textbook-test-build"
       - name: Publish the test Firestore rules
         run: firebase deploy --only firestore:rules --project mnm-textbook-test --non-interactive --config "$RUNNER_TEMP/textbook-test-build/firebase/firebase.json"
       - name: Deploy the test Worker
