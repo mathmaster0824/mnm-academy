@@ -35,7 +35,10 @@ const results = []; const check = (n, ok, d) => { results.push(ok); console.log(
   check('당일 1건과 과거 7건이 동일한 목록에 나오며 총계는 3/8', (await box.count()) === 1 && (await total.innerText()) === '3/8 완료' && (await items.count()) === 8, await box.innerText());
   check('수요일(11/4) 날짜와 영상 제목이 줄마다 표시, 인증된 3개는 사진 장수(📷2) + 사진 썸네일', (await box.innerText()).includes('11/4') && (await box.innerText()).includes('영상1') && (await earlier.first().innerText()).includes('📷2') && (await box.locator('.vphoto img').count()) === 6);
   check('과거의 미완료 4개가 같은 체크박스 모양으로 표시', (await earlier.locator('input[type=checkbox]:not(:checked)').count()) === 4);
-  check('당일 영상은 첫 줄, 미래와 7일보다 오래된 영상은 표시하지 않음', (await items.first().locator('label').innerText()).trim() === '오늘내준영상' && !(await box.innerText()).includes('아주오래전영상') && !(await box.innerText()).includes('미래영상'));
+  check('당일 영상은 첫 줄, 미래와 7일보다 오래된 영상은 표시하지 않음', (await items.first().locator('label').innerText()).trim().startsWith('오늘내준영상') && !(await box.innerText()).includes('아주오래전영상') && !(await box.innerText()).includes('미래영상'));
+  const pendingLabels = items.filter({has:page.locator('input[type=checkbox]:not(:checked)')}).locator('label');
+  check('당일과 이전 미완료 과제 5건 모두 빨간 제목과 미인증 표시', await pendingLabels.evaluateAll(labels=>labels.length===5 &&
+    labels.every(label=>getComputedStyle(label).color==='rgb(201, 66, 54)' && label.querySelector('strong')?.textContent==='미인증')));
   check('다른 학생의 영상은 섞이지 않음', !(await box.innerText()).includes('다른학생영상'));
   // 사진을 눌러 크게 보기 / 원장이 체크로 완료 처리
   await box.locator('.vphoto img').first().click(); await page.waitForTimeout(200);
@@ -45,6 +48,8 @@ const results = []; const check = (n, ok, d) => { results.push(ok); console.log(
   check('원장 화면: 미인증 영상에 완료 체크 칸이 있음', (await un.count()) === 1 && !(await un.isChecked()));
   await un.check(); await page.waitForTimeout(400);
   check('체크하면 수요일 원본 기록에 저장되고 같은 목록의 총계가 4/8로 갱신', await page.evaluate(() => window.__store.classRecords && db.classRecords['cls_x_2026-11-04'].stu_J.videoAssignments[3].done === true) && (await total.innerText()) === '4/8 완료');
+  check('완료된 과제에서는 빨간색과 미인증 표시 해제', await earlier.nth(3).locator('label').evaluate(label=>
+    getComputedStyle(label).color!=='rgb(201, 66, 54)' && !label.textContent.includes('미인증')));
   // 학생이 없는 반/기록 없는 학생: 영역이 없음
   await page.evaluate(() => { window.__stu = 1; window.render(); });
   check('이전 영상 기록이 있는 다른 학생도 자기 것만 표시', (await box.innerText()).includes('다른학생영상') && !(await box.innerText()).includes('영상1'));

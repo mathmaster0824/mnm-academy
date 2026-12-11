@@ -6020,7 +6020,7 @@ function renderAssignedVideoAssignments(stuId,selectedDate,canToggle,items){
   return `<div data-assigned-videos style="margin-top:8px;">
     <div style="font-size:11px;font-weight:800;">부여한 과제</div>
     ${items.length ? items.map(({v,key,idx,date})=>`<div data-assigned-video="${key}|${idx}" style="font-size:11px;margin-top:4px;">
-      <label>${canToggle?`<input type="checkbox" ${v.done?'checked':''} onchange="toggleVideoDoneByKey('${key}','${stuId}',${idx},this.checked)"> `:(v.done?'✓ ':'○ ')}${escapeHtml(v.title||'')}${date!==selectedDate?` <time datetime="${date}" style="color:#6b6858;">${fmtDate(date)}</time>`:''}</label>
+      <label${v.done?'':' style="color:#c94236;"'}>${canToggle?`<input type="checkbox" ${v.done?'checked':''} onchange="toggleVideoDoneByKey('${key}','${stuId}',${idx},this.checked)"> `:(v.done?'✓ ':'○ ')}<span>${escapeHtml(v.title||'')}</span>${date!==selectedDate?` <time datetime="${date}" style="color:#6b6858;">${fmtDate(date)}</time>`:''}${v.done?'':' <strong>미인증</strong>'}</label>
       ${v.photos?.length?` <span style="color:#4a7fd6;">📷${v.photos.length}</span>`:''}
       ${videoPhotoBlock(v,key,stuId,idx,false)}
     </div>`).join('') : '<div style="font-size:11px;color:#8a8674;">선택한 수업일과 그 전 7일에 부여한 영상이 없어요.</div>'}
