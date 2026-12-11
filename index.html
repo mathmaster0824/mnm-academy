@@ -2140,12 +2140,17 @@ async function syncStudentRecordsForClassKey(classKey, classData, mirrors){
   });
   Object.keys(mirrors).forEach(id=>{ if(!want[id]) ops.push(['delete',id]); });
   for(let i=0;i<ops.length;i+=400){
-    const batch=fsdb.batch();
-    ops.slice(i,i+400).forEach(([op,id,data])=>{
-      const ref=fsdb.collection(SR_COL).doc(id);
-      if(op==='set') batch.set(ref,data); else batch.delete(ref);
+    await fsdb.runTransaction(async tx=>{
+      const latest=(await tx.get(fsdb.collection('classRecords').doc(classKey))).data()||{};
+      ops.slice(i,i+400).forEach(([,id])=>{
+        const stuId=id.slice(classKey.length+1);
+        const rec=latest[stuId];
+        const ref=fsdb.collection(SR_COL).doc(id);
+        if(id===srDocId(classKey,stuId) && rec && typeof rec==='object' && !Array.isArray(rec)){
+          tx.set(ref,{studentId:stuId,classId,date,classKey,rec});
+        }else tx.delete(ref);
+      });
     });
-    await batch.commit();
   }
   return ops.length;
 }
@@ -2949,7 +2954,7 @@ async function seedDefaultAttendance(clsId, date, students){
       const next={...cur,attendance:'출석'};
       db.classRecords[key][s.id]=next;
       changed=true;
-      await fsSet('classRecords',key,{[s.id]:next});
+      await fsSet('classRecords',key,{[s.id]:{attendance:'출석'}});
     }
   }
   if(changed) render();
@@ -2965,6 +2970,7 @@ function renderClassDetail(cls){
   }
   const dayGroupLabel = cls.dayGroup==='mon-wed' ? '월수반' : '화목반';
   const students = (cls.studentIds||[]).map(studentById).filter(Boolean);
+  const videoStatus = renderClassVideoStatus(cls, date, students);
   const bulkTrack=bulkTrackDraft(cls.id);
   const {presets,bundles}=selectedBulkTrackBundle(cls.id);
   const key = cls.id+'_'+date;
@@ -2994,6 +3000,7 @@ function renderClassDetail(cls){
     <div class="row between">
       <div><h3 style="margin:0;">${cls.name} <span class="badge gray">${dayGroupLabel}</span></h3></div>
       <div class="row">
+        <button type="button" class="btn sm gold" onclick="openBulkVideoAssign('${cls.id}','${date}')">동영상 과제 일괄 지정</button>
         <button class="btn sm outline" onclick="toggleDayGroup('${cls.id}','${cls.dayGroup}')">요일그룹 ${cls.dayGroup==='mon-wed'?'화목반으로 변경':'월수반으로 변경'}</button>
         <button class="btn sm danger" onclick="deleteClass('${cls.id}')">반 삭제</button>
       </div>
@@ -3006,6 +3013,7 @@ function renderClassDetail(cls){
       <button class="btn sm outline" onclick="assignStudent('${cls.id}')">배정</button>
       <button class="btn sm outline" onclick="promptNewStudentToClass('${cls.id}')">+ 신규 학생 등록</button>
     </div>
+    ${videoStatus}
   </div>
 
   <div class="card">
@@ -3598,8 +3606,8 @@ async function toggleTeacherFocus(clsId,date,stuId){
 
 function renderClassRow(cls, s, date, rec, hwText, bookNames, focusRecommended=false){
   const r = rec[s.id] || {attendance:'출석', dailyTestScore:'', stepId:'', videoAssignments:[], homeworkCompletionLevel:'', studyCompletionLevel:'', note:''};
-  const doneCount = (r.videoAssignments||[]).filter(v=>v.done).length;
-  const videoTotal = (r.videoAssignments||[]).length;
+  const doneCount = (r.videoAssignments||[]).filter(v=>v.done&&!v.removed).length;
+  const videoTotal = (r.videoAssignments||[]).filter(v=>!v.removed).length;
   const hwDateRange = homeworkDateRangeDates(cls.dayGroup, date);
   const canVerify = !!session && session.mode==='director';
   const dayChecklist = hwDateRange.map(d=>{
@@ -3683,8 +3691,8 @@ function renderClassRow(cls, s, date, rec, hwText, bookNames, focusRecommended=f
       <div class="class-record-box">
         <h4>동영상 과제 <span style="font-weight:400;color:#8a8674;">${doneCount}/${videoTotal} 완료</span></h4>
         ${renderVideoAssignPicker(cls.id, date, s.id)}
-        ${(r.videoAssignments||[]).map((v,i)=>`<div style="font-size:11px;margin-top:4px;"><label><input type="checkbox" ${v.done?'checked':''} onchange="toggleVideoDone('${cls.id}','${date}','${s.id}',${i})"> ${v.title}</label>${(v.photos||[]).length?` <span style="color:#4a7fd6;">📷${v.photos.length}</span>`:''}${videoPhotoBlock(v,cls.id+'_'+date,s.id,i,false)}</div>`).join('')}
-        ${renderPreviousVideoAssignments(s.id,date,!!(session&&session.mode==='director'))}
+        ${(r.videoAssignments||[]).map((v,i)=>v.removed?'':`<div style="font-size:11px;margin-top:4px;"><label><input type="checkbox" ${v.done?'checked':''} onchange="toggleVideoDone('${cls.id}','${date}','${s.id}',${i},this.checked)"> ${escapeHtml(v.title||'')}</label>${videoDueLabel(v,date)}${(v.photos||[]).length?` <span style="color:#4a7fd6;">📷${v.photos.length}</span>`:''}${videoRemoveButton(cls.id+'_'+date,s.id,i)}${videoPhotoBlock(v,cls.id+'_'+date,s.id,i,false)}</div>`).join('')}
+        ${renderPreviousVideoAssignments(s.id,date,!!(session&&session.mode==='director'),cls.id)}
       </div>
 
       <div class="class-record-box">
@@ -3716,7 +3724,10 @@ async function updateClassRec(clsId,date,stuId,field,val){
   if(field==='extraSteps') next.extraStepLabelSnapshots=(Array.isArray(val)?val:[]).map(id=>stepShortLabel(id)||stepLabel(id)||id);
   db.classRecords[key][stuId]=next;
   render(); // 입력 즉시 일일 리포트에 반영
-  const ok=await fsSet('classRecords',key,{[stuId]:next});
+  const patch={[field]:val};
+  if(field==='stepId') patch.stepLabelSnapshot=next.stepLabelSnapshot;
+  if(field==='extraSteps') patch.extraStepLabelSnapshots=next.extraStepLabelSnapshots;
+  const ok=await fsSet('classRecords',key,{[stuId]:patch});
   if(!ok){
     db.classRecords[key][stuId]=before;
     render();
@@ -3728,7 +3739,7 @@ function videoAssignHistoryForStudent(stuId){
   Object.entries(db.classRecords).forEach(([key,obj])=>{
     const date = key.slice(-10);
     if(obj[stuId] && obj[stuId].videoAssignments){
-      obj[stuId].videoAssignments.forEach(v=> flat.push({...v, date}));
+      obj[stuId].videoAssignments.forEach(v=>{if(!v.removed) flat.push({...v,date});});
     }
   });
   flat.sort((a,b)=> a.date.localeCompare(b.date));
@@ -3808,25 +3819,211 @@ function toggleVidPick(rowKey,vidId,el){
   const btn=el.closest('div[style*="background:#f7f5ee"]')?.querySelector('.vid-add-btn');
   if(btn) btn.textContent=`선택한 영상 ${n?`${n}개 `:''}과제로 추가`;
 }
+function nextVideoLessonDate(cls,date){
+  for(let offset=1;offset<=7;offset++){
+    const day=addDaysISO(date,offset);
+    if(isLessonDay(cls.dayGroup,day)) return day;
+  }
+}
+function renderClassVideoStatus(cls,date,students){
+  const state=currentSubState;
+  const loads=state.classVideoLoads||=(Object.create(null));
+  const key=cls.id+'_'+date;
+  if(!loads[key]){
+    loads[key]='loading';
+    setTimeout(async()=>{
+      if(currentSubState!==state) return;
+      try{
+        const docId=firebase.firestore.FieldPath.documentId();
+        const snap=await fsdb.collection('classRecords')
+          .where(docId,'>=',cls.id+'_0000-01-01').where(docId,'<',key).get({source:'server'});
+        if(currentSubState!==state) return;
+        snap.docs.filter(d=>d.id.slice(0,-11)===cls.id).forEach(d=>{
+          const record=d.data();
+          if(Object.values(record).some(r=>r?.videoAssignments?.length) || db.classRecords[d.id]) db.classRecords[d.id]=record;
+        });
+        loads[key]='ready';
+      }catch(e){
+        console.warn('[동영상 과제 조회]',e?.code||e);
+        loads[key]='error';
+      }
+      if(currentSubState===state) scheduleRender();
+    },0);
+  }
+  const incomplete=students.filter(s=>s.status!=='withdrawn' && (
+    localVideoAssignments(key,s.id).some(v=>videoIsDue(v,date)) ||
+    previousVideoAssignments(s.id,date,7,cls.id).some(x=>x.key.slice(0,-11)===cls.id && videoIsDue(x.v,date))
+  ));
+  return `<div style="margin-top:8px;font-size:12px;" role="status" data-class-video-status>
+    ${state.classVideoNotice?.key===key?'<div>'+escapeHtml(state.classVideoNotice.text)+'</div>':''}
+    ${loads[key]==='loading'?'동영상 과제 기록을 불러오는 중…':loads[key]==='error'?`동영상 과제 기록을 불러오지 못했어요. <button type="button" class="btn sm outline" onclick="delete currentSubState.classVideoLoads['${key}']; render();">다시 불러오기</button>`:''}
+    ${incomplete.length?`<div style="color:var(--red);"><b>마감 미완료 ${incomplete.length}명</b> · ${incomplete.map(s=>escapeHtml(s.name)).join(' · ')}</div>`:''}
+  </div>`;
+}
+function videoIsDue(v,date){
+  return !v.removed && !v.done && !!v.dueDate && v.dueDate<=date;
+}
+function videoDueLabel(v,date){
+  return v.dueDate?` <span class="badge ${videoIsDue(v,date)?'red':'gray'}">${videoIsDue(v,date)?'마감 미완료 · ':''}${fmtDate(v.dueDate)} 수업 전</span>`:'';
+}
+function openBulkVideoAssign(clsId,date){
+  if(session?.mode!=='director' || document.getElementById('bulkVideoDialog')) return;
+  const cls=classById(clsId);
+  const students=(cls.studentIds||[]).map(studentById).filter(s=>s && s.status!=='withdrawn');
+  const videos=db.videos.filter(v=>v.url);
+  const state=currentSubState;
+  const dialog=document.createElement('dialog');
+  dialog.id='bulkVideoDialog';
+  dialog.setAttribute('aria-labelledby','bulkVideoTitle');
+  dialog.style.cssText='width:min(600px,calc(100% - 24px));max-height:90vh;margin:auto;padding:18px;border:1px solid var(--line);border-radius:12px;background:white;color:var(--navy2);';
+  const listStyle='max-height:170px;overflow:auto;padding:4px 8px;border:1px solid var(--line);border-radius:8px;';
+  dialog.innerHTML=`<form>
+    <div class="row between"><h3 id="bulkVideoTitle" style="margin:0;">동영상 과제 일괄 지정</h3><button type="button" class="btn sm outline" data-close>닫기</button></div>
+    <p>${escapeHtml(cls.name)} · ${fmtDate(date)} 수업</p>
+    <p><label>마감일 <input name="dueDate" type="date" min="${date}" value="${nextVideoLessonDate(cls,date)}" required></label> <span>해당 날짜의 수업 전까지</span></p>
+    <fieldset style="margin:12px 0;border:0;"><legend>학생 선택</legend>
+      <label><input type="checkbox" data-all ${students.length?'checked':'disabled'}> 반 전체</label>
+      <div style="${listStyle}">${students.map(s=>`<label style="display:block;padding:4px;"><input type="checkbox" name="student" value="${escapeHtml(s.id)}" checked> ${escapeHtml(s.name)}</label>`).join('')||'배정된 학생이 없어요.'}</div>
+    </fieldset>
+    <fieldset style="margin:12px 0;border:0;"><legend>영상 보관함</legend>
+      <label>영상 검색 <input type="search" data-search placeholder="제목, 과정, 교재, 단원"></label>
+      <div style="${listStyle}">${videos.map(v=>{
+        const details=[courseById(v.courseId)?.name,v.book,v.unit,v.videoType].filter(Boolean).join(' · ');
+        return `<label data-video><input type="checkbox" name="video" value="${escapeHtml(v.id)}"> ${escapeHtml(v.title)}${details?` <small>${escapeHtml(details)}</small>`:''}</label>`;
+      }).join('')||'보관함에 등록된 영상이 없어요.'}</div>
+    </fieldset>
+    <p role="status" data-message></p>
+    <div class="row between"><span data-count></span><button type="submit" class="btn gold">과제 지정</button></div>
+  </form>`;
+  const form=dialog.querySelector('form');
+  const all=form.querySelector('[data-all]');
+  const message=form.querySelector('[data-message]');
+  const submit=form.querySelector('[type=submit]');
+  const close=form.querySelector('[data-close]');
+  const count=()=>{
+    const values=new FormData(form);
+    const n=values.getAll('student').length, m=values.getAll('video').length;
+    all.checked=students.length>0 && n===students.length;
+    all.indeterminate=n>0 && n<students.length;
+    submit.disabled=!n||!m;
+    form.querySelector('[data-count]').textContent=`학생 ${n}명 · 영상 ${m}개`;
+  };
+  all.onchange=()=>form.querySelectorAll('[name=student]').forEach(el=>{el.checked=all.checked;});
+  form.onchange=count;
+  form.querySelector('[data-search]').oninput=event=>{
+    const query=event.target.value.trim().toLowerCase();
+    form.querySelectorAll('[data-video]').forEach(el=>{
+      el.hidden=!el.textContent.toLowerCase().includes(query);
+      el.style.display=el.hidden?'none':'block';
+    });
+  };
+  form.querySelectorAll('[data-video]').forEach(el=>{el.style.cssText='display:block;padding:4px;';});
+  close.onclick=()=>dialog.close();
+  dialog.oncancel=event=>{ if(close.disabled) event.preventDefault(); };
+  dialog.onclose=()=>dialog.remove();
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(close.disabled) return;
+    const values=new FormData(form);
+    close.disabled=submit.disabled=true;
+    form.querySelectorAll('fieldset,[name=dueDate]').forEach(field=>{field.disabled=true;});
+    message.textContent='과제를 저장하는 중…';
+    try{
+      const result=await assignClassVideos(clsId,date,values.getAll('student'),values.getAll('video'),values.get('dueDate'));
+      state.classVideoNotice={key:clsId+'_'+date,text:videoAssignmentResult(result)};
+      dialog.close();
+      render();
+    }catch(e){
+      console.warn('[동영상 과제 지정]',e?.code||e);
+      message.textContent='과제를 저장하지 못했어요. 선택을 유지했으니 다시 시도해주세요.';
+      close.disabled=false;
+      form.querySelectorAll('fieldset,[name=dueDate]').forEach(field=>{field.disabled=false;});
+      count();
+    }
+  };
+  document.body.append(dialog);
+  count();
+  dialog.showModal();
+}
+function videoAssignmentResult({assigned,skipped,unavailable}){
+  return `과제 ${assigned}건을 지정했습니다.${skipped?` 이미 지정된 ${skipped}건은 건너뛰었습니다.`:''}${unavailable?` 반 배정이 변경된 학생 ${unavailable}명은 제외했습니다.`:''}`;
+}
+function sameAssignedVideo(a,b){
+  if(a.videoId && b.videoId) return a.videoId===b.videoId || (!!a.url && a.url===b.url);
+  return a.url && b.url ? a.url===b.url : a.title===b.title && (a.courseId||'')===(b.courseId||'');
+}
+function assignedVideoIndex(items,idx,target){
+  if(!target || target.removed) return -1;
+  const matches=v=>!v.removed && (target.assignmentId ? v.assignmentId===target.assignmentId :
+    !v.assignmentId && v.videoId===target.videoId && v.url===target.url && v.title===target.title);
+  if(items[idx] && matches(items[idx])) return idx;
+  const found=items.map((v,i)=>matches(v)?i:-1).filter(i=>i>=0);
+  return found.length===1?found[0]:-1;
+}
+async function assignClassVideos(clsId,date,studentIds,videoIds,dueDate){
+  if(session?.mode!=='director' || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate||'') || dueDate<date) throw new Error('Invalid video assignment');
+  const uniqueStudents=[...new Set(studentIds)];
+  const uniqueVideos=[...new Set(videoIds)];
+  const videos=uniqueVideos.map(id=>db.videos.find(v=>v.id===id));
+  if(!uniqueStudents.length||!videos.length||videos.some(v=>!v?.url)) throw new Error('A selection is unavailable');
+  const key=clsId+'_'+date;
+  const ref=fsdb.collection('classRecords').doc(key);
+  const classRef=fsdb.collection('classes').doc(clsId);
+  const result={assigned:0,skipped:0,unavailable:0};
+  // Each transaction writes the shared record and at most 400 student copies.
+  for(let offset=0;offset<uniqueStudents.length;offset+=400){
+    const ids=uniqueStudents.slice(offset,offset+400);
+    const saved=await fsdb.runTransaction(async tx=>{
+      const [classDoc,doc]=await Promise.all([tx.get(classRef),tx.get(ref)]);
+      if(!classDoc.exists) throw new Error('Class is unavailable');
+      const roster=new Set(classDoc.data().studentIds||[]);
+      const rows=doc.data()||{}, changes={};
+      let assigned=0, skipped=0, unavailable=0;
+      for(const id of ids){
+        if(!roster.has(id)){ unavailable++; continue; }
+        const before=rows[id]?.videoAssignments||[];
+        const next=[...before];
+        for(const v of videos){
+          const item={videoId:v.id,title:v.title,url:v.url,done:false,dueDate,courseId:v.courseId||'',videoType:v.videoType||'개념',unit:v.unit||'',book:v.book||''};
+          if(next.some(other=>!other.removed && sameAssignedVideo(other,item))){ skipped++; continue; }
+          next.push({...item,assignmentId:uid('va')});
+          assigned++;
+        }
+        if(next.length!==before.length){
+          changes[id]={videoAssignments:next};
+          const rec={...(rows[id]||{}),videoAssignments:next};
+          tx.set(fsdb.collection(SR_COL).doc(srDocId(key,id)),{studentId:id,classId:clsId,date,classKey:key,rec},{merge:true});
+        }
+      }
+      if(Object.keys(changes).length) tx.set(ref,changes,{merge:true});
+      return {changes,assigned,skipped,unavailable};
+    });
+    db.classRecords[key]||={};
+    Object.entries(saved.changes).forEach(([id,change])=>{db.classRecords[key][id]={...db.classRecords[key][id],...change};});
+    result.assigned+=saved.assigned;
+    result.skipped+=saved.skipped;
+    result.unavailable+=saved.unavailable;
+  }
+  return result;
+}
 async function addVideoAssign(clsId,date,stuId){
   const rowKey = `${clsId}_${date}_${stuId}`;
   const draft = currentSubState._vidAssignDraft[rowKey];
   if(!draft) return;
   const ids = Object.keys(draft.checked||{}).filter(id=>draft.checked[id]);
   if(!ids.length){ alert('과제로 낼 영상을 먼저 선택해주세요.'); return; }
-  const vids = ids.map(id=>db.videos.find(v=>v.id===id)).filter(Boolean);
-  const key=clsId+'_'+date;
-  const cur = (db.classRecords[key]||{})[stuId] || {videoAssignments:[]};
-  const newArr = [...(cur.videoAssignments||[]), ...vids.map(vid=>({title:vid.title,url:vid.url,done:false,courseId:vid.courseId||'',videoType:vid.videoType||'개념',unit:vid.unit||'',book:vid.book||''}))];
-  const ok = await fsSet('classRecords', key, {[stuId]: {videoAssignments:newArr}});
-  if(ok){ draft.checked = {}; render(); }
+  try{
+    const result=await assignClassVideos(clsId,date,[stuId],ids,nextVideoLessonDate(classById(clsId),date));
+    currentSubState.classVideoNotice={key:clsId+'_'+date,text:videoAssignmentResult(result)};
+    draft.checked={};
+    render();
+  }catch(e){
+    console.warn('[동영상 과제 지정]',e?.code||e);
+    alert('과제를 저장하지 못했어요. 다시 시도해주세요.');
+  }
 }
-async function toggleVideoDone(clsId,date,stuId,idx){
-  const key=clsId+'_'+date;
-  const cur = (db.classRecords[key]||{})[stuId];
-  if(!cur) return;
-  const newArr = [...cur.videoAssignments]; newArr[idx] = {...newArr[idx], done: !newArr[idx].done};
-  await fsSet('classRecords', key, {[stuId]: {videoAssignments:newArr}});
+function toggleVideoDone(clsId,date,stuId,idx,checked){
+  return toggleVideoDoneByKey(clsId+'_'+date,stuId,idx,checked);
 }
 async function assignStudent(clsId){
   const sel=document.getElementById('addStuSel'); if(!sel.value) return;
@@ -5825,8 +6022,9 @@ function renderStudentDetail(stuId, directorView){
   <div class="card">
     <h3 style="margin-top:0;">🎬 동영상 개념학습 과제</h3>
     ${videoAssignFlat.length? videoAssignFlat.map(v=>`<div class="row" style="padding:5px 0;border-bottom:1px solid var(--line);">
-      <input type="checkbox" ${v.done?'checked':''} onchange="toggleVideoDoneByKey('${v.key}','${stuId}',${v.idx})">
-      <a class="link" href="${v.url}" target="_blank">${v.title}</a><span style="color:#9c9880;font-size:11px;">(${fmtDate(v.date)})</span>
+      ${v.removed?'<span class="badge gray">지정 해제 · 이력</span>':`<input type="checkbox" ${v.done?'checked':''} onchange="toggleVideoDoneByKey('${v.key}','${stuId}',${v.idx},this.checked)">`}
+      <a class="link" href="${escapeHtml(v.url||'')}" target="_blank" rel="noopener">${escapeHtml(v.title||'')}</a><span style="color:#9c9880;font-size:11px;">(${fmtDate(v.date)})</span>
+      ${v.removed?'':videoDueLabel(v,todayISO())}
     </div>${videoPhotoBlock(v,v.key,stuId,v.idx,false)}`).join('') : `<div class="empty">부여된 영상 과제가 없어요.</div>`}
   </div>
 
@@ -5850,47 +6048,77 @@ async function updateKmmScore(stuId, date, val){
   if(val===''){ await fsDelete('kmm', stuId+'_'+date); return; }
   await fsSet('kmm', stuId+'_'+date, {studentId:stuId, date, score:Number(val)});
 }
-// 영상 과제 배열 저장: 출석부(classRecords)와, 학생 본인이면 학생 사본(studentRecords)에도 함께 저장한다.
-async function saveVideoAssignments(key,stuId,newArr){
-  const ok = await fsSet('classRecords', key, {[stuId]: {videoAssignments:newArr}});
-  if(ok){
-    db.classRecords[key][stuId].videoAssignments = newArr;
-    // 학생은 출석부를 읽지 못하고 자기 사본을 읽으므로, 사본도 같이 바꾼다(원장은 저장 때 자동으로 맞춰진다).
-    if(session && session.mode==='student'){
-      try{ await fsdb.collection(SR_COL).doc(srDocId(key,stuId)).set({rec:{videoAssignments:newArr}},{merge:true}); }
-      catch(e){ console.warn('[영상 과제 사본]',e?.code||e); }
-    }
-  }
-  return ok;
+function localVideoAssignments(key,stuId){
+  return db.classRecords[key]?.[stuId]?.videoAssignments||[];
 }
-async function toggleVideoDoneByKey(key,stuId,idx){
+// A student can read only their own copy. Both paths save it and the shared record atomically.
+async function saveVideoAssignments(key,stuId,idx,target,edit){
+  const student=session?.mode==='student';
+  const parent=fsdb.collection('classRecords').doc(key);
+  const mirror=fsdb.collection(SR_COL).doc(srDocId(key,stuId));
+  const updated=await fsdb.runTransaction(async tx=>{
+    const doc=await tx.get(student?mirror:parent);
+    const record=student?doc.data()?.rec:doc.data()?.[stuId];
+    const assignments=[...(record?.videoAssignments||[])];
+    const at=assignedVideoIndex(assignments,idx,target);
+    if(at<0) throw new Error('과제가 변경되었어요. 새로고침 후 다시 시도해주세요.');
+    edit(assignments,at);
+    const patch={videoAssignments:assignments};
+    tx.set(parent,{[stuId]:patch},{merge:true});
+    const copy=student?{rec:patch}:{studentId:stuId,classId:key.slice(0,-11),date:key.slice(-10),classKey:key,rec:{...record,...patch}};
+    tx.set(mirror,copy,{merge:true});
+    return assignments;
+  });
+  db.classRecords[key]||={};
+  db.classRecords[key][stuId]={...db.classRecords[key][stuId],videoAssignments:updated};
+}
+async function toggleVideoDoneByKey(key,stuId,idx,checked){
   if(session && session.mode==='student'){ alert('영상을 보고 필기 사진을 올리면 자동으로 완료돼요.'); render(); return; }
-  const cur = db.classRecords[key][stuId];
-  const newArr = [...cur.videoAssignments]; newArr[idx] = {...newArr[idx], done: !newArr[idx].done};
-  await saveVideoAssignments(key,stuId,newArr);
+  const target=localVideoAssignments(key,stuId)[idx];
+  if(!target || session?.mode!=='director') return;
+  try{
+    await saveVideoAssignments(key,stuId,idx,target,(items,at)=>{items[at]={...items[at],done:checked??!target.done};});
+  }catch(e){ console.warn('[동영상 완료]',e?.code||e); alert('완료 상태를 저장하지 못했어요. 다시 시도해주세요.'); }
+  render();
+}
+function videoRemoveButton(key,stuId,idx){
+  return session?.mode==='director'?` <button type="button" class="btn sm outline" onclick="removeVideoAssignment('${key}','${stuId}',${idx})">과제 삭제</button>`:'';
+}
+async function removeVideoAssignment(key,stuId,idx){
+  const target=localVideoAssignments(key,stuId)[idx];
+  if(!target || session?.mode!=='director' || !confirm(`‘${target.title}’ 과제를 이 학생의 목록에서 삭제할까요?`)) return;
+  try{
+    await saveVideoAssignments(key,stuId,idx,target,(items,at)=>{
+      if(items[at].done || items[at].photos?.length) items[at]={...items[at],removed:true};
+      else items.splice(at,1);
+    });
+  }catch(e){ console.warn('[동영상 과제 삭제]',e?.code||e); alert('과제를 삭제하지 못했어요. 다시 시도해주세요.'); }
+  render();
 }
 
 // ===== 영상 숙제 필기/인증 사진 (선택 사항, 여러 장) =====
 const VIDEO_PHOTO_MAX=10;
 // 반 페이지에서 그날 말고도, 최근 7일 안에 내준 영상 숙제를 학생 카드에서 바로 확인할 수 있게 모아 준다(수요일에 내준 걸 금요일 보강 때 보기).
-function previousVideoAssignments(stuId,date,days=7){
+function previousVideoAssignments(stuId,date,days=7,dueClassId){
   const from=addDaysISO(date,-days), out=[];
   Object.entries(db.classRecords||{}).forEach(([key,obj])=>{
     const d=key.slice(-10);
-    if(!/^\d{4}-\d{2}-\d{2}$/.test(d)||d>=date||d<from) return;
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(d)||d>=date) return;
     const rec=obj&&obj[stuId]; if(!rec) return;
-    (rec.videoAssignments||[]).forEach((v,i)=>out.push({date:d,key,idx:i,v}));
+    (rec.videoAssignments||[]).forEach((v,i)=>{
+      if(!v.removed && (d>=from || (dueClassId && key.slice(0,-11)===dueClassId && videoIsDue(v,date)))) out.push({date:d,key,idx:i,v});
+    });
   });
   return out.sort((a,b)=>b.date.localeCompare(a.date)||a.idx-b.idx);
 }
-function renderPreviousVideoAssignments(stuId,date,canToggle){
-  const items=previousVideoAssignments(stuId,date);
+function renderPreviousVideoAssignments(stuId,date,canToggle,dueClassId){
+  const items=previousVideoAssignments(stuId,date,7,dueClassId);
   if(!items.length) return '';
   const done=items.filter(x=>x.v.done).length;
   return `<div data-vid-prev="${stuId}" style="margin-top:8px;padding-top:6px;border-top:1px dashed var(--line);">
-    <div style="font-size:11px;font-weight:800;color:#6b6858;">최근 7일 안에 내준 영상 <span style="font-weight:400;">${done}/${items.length} 인증</span> <span style="font-weight:400;color:#8a8674;">· 사진이 없으면 안 한 걸로 봐요</span></div>
+    <div style="font-size:11px;font-weight:800;color:#6b6858;">최근 7일 안에 내준 영상${dueClassId?' 및 마감 미완료 과제':''} <span style="font-weight:400;">${done}/${items.length} 인증</span> <span style="font-weight:400;color:#8a8674;">· 사진이 없으면 안 한 걸로 봐요</span></div>
     ${items.map(x=>`<div data-vid-prev-item="${x.key}|${x.idx}" style="font-size:11px;margin-top:5px;">
-      <label style="${x.v.done?'':'color:#c94236;'}">${canToggle?`<input type="checkbox" ${x.v.done?'checked':''} onchange="toggleVideoDoneByKey('${x.key}','${stuId}',${x.idx})"> `:(x.v.done?'✓ ':'✗ ')}<span style="color:#8a8674;">${fmtDate(x.date)}</span> ${escapeHtml(x.v.title||'')}${(x.v.photos||[]).length?` <span style="color:#4a7fd6;">📷${x.v.photos.length}</span>`:(x.v.done?'':' <span style="font-weight:700;">미인증</span>')}</label>
+      <label style="${x.v.done?'':'color:#c94236;'}">${canToggle?`<input type="checkbox" ${x.v.done?'checked':''} onchange="toggleVideoDoneByKey('${x.key}','${stuId}',${x.idx},this.checked)"> `:(x.v.done?'✓ ':'✗ ')}<span style="color:#8a8674;">${fmtDate(x.date)}</span> ${escapeHtml(x.v.title||'')}${(x.v.photos||[]).length?` <span style="color:#4a7fd6;">📷${x.v.photos.length}</span>`:(x.v.done?'':' <span style="font-weight:700;">미인증</span>')}</label>${videoDueLabel(x.v,date)}${canToggle?videoRemoveButton(x.key,stuId,x.idx):''}
       ${videoPhotoBlock(x.v,x.key,stuId,x.idx,false)}</div>`).join('')}
   </div>`;
 }
@@ -5908,7 +6136,6 @@ async function uploadVideoPhotos(input,key,stuId,idx){
   if(!files.length) return;
   const startItem=(((db.classRecords[key]||{})[stuId]||{}).videoAssignments||[])[idx];
   if(!startItem){ input.value=''; alert('영상 과제를 찾지 못했어요. 새로고침 후 다시 해주세요.'); return; }
-  const marker={title:startItem.title,url:startItem.url};
   input.disabled=true;
   try{
     const have=(startItem.photos||[]).length;
@@ -5919,28 +6146,32 @@ async function uploadVideoPhotos(input,key,stuId,idx){
       const params=n>=6?{maxW:340,quality:0.3}:n>=3?{maxW:420,quality:0.35}:{maxW:480,quality:0.4};
       added.push(await storePhotoFile(file,params));
     }
-    // 업로드하는 동안 목록이 바뀌었을 수 있으니, 저장 직전에 최신 배열에서 같은 영상을 다시 찾아 붙인다.
-    const arr=[...(((db.classRecords[key]||{})[stuId]||{}).videoAssignments||[])];
-    let at=(arr[idx]&&arr[idx].title===marker.title&&arr[idx].url===marker.url)?idx:arr.findIndex(x=>x.title===marker.title&&x.url===marker.url);
-    if(at<0){ alert('그 사이 영상 과제가 바뀌었어요. 새로고침 후 다시 올려주세요.'); return; }
-    const photos=[...(arr[at].photos||[]),...added];
-    if(embeddedPhotoLimitExceeded(photos,850)){ alert('사진 용량이 너무 커요. 사진 개수를 줄이거나 다시 찍어서 올려주세요.'); return; }
-    arr[at]={...arr[at],photos,done:true};
-    const ok=await saveVideoAssignments(key,stuId,arr);
-    if(!ok) alert('사진을 저장하지 못했어요. 다시 시도해주세요.');
-  }catch(e){ console.warn('[영상 사진]',e); alert('사진을 저장하지 못했어요. 다시 시도해주세요.'); }
+    await saveVideoAssignments(key,stuId,idx,startItem,(items,at)=>{
+      const photos=[...(items[at].photos||[]),...added];
+      if(photos.length>VIDEO_PHOTO_MAX) throw new Error(`사진은 영상 하나에 최대 ${VIDEO_PHOTO_MAX}장까지 올릴 수 있어요.`);
+      if(embeddedPhotoLimitExceeded(photos,850)) throw new Error('사진 용량이 너무 커요. 사진 개수를 줄이거나 다시 찍어서 올려주세요.');
+      items[at]={...items[at],photos,done:true};
+    });
+  }catch(e){
+    console.warn('[영상 사진]',e);
+    alert(e.message?.startsWith('사진')||e.message?.startsWith('과제')?e.message:'사진을 저장하지 못했어요. 다시 시도해주세요.');
+  }
   finally{ input.value=''; input.disabled=false; render(); }
 }
 async function removeVideoPhoto(key,stuId,idx,pi){
   if(!confirm('이 사진을 지울까요?')) return;
-  const arr=[...(((db.classRecords[key]||{})[stuId]||{}).videoAssignments||[])];
-  const item=arr[idx]; if(!item||!(item.photos||[])[pi]) return;
+  const item=localVideoAssignments(key,stuId)[idx]; if(!item||!(item.photos||[])[pi]) return;
   const removed=item.photos[pi];
-  const left=item.photos.filter((_,i)=>i!==pi);
-  arr[idx]={...item,photos:left,...(left.length===0&&session&&session.mode==='student'?{done:false}:{})};
-  const ok=await saveVideoAssignments(key,stuId,arr);
-  if(ok){ try{ await deleteStoredPhoto(removed); }catch(e){ console.warn('[영상 사진 삭제]',e); } }
-  else alert('사진을 지우지 못했어요. 다시 시도해주세요.');
+  try{
+    await saveVideoAssignments(key,stuId,idx,item,(items,at)=>{
+      const photos=items[at].photos||[];
+      const match=photos.findIndex(p=>srSame(p,removed));
+      if(match<0) throw new Error('Photo changed');
+      const left=photos.filter((_,i)=>i!==match);
+      items[at]={...items[at],photos:left,...(!left.length&&session?.mode==='student'?{done:false}:{})};
+    });
+    try{ await deleteStoredPhoto(removed); }catch(e){ console.warn('[영상 사진 삭제]',e); }
+  }catch(e){ console.warn('[영상 사진 삭제]',e?.code||e); alert('사진을 지우지 못했어요. 다시 시도해주세요.'); }
   render();
 }
 
@@ -12151,7 +12382,7 @@ function renderStudentHomeworkPage(){
   Object.entries(db.classRecords).forEach(([key,obj])=>{
     if(!obj[stuId]) return;
     const date = key.slice(-10);
-    (obj[stuId].videoAssignments||[]).forEach((v,i)=> videoAssignFlat.push({...v,date,key,idx:i}));
+    (obj[stuId].videoAssignments||[]).forEach((v,i)=>{if(!v.removed) videoAssignFlat.push({...v,date,key,idx:i});});
   });
   videoAssignFlat.sort((a,b)=>b.date.localeCompare(a.date));
 
@@ -12169,7 +12400,7 @@ function renderStudentHomeworkPage(){
       <h3 style="margin-top:0;">개념동영상학습</h3>
       ${videoAssignFlat.length ? videoAssignFlat.map(v=>`<div class="row" style="padding:7px 0;border-bottom:1px solid var(--line);">
         <input type="checkbox" ${v.done?'checked':''} disabled title="필기 사진을 올리면 자동으로 완료돼요">
-        <a class="link" href="${v.url}" target="_blank">${v.title}</a><span style="color:#9c9880;font-size:11px;">(${fmtDate(v.date)})</span>${v.done?'':'<span style="color:#D65A4A;font-size:11px;margin-left:6px;">필기 사진을 올리면 완료</span>'}
+        <a class="link" href="${escapeHtml(v.url||'')}" target="_blank" rel="noopener">${escapeHtml(v.title||'')}</a><span style="color:#9c9880;font-size:11px;">(${fmtDate(v.date)})</span>${videoDueLabel(v,todayISO())}${v.done?'':'<span style="color:#D65A4A;font-size:11px;margin-left:6px;">필기 사진을 올리면 완료</span>'}
       </div>${videoPhotoBlock(v,v.key,stuId,v.idx,true)}`).join('') : `<div class="empty">부여된 영상 과제가 없어요.</div>`}
     </div>
 
