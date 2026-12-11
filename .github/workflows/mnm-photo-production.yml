@@ -47,7 +47,8 @@ jobs:
     if: >-
       github.repository_id == '1344754964' &&
       ((github.event_name == 'push' && github.ref == 'refs/heads/codex/textbook-archive-release' &&
-        contains(github.event.head_commit.message, '[deploy-photo-worker-production]')) ||
+        (contains(github.event.head_commit.message, '[verify-photo-worker-production]') ||
+         contains(github.event.head_commit.message, '[deploy-photo-worker-production]'))) ||
        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     needs: verify
     environment: mnm-photo-production
@@ -67,5 +68,5 @@ jobs:
         env:
           MNM_PROD_CLOUDFLARE_ACCOUNT_ID: ${{ vars.MNM_PROD_CLOUDFLARE_ACCOUNT_ID }}
           MNM_PROD_CLOUDFLARE_API_TOKEN: ${{ secrets.MNM_PROD_CLOUDFLARE_API_TOKEN }}
-          MNM_PROD_WORKER_OPERATION: ${{ github.event_name == 'push' && 'deploy' || inputs.operation }}
+          MNM_PROD_WORKER_OPERATION: ${{ github.event_name == 'push' && (contains(github.event.head_commit.message, '[verify-photo-worker-production]') && 'verify' || 'deploy') || inputs.operation }}
         run: node scripts/deploy-photo-worker-production.mjs

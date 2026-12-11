@@ -15,7 +15,7 @@
 
 ### 실행 및 확인
 
-1. 최초 공개는 `codex/textbook-archive-release`에서 커밋 메시지 `[deploy-photo-worker-production]`으로 승인된 배포를 실행한다. 이후 **Actions → Production photo Worker deployment → Run workflow → main**에서 `verify`는 설정만 조회하고 `deploy`는 현재 Worker 코드를 배포한다. Worker 코드를 수정할 때 `PDF_JOB_VERSION`도 갱신한다.
+1. 최초 공개 전 GitHub 환경이 `codex/textbook-archive-release`와 `main` 브랜치만 허용하는지 확인한다. `codex/textbook-archive-release`에서 `[verify-photo-worker-production]` 커밋으로 운영 토큰과 설정을 읽기 전용으로 검증한 뒤, `[deploy-photo-worker-production]` 커밋으로 승인된 배포를 실행한다. 이후 **Actions → Production photo Worker deployment → Run workflow → main**에서 `verify`는 설정만 조회하고 `deploy`는 현재 Worker 코드를 배포한다. Worker 코드를 수정할 때 `PDF_JOB_VERSION`도 갱신한다.
 2. 워크플로는 기존 Cloudflare 버전, PHOTOS·AI 바인딩, 호환 설정, 예약 실행, 비공개 R2 및 만료 규칙을 확인한다. 같은 바인딩을 기존 버전에서 상속한 새 버전을 올리고 설정을 대조한 뒤 트래픽을 전환한다. 운영 헬스와 비로그인 접근 차단을 확인한다. API 검사 실패로 전환한 후보가 여전히 활성 상태인 경우 이전 버전으로 자동 복구한다. 실행 로그의 이전 버전 ID로 복구 결과를 확인한다.
 3. Worker 검사를 통과한 후 PR을 병합하고 Pages를 확인한다. 원장으로 문제 PDF와 정답 PDF를 각각 저장하고 해시·재다운로드·중복 차단을 확인한다. 별도 학생 계정에서 원본과 교사용 자료 접근 차단을 확인한다. 이 배포의 Firebase 권한 검사는 기존 규칙을 사용한다.
 4. Pages에 문제가 생기면 해당 배포 커밋을 되돌린다. Worker 후속 변경에 문제가 생기면 마지막으로 검증된 코드를 새 버전 번호로 되돌린 커밋을 준비해 같은 워크플로로 배포한다. 교재·출처 문서와 R2 원본을 그대로 사용한다.
