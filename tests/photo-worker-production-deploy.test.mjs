@@ -103,7 +103,7 @@ test('verification checks existing Worker, cron and private R2 without writes', 
   assert(run.calls.some(call => call.pathname.endsWith('/lifecycle')));
 });
 
-test('deployment stages the exact repo module and inherits every binding from the active version', async () => {
+test('deployment stages the exact repo module, copies declared bindings and inherits existing secrets', async () => {
   const run = simulate();
   await deployPhotoWorker(run.opts);
   assert.deepEqual(run.published, [next]);
@@ -112,8 +112,8 @@ test('deployment stages the exact repo module and inherits every binding from th
   assert.deepEqual(Buffer.from(await form.get('mnm-photo-api.js').arrayBuffer()), source);
   const metadata = JSON.parse(form.get('metadata'));
   assert.equal(metadata.compatibility_date, fixtures.script_runtime.compatibility_date);
-  assert.deepEqual(metadata.bindings, fixtures.bindings.toSorted((a, b) => a.name.localeCompare(b.name)).map(({name}) =>
-    ({name, type: 'inherit', version_id: old})));
+  assert.deepEqual(metadata.bindings, [fixtures.bindings[0],
+    {name: 'EXISTING_SECRET', type: 'inherit', version_id: old}, fixtures.bindings[1]]);
 });
 
 test('public R2, applicable expiration or missing permission blocks all writes', async () => {

@@ -142,10 +142,12 @@ export async function deployPhotoWorker({account, token, operation, source, requ
   assert(oldHealth.workerVersion !== workerVersion, 'Give changed Worker code a new PDF_JOB_VERSION before deploying.');
 
   const form = new FormData();
+  const explicitBindingTypes = new Set(['ai', 'r2_bucket', 'plain_text', 'json']);
   form.set('metadata', JSON.stringify({
     main_module: moduleName,
     ...previous.runtime,
-    bindings: previous.bindings.map(({name}) => ({name, type: 'inherit', version_id: before.version})),
+    bindings: previous.bindings.map(binding => explicitBindingTypes.has(binding.type) ? binding :
+      {name: binding.name, type: 'inherit', version_id: before.version}),
     annotations: {'workers/message': release},
   }));
   form.set(moduleName, new Blob([source], {type: 'application/javascript+module'}), moduleName);
