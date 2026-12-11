@@ -15,7 +15,7 @@ const previewAssets = new Set(['book-tracker.js','book-tracker-areas.js','book-t
 const typeLearningScripts = ['type-learning-core.js','type-learning-store.js','type-learning-page.js'];
 const examIntegrationScripts = ['exam-integration-core.js','exam-integration-store.js','exam-integration-page.js'];
 const schoolExamScripts = ['school-exam-core.js','school-exam-store.js','school-exam-print.js','school-exam-page.js'];
-const previewScripts = [...typeLearningScripts,...examIntegrationScripts,...schoolExamScripts];
+const previewScripts = [...typeLearningScripts,'book-completion.js',...examIntegrationScripts,...schoolExamScripts];
 const storageName = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
 const webFields = ['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId', 'measurementId'];
 const run = promisify(execFile);
@@ -46,7 +46,9 @@ async function build(configPath, outputPath) {
   const applicationSections = [
     /  <div class="card">\n    <h3[^>]*>📖 반 전체 교재 일괄 등록<\/h3>[\s\S]*?(?=\n\n  <div class="card">)/,
     /function renderAddTrackForm\(stuId\)\{[\s\S]*?(?=async function toggleTrackUnit\()/,
+    /function renderPracticeTracks\(stuId, date\)\{[\s\S]*?(?=function renderOneTrack\()/,
     /function renderOneTrack\(stuId, track, date\)\{[\s\S]*?(?=\/\/ 교재 묶음)/,
+    /async function markTrackDone\(stuId, trackId, date\)\{[\s\S]*?(?=function removeTrack\()/,
     /async function applyBulkTrack\(clsId, btn\)\{[\s\S]*?(?=async function applyBulk\()/,
     /function startNewExamMaker\(\)\{[\s\S]*?(?=function printExamPaper\()/,
     /function renderSchoolExamHistoryTable\(stuId,[\s\S]*?(?=function normalizeSchoolExamDate\()/,
@@ -110,6 +112,7 @@ async function build(configPath, outputPath) {
     .replace(viewAnchor, `      case 'typeLearning': html+=window.typeLearningPage?.render() || ''; break;\n${viewAnchor}`)
     .replace("case 'monthlyReport': html+=renderMonthlyReports(); break;",
       "case 'monthlyReport': html+=renderMonthlyReports()+(window.typeLearningPage?.renderMonthlyEvidence(mrState().open,mrState().month)||''); break;")
+    .replace(/const BACKUP_MAP_COLS=\[/, "const BACKUP_MAP_COLS=['bookCompletionReports',")
     .replace(/(<div class="class-field"><label>일일테스트<\/label>.*?)<\/div>/,
       '$1<button type="button" class="btn sm outline" data-student="${escapeHtml(s.id)}" onclick="typeLearningPage.openForDaily(this.dataset.student)">일일테스트용 학습지</button></div>')
     .replace(examView, "      case 'examMaker': html+=renderExamMaker()+(window.examIntegration?.render() || ''); break;")

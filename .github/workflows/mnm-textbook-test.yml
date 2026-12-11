@@ -28,7 +28,7 @@ jobs:
         env:
           WRANGLER_SEND_METRICS: 'false'
         run: |
-          node --test tests/textbook-test-deploy.test.mjs tests/type-learning-preview.test.cjs tests/exam-integration-preview.test.cjs tests/school-exam-core.test.cjs tests/pdf-background-jobs.test.cjs
+          node --test tests/textbook-test-deploy.test.mjs tests/type-learning-preview.test.cjs tests/book-completion.test.cjs tests/exam-integration-preview.test.cjs tests/school-exam-core.test.cjs tests/pdf-background-jobs.test.cjs
           node --input-type=module - "$RUNNER_TEMP/textbook-build-config.json" <<'NODE'
           import {writeFileSync} from 'node:fs';
 

@@ -3333,7 +3333,9 @@ function renderPracticeTracks(stuId, date){
   return `<div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--line);">
     <div style="font-size:11px;color:#8a8674;margin-bottom:4px;">📖 누적 진도 현황</div>
     ${activeTracks.map(t=>renderOneTrack(stuId, t, date)).join('')}
-    ${doneTracks.length? `<div style="font-size:10px;color:#8a8674;margin-top:4px;">✅ 완료된 교재: ${doneTracks.map(t=>`${t.book} <span style="color:var(--red);cursor:pointer;" onclick="removeTrack('${stuId}','${t.id}')">✕</span>`).join(', ')}</div>` : ''}
+    ${doneTracks.length? `<div style="font-size:10px;color:#8a8674;margin-top:4px;">✅ 완료된 교재: ${doneTracks.map(t=>`${t.book} ${window.BookCompletion && session?.mode==='director' && t.doneDate && window.BookCompletion.eligible(t)?
+      `<button type="button" class="btn sm outline" data-student="${escapeHtml(stuId)}" data-track="${escapeHtml(t.id)}" onclick="BookCompletion.open(this.dataset.student,this.dataset.track)">완북 리포트</button>`:''}
+      <span style="color:var(--red);cursor:pointer;" onclick="removeTrack('${stuId}','${t.id}')">✕</span>`).join(', ')}</div>` : ''}
     ${isAdding ? renderAddTrackForm(stuId) : `<button class="btn sm outline" style="font-size:10px;padding:3px 8px;margin-top:4px;" onclick="currentSubState._addingTrack['${stuId}']=true;render();">+ 교재 추가</button>`}
   </div>`;
 }
@@ -3442,6 +3444,7 @@ async function toggleTrackUnit(stuId, trackId, checked, unit){
 }
 async function markTrackDone(stuId, trackId, date){
   openConfirm('이 교재를 완료 처리할까요?', '완료 처리하면 오늘 일일 리포트에 축하 문구가 자동으로 들어가고, 다음부터 이 교재는 선택 목록에 안 보여요.', async ()=>{
+    if(window.BookCompletion){ await window.BookCompletion.complete(stuId,trackId,date); return; }
     const rec = db.practiceProgress[stuId] || {tracks:[]};
     const tracks = (rec.tracks||[]).map(t=> t.id===trackId ? {...t, done:true, doneDate: date} : t);
     await fsSet('practiceProgress', stuId, {tracks});
