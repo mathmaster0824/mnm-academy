@@ -44,7 +44,11 @@ async function build(configPath, outputPath) {
   const index = html.toString();
   const liveIndex = readFileSync(resolve(repo,'index.html'),'utf8');
   const applicationSections = [
+    /async function ensureClassDateData\([\s\S]*?(?=async function setClassDate\()/,
+    /function attachRoleListeners\(\)\{[\s\S]*?(?=  \/\/ 숙제: 원장은 학생별)/,
+    /function clearViewListeners\(\)\{[\s\S]*?(?=function attachDirectorViewListeners\()/,
     /async function syncStudentRecordsForClassKey\([\s\S]*?(?=\/\/ 예전 기록 전부 옮기기)/,
+    /\/\/ 학생(?:: 자기 사본|은 본인 사본만 구독한다)[\s\S]*?(?=\/\* ---------------- RENDER DISPATCH)/,
     /async function seedDefaultAttendance\([\s\S]*?(?=function renderClassDetail\()/,
     /function renderClassRow\([\s\S]*?(?=async function assignStudent\()/,
     /function renderStudentDetail\([\s\S]*?(?=\/\/ ===== 영상 숙제 필기)/,

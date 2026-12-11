@@ -26,7 +26,8 @@ const results = []; const check = (n, ok, d) => { results.push(ok); console.log(
     window.render();
   });
   const box = page.locator('[data-vid-prev="stu_J"]');
-  check('금요일 반 페이지 학생 카드에 "최근 7일 안에 내준 영상" 영역: 7개 중 3개 인증', (await box.count()) === 1 && (await box.innerText()).includes('3/7 인증') && (await box.locator('[data-vid-prev-item]').count()) === 7, await box.innerText());
+  check('금요일 반 페이지 학생 카드에 직전 7일 영상 7개 중 3개 완료', (await box.count()) === 1 && (await box.innerText()).includes('3/7 완료') && (await box.locator('[data-vid-prev-item]').count()) === 7, await box.innerText());
+  check('상단은 선택일과 직전 7일 목록을 함께 계산', (await page.locator('[data-video-total]').innerText()) === '3/8 완료');
   check('수요일(11/4) 날짜와 영상 제목이 줄마다 표시, 인증된 3개는 사진 장수(📷2) + 사진 썸네일', (await box.innerText()).includes('11/4') && (await box.innerText()).includes('영상1') && (await box.locator('[data-vid-prev-item]').first().innerText()).includes('📷2') && (await box.locator('.vphoto img').count()) === 6);
   check('사진 없는 4개는 "미인증"(안 한 걸로)으로 표시', (await box.locator('[data-vid-prev-item]:has-text("미인증")').count()) === 4);
   check('오늘 내준 영상·미래·7일보다 오래된 영상은 이 목록에 안 나옴(오늘 것은 기존 칸에 그대로)', !(await box.innerText()).includes('아주오래전영상') && !(await box.innerText()).includes('미래영상') && !(await box.innerText()).includes('오늘내준영상') && (await page.locator('.class-record-box').first().innerText().catch(() => '')) !== null);

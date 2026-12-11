@@ -205,6 +205,8 @@ if (require.main === module) (async () => {
       await probePage.waitForFunction(() =>
         window.firebase?.apps[0]?.options.projectId === 'mnm-textbook-test' &&
         typeof openBulkVideoAssign === 'function' &&
+        typeof renderClassVideoAssignments === 'function' &&
+        typeof watchOwnClassRecords === 'function' &&
         renderClassDetail.toString().includes('동영상 과제 일괄 지정') &&
         renderClassDetail.toString().includes('renderClassVideoStatus'));
       console.log('PASS 테스트 Worker에서 반별 동영상 일괄 지정과 미완료 표시 코드 로드');
