@@ -200,6 +200,15 @@ if (require.main === module) (async () => {
         document.querySelector('link[href="type-learning.css"]')?.sheet);
       console.log('PASS 테스트 Worker에서 학습완성도 화면과 스타일 로드');
     }
+    if (process.argv.includes('--require-class-video')) {
+      stage = '배포된 반별 동영상 과제 화면';
+      await probePage.waitForFunction(() =>
+        window.firebase?.apps[0]?.options.projectId === 'mnm-textbook-test' &&
+        typeof openBulkVideoAssign === 'function' &&
+        renderClassDetail.toString().includes('동영상 과제 일괄 지정') &&
+        renderClassDetail.toString().includes('renderClassVideoStatus'));
+      console.log('PASS 테스트 Worker에서 반별 동영상 일괄 지정과 미완료 표시 코드 로드');
+    }
     await probePage.context().close();
     if (process.argv.includes('--probe')) {
       if (!ready && process.argv.includes('--require-deployed')) process.exitCode = 1;

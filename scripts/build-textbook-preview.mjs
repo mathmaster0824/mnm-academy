@@ -44,6 +44,12 @@ async function build(configPath, outputPath) {
   const index = html.toString();
   const liveIndex = readFileSync(resolve(repo,'index.html'),'utf8');
   const applicationSections = [
+    /async function syncStudentRecordsForClassKey\([\s\S]*?(?=\/\/ 예전 기록 전부 옮기기)/,
+    /async function seedDefaultAttendance\([\s\S]*?(?=function renderClassDetail\()/,
+    /function renderClassRow\([\s\S]*?(?=async function assignStudent\()/,
+    /function renderStudentDetail\([\s\S]*?(?=\/\/ ===== 영상 숙제 필기)/,
+    /\/\/ ===== 영상 숙제 필기[\s\S]*?(?=\/\* ---------------- 엽전\(온라인\))/,
+    /function renderStudentHomeworkPage\([\s\S]*?(?=\/\/ 숙제 인증은 "이번 주 숙제")/,
     /  <div class="card">\n    <h3[^>]*>📖 반 전체 교재 일괄 등록<\/h3>[\s\S]*?(?=\n\n  <div class="card">)/,
     /function renderAddTrackForm\(stuId\)\{[\s\S]*?(?=async function toggleTrackUnit\()/,
     /function renderPracticeTracks\(stuId, date\)\{[\s\S]*?(?=function renderOneTrack\()/,
@@ -108,6 +114,11 @@ async function build(configPath, outputPath) {
     .replace('<script src="textbook-answer-material.js"></script>', '<script src="textbook-answer-material.js?v=20261208-evidence"></script>')
     .replace(/<script src="pdf-background-import\.js[^\"]*"><\/script>/, '<script src="pdf-background-import.js?v=2026-12-02-archive"></script>')
     .replace(/<script src="book-tracker\.js[^"]*"><\/script>/, () => bookmarkScripts)
+    .replace('  const unassigned = db.students.filter(s=>!(cls.studentIds||[]).includes(s.id)',
+      '  const videoStatus = renderClassVideoStatus(cls,date,students);\n  const unassigned = db.students.filter(s=>!(cls.studentIds||[]).includes(s.id)')
+    .replace('        <button class="btn sm outline" onclick="toggleDayGroup(',
+      () => '        <button type="button" class="btn sm gold" onclick="openBulkVideoAssign(\'${cls.id}\',\'${date}\')">동영상 과제 일괄 지정</button>\n        <button class="btn sm outline" onclick="toggleDayGroup(')
+    .replace(/(onclick="promptNewStudentToClass[^\n]+\n    <\/div>)/, '$1\n    ${videoStatus}')
     .replace(navAnchor, `  {id:'typeLearning', label:'유형별 학습완성도', icon:'🚦', group:'자료'},\n${navAnchor}`)
     .replace(viewAnchor, `      case 'typeLearning': html+=window.typeLearningPage?.render() || ''; break;\n${viewAnchor}`)
     .replace("case 'monthlyReport': html+=renderMonthlyReports(); break;",
