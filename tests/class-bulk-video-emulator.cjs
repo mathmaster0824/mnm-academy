@@ -74,7 +74,8 @@ async function showClass(page,day){
     await ensureClassDateData(classId,day,true);
     render();
   },{classId,day});
-  await page.waitForFunction(({classId,day})=>currentSubState.classVideoLoads?.[classId+'_'+day]==='ready',{classId,day});
+  await page.waitForFunction(({classId,day})=>classVideoWatch?.key===classId+'_'+day &&
+    !classVideoWatch.pending.size && !classVideoWatch.failed.size,{classId,day});
 }
 
 async function main(){
@@ -90,10 +91,13 @@ async function main(){
     const readRows=async()=>(await parent.get()).data();
     const mirrorPath=id=>'studentRecords/'+key+'_'+id;
     const retained={attendance:'지각',note:'기존 수업 기록',dailyTestScore:93};
+    const recent=Array.from({length:10},(_,i)=>({title:'기존 주간 영상 '+(i+1),url:'https://example.com/recent/'+i,
+      done:i<4,...(i<4?{photos:[previousPhoto]}:{})}));
     await env.withSecurityRulesDisabled(async ctx=>{
       const db=ctx.firestore();
       await Promise.all([
         db.doc('classes/'+classId).set({name:'검증 월수반',dayGroup:'mon-wed',studentIds:roster}),
+        db.doc('classes/parallel').set({name:'보조반',dayGroup:'tue-thu',studentIds:[studentC]}),
         db.doc('courses/course').set({name:'중1-1',steps:[]}),
         db.doc('studentSessions/'+studentUid).set({studentId:studentA,code:'SYNTH-A',pin:'1274'}),
         db.doc('studentCodes/SYNTH-A').set({studentId:studentA,status:'active'}),
@@ -102,12 +106,26 @@ async function main(){
         ...roster.map((id,i)=>db.doc('students/'+id).set({name:'학생 '+(i+1),grade:'중1',classId,status:'active'})),
         ...videos.map(({id,...record})=>db.doc('videos/'+id).set(record)),
         db.doc('classRecords/'+key).set({[studentA]:{...retained,videoAssignments:[legacy]},[studentB]:retained,[studentC]:retained}),
+        db.doc('classRecords/'+classId+'_2026-12-01').set({[studentC]:{videoAssignments:recent}}),
+        db.doc('classRecords/parallel_2026-12-03').set({[studentC]:{videoAssignments:[{...recent[9],title:'보조반 기존 영상'}]}}),
         db.doc('classRecords/other_2026-12-07').set({[studentA]:{videoAssignments:[{...legacy,done:false,dueDate:nextClass}]}}),
       ]);
     });
     browser=await chromium.launch({executablePath:process.env.MNM_CHROMIUM||'/usr/bin/chromium',args:['--no-sandbox','--no-proxy-server']});
     const {page,errors}=await openApp(browser,ownerUid);
     await showClass(page,date);
+    const studentCard=id=>page.locator(`[data-class-video-student="${id}"]`);
+    const cCard=studentCard(studentC);
+    await cCard.locator('[data-video-total]').getByText('4/11 완료').waitFor();
+    assert.equal(await cCard.locator('[data-video-assignment]').count(),11);
+    assert.equal(await cCard.locator('[data-video-assigned] .vphoto img').count(),4);
+    await cCard.getByText('보조반 기존 영상',{exact:false}).waitFor();
+    await cCard.locator('select').nth(0).selectOption('개념');
+    await cCard.locator('select').nth(1).selectOption('course');
+    await cCard.locator('select').nth(2).selectOption('정수');
+    assert.equal(await cCard.locator('[data-video-assignment]').count(),11);
+    assert.equal(await cCard.locator('[data-video-total]').innerText(),'4/11 완료');
+    log('선택일에 과제가 없을 때 직전 7일의 11건·인증 사진과 완료 수가 필터와 독립적으로 일치');
     const open=()=>page.getByRole('button',{name:'동영상 과제 일괄 지정',exact:true}).click();
     const dialog=page.getByRole('dialog');
     const notice=page.locator('[data-class-video-status]');
@@ -155,16 +173,40 @@ async function main(){
     log('반 전체 지정, 마감 수정, 같은 과제 재시도 시 원래 마감 유지');
 
     const {page:studentPage,errors:studentErrors}=await openApp(browser,studentUid);
+    async function showStudent(){
+      await studentPage.evaluate(async ({studentA,classId})=>{
+        session={mode:'student',studentId:studentA};
+        window.todayISO=()=> '2026-12-07';
+        const profile=await fsdb.doc('students/'+studentA).get();
+        db.students=[{id:studentA,...profile.data()}];
+        currentView='studentHomework';
+        document.getElementById('loginScreen').style.display='none';
+        document.getElementById('appShell').style.display='block';
+        watchOwnClassRecords(studentA,[classId],'2026-11-30');
+        render();
+      },{studentA,classId});
+      await studentPage.getByRole('heading',{name:'개념동영상학습'}).waitFor();
+    }
+    await showStudent();
+    await studentPage.getByRole('link',{name:'분수 유형',exact:true}).waitFor();
+    const aCard=studentCard(studentA);
+    await aCard.locator('select').nth(1).selectOption('course');
+    await aCard.getByText('비례식 개념',{exact:true}).first().waitFor();
+    await aCard.locator('select').nth(2).selectOption('비례식');
+    await aCard.getByRole('checkbox',{name:'비례식 개념',exact:true}).check();
+    await aCard.getByRole('button',{name:/선택한 영상 1개/}).click();
+    await waitResult('과제 0건을 지정했습니다. 이미 지정된 1건은 건너뛰었습니다.');
+    assert.equal(await aCard.locator('[data-video-assignment]').count(),3);
+    log('기존 개별 추가에서 이미 저장된 과제도 목록에 표시하고 중복을 늘리지 않음');
+
     await studentPage.evaluate(async ({studentA,key})=>{
-      session={mode:'student',studentId:studentA};
-      const d=await fsdb.doc('studentRecords/'+key+'_'+studentA).get();
-      db.classRecords[key]={[studentA]:d.data().rec};
       await saveVideoAssignments(key,studentA,1,localVideoAssignments(key,studentA)[1],(items,index)=>{
         items[index]={...items[index],done:true,photos:[{url:'data:image/png;base64,Yg=='}]};
       });
     },{studentA,key});
     assert.equal((await readRows())[studentA].videoAssignments[1].done,true);
     assert.equal((await student.doc(mirrorPath(studentA)).get()).data().rec.videoAssignments[1].photos.length,1);
+    await aCard.locator('[data-video-assignment]').filter({hasText:'분수 유형'}).locator('.vphoto img').waitFor();
     await assertFails(student.doc(mirrorPath(studentB)).get());
     await assertFails(student.doc('classRecords/'+key).get());
     await assertFails(student.doc(mirrorPath(studentB)).update({'rec.videoAssignments':[]}));
@@ -192,10 +234,13 @@ async function main(){
     await aRow.getByRole('button',{name:'과제 삭제'}).first().click();
     await page.waitForFunction(({key,studentA})=>db.classRecords[key][studentA].videoAssignments[0].removed,{key,studentA});
     assert.deepEqual((await readRows())[studentA].videoAssignments[0],{...legacy,removed:true});
-    await page.evaluate(async ({classId,date,studentA})=>{
-      currentSubState._vidAssignDraft[`${classId}_${date}_${studentA}`]={checked:{a:true}};
-      await addVideoAssign(classId,date,studentA);
-    },{classId,date,studentA});
+    await aCard.locator('select').nth(1).selectOption('course');
+    await aCard.locator('select').nth(2).selectOption('정수');
+    await aCard.getByRole('checkbox',{name:'정수 개념',exact:true}).check();
+    await aCard.getByRole('button',{name:/선택한 영상 1개/}).click();
+    await waitResult('과제 1건을 지정했습니다.');
+    await aCard.locator('[data-video-assigned]').getByText('정수 개념',{exact:false}).waitFor();
+    assert.equal(await aCard.locator('[data-video-total]').innerText(),'1/3 완료');
     rows=await readRows();
     assert.equal(rows[studentA].videoAssignments.at(-1).videoId,'a');
     assert.equal(rows[studentB].videoAssignments.length,3);
@@ -203,6 +248,10 @@ async function main(){
     assert.equal(rows[studentA].note,retained.note);
     assert.equal((await owner.doc('practiceProgress/'+studentA).get()).data().preserve,'학습 진도 보존');
     assert.deepEqual((await owner.doc(mirrorPath(studentA)).get()).data().rec,rows[studentA]);
+    await studentPage.getByRole('link',{name:'정수 개념',exact:true}).waitFor();
+    await studentPage.reload();
+    await showStudent();
+    await studentPage.getByRole('link',{name:'정수 개념',exact:true}).waitFor();
     assert.deepEqual([...errors,...studentErrors],[]);
     log('7일 이후 마감 표시, 학생별 삭제·재지정, 기존 출석·진도·완료와 인증 사진 보존');
 
