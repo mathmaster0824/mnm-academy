@@ -3621,10 +3621,11 @@ async function toggleTeacherFocus(clsId,date,stuId){
 
 function renderClassRow(cls, s, date, rec, hwText, bookNames, focusRecommended=false){
   const r = rec[s.id] || {attendance:'출석', dailyTestScore:'', stepId:'', videoAssignments:[], homeworkCompletionLevel:'', studyCompletionLevel:'', note:''};
-  const assigned = r.videoAssignments||[];
-  const recent = previousVideoAssignments(s.id,date);
-  const doneCount = assigned.filter(v=>v.done).length+recent.filter(x=>x.v.done).length;
-  const videoTotal = assigned.length+recent.length;
+  const assigned = [
+    ...(r.videoAssignments||[]).map((v,idx)=>({date,key:cls.id+'_'+date,idx,v})),
+    ...previousVideoAssignments(s.id,date)
+  ];
+  const doneCount = assigned.filter(({v})=>v.done).length;
   const hwDateRange = homeworkDateRangeDates(cls.dayGroup, date);
   const canVerify = !!session && session.mode==='director';
   const dayChecklist = hwDateRange.map(d=>{
@@ -3706,13 +3707,9 @@ function renderClassRow(cls, s, date, rec, hwText, bookNames, focusRecommended=f
 
     <div class="class-bottom-grid">
       <div class="class-record-box">
-        <h4>동영상 과제 <span data-video-total style="font-weight:400;color:#8a8674;">${doneCount}/${videoTotal} 완료</span></h4>
+        <h4>동영상 과제 <span data-video-total style="font-weight:400;color:#8a8674;">${doneCount}/${assigned.length} 완료</span></h4>
         ${renderVideoAssignPicker(cls.id, date, s.id)}
-        <div data-assigned-videos style="margin-top:8px;">
-          <div style="font-size:11px;font-weight:800;">부여한 과제 · ${fmtDate(date)}</div>
-          ${assigned.length ? assigned.map((v,i)=>`<div style="font-size:11px;margin-top:4px;"><label><input type="checkbox" ${v.done?'checked':''} onchange="toggleVideoDone('${cls.id}','${date}','${s.id}',${i},this.checked)"> ${escapeHtml(v.title||'')}</label>${v.photos?.length?` <span style="color:#4a7fd6;">📷${v.photos.length}</span>`:''}${videoPhotoBlock(v,cls.id+'_'+date,s.id,i,false)}</div>`).join('') : '<div style="font-size:11px;color:#8a8674;">이 수업일에 부여한 영상이 없어요.</div>'}
-        </div>
-        ${renderPreviousVideoAssignments(s.id,date,canVerify,recent)}
+        ${renderAssignedVideoAssignments(s.id,date,canVerify,assigned)}
       </div>
 
       <div class="class-record-box">
@@ -3868,9 +3865,6 @@ async function addVideoAssign(clsId,date,stuId){
     draft.saving=false;
     if(currentSubState===state) render();
   }
-}
-function toggleVideoDone(clsId,date,stuId,idx,checked){
-  return toggleVideoDoneByKey(clsId+'_'+date,stuId,idx,checked);
 }
 async function checkClassVideoRecords(clsId,date,repair=false){
   if(session?.mode!=='director') return;
@@ -6022,14 +6016,14 @@ function previousVideoAssignments(stuId,date,days=7){
   });
   return out.sort((a,b)=>b.date.localeCompare(a.date)||a.idx-b.idx);
 }
-function renderPreviousVideoAssignments(stuId,date,canToggle,items=previousVideoAssignments(stuId,date)){
-  if(!items.length) return '';
-  const done=items.filter(x=>x.v.done).length;
-  return `<div data-vid-prev="${stuId}" style="margin-top:8px;padding-top:6px;border-top:1px dashed var(--line);">
-    <div style="font-size:11px;font-weight:800;color:#6b6858;">최근 7일 안에 내준 영상 <span style="font-weight:400;">${done}/${items.length} 인증</span> <span style="font-weight:400;color:#8a8674;">· 사진이 없으면 안 한 걸로 봐요</span></div>
-    ${items.map(x=>`<div data-vid-prev-item="${x.key}|${x.idx}" style="font-size:11px;margin-top:5px;">
-      <label style="${x.v.done?'':'color:#c94236;'}">${canToggle?`<input type="checkbox" ${x.v.done?'checked':''} onchange="toggleVideoDoneByKey('${x.key}','${stuId}',${x.idx})"> `:(x.v.done?'✓ ':'✗ ')}<span style="color:#8a8674;">${fmtDate(x.date)}</span> ${escapeHtml(x.v.title||'')}${(x.v.photos||[]).length?` <span style="color:#4a7fd6;">📷${x.v.photos.length}</span>`:(x.v.done?'':' <span style="font-weight:700;">미인증</span>')}</label>
-      ${videoPhotoBlock(x.v,x.key,stuId,x.idx,false)}</div>`).join('')}
+function renderAssignedVideoAssignments(stuId,selectedDate,canToggle,items){
+  return `<div data-assigned-videos style="margin-top:8px;">
+    <div style="font-size:11px;font-weight:800;">부여한 과제</div>
+    ${items.length ? items.map(({v,key,idx,date})=>`<div data-assigned-video="${key}|${idx}" style="font-size:11px;margin-top:4px;">
+      <label>${canToggle?`<input type="checkbox" ${v.done?'checked':''} onchange="toggleVideoDoneByKey('${key}','${stuId}',${idx},this.checked)"> `:(v.done?'✓ ':'○ ')}${escapeHtml(v.title||'')}${date!==selectedDate?` <time datetime="${date}" style="color:#6b6858;">${fmtDate(date)}</time>`:''}</label>
+      ${v.photos?.length?` <span style="color:#4a7fd6;">📷${v.photos.length}</span>`:''}
+      ${videoPhotoBlock(v,key,stuId,idx,false)}
+    </div>`).join('') : '<div style="font-size:11px;color:#8a8674;">선택한 수업일과 그 전 7일에 부여한 영상이 없어요.</div>'}
   </div>`;
 }
 function videoPhotoBlock(v,key,stuId,idx,canEdit){
