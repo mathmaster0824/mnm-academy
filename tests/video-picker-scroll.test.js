@@ -12,6 +12,7 @@ const results = []; const check = (n, ok, d) => { results.push(ok); console.log(
     session = { mode: 'director' }; window.todayISO = () => '2026-11-02';
     db.students = [{ id: 'stu_A', name: '가짜A', code: '1', classId: 'cls_x', status: 'active', grade: '중1' }];
     db.classes = [{ id: 'cls_x', name: 'X반', dayGroup: 'mon-wed', studentIds: ['stu_A'] }];
+    window.__store.classes = { cls_x: db.classes[0] };
     db.courses = [{ id: 'crs1', name: '중1-1', order: 1 }];
     db.videos = Array.from({ length: 12 }, (_, i) => ({ id: 'v' + i, title: '영상' + (i + 1), url: 'https://v/' + i, courseId: 'crs1', videoType: '개념', unit: 'U1', order: i }));
     window.__store.classRecords = {}; db.classRecords = {};

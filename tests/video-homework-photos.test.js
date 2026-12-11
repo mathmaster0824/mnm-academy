@@ -27,7 +27,9 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
       const base = [{ title: '영상1', url: 'https://v/1', done: false }, { title: '영상2', url: 'https://v/2', done: true }];
       db.classRecords = { [KEY]: { [SID]: { videoAssignments: JSON.parse(JSON.stringify(base)) } } };
       window.__store.classRecords = { [KEY]: { [SID]: { videoAssignments: JSON.parse(JSON.stringify(base)) } } };
-      window.__store.studentRecords = {};
+      window.__store.studentRecords = {
+        [KEY+'_'+SID]: {studentId: SID, rec: {videoAssignments: JSON.parse(JSON.stringify(base))}},
+      };
       let n = 0;
       window.storePhotoFile = async () => ({ storageKey: 'k' + (++n), url: 'data:image/png;base64,iVBORw0KGgo=', contentType: 'image/png', size: 10 });
       window.deleteStoredPhoto = async (p) => { (window.__deleted = window.__deleted || []).push(p.storageKey); };
@@ -89,7 +91,14 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
   await setup('student');
   await page.evaluate(([K, S]) => {
     const o = window.storePhotoFile;
-    window.storePhotoFile = async (...a) => { const r = await o(...a); const arr = db.classRecords[K][S].videoAssignments; db.classRecords[K][S].videoAssignments = [{ title: '새영상', url: 'https://v/n', done: false }, ...arr]; return r; };
+    window.storePhotoFile = async (...a) => {
+      const r = await o(...a);
+      const assn = [{ title: '새영상', url: 'https://v/n', done: false }, ...db.classRecords[K][S].videoAssignments];
+      db.classRecords[K][S].videoAssignments = assn;
+      window.__store.classRecords[K][S].videoAssignments = assn;
+      window.__store.studentRecords[K+'_'+S].rec.videoAssignments = assn;
+      return r;
+    };
   }, [KEY, SID]);
   await upload(0, 1);
   const fresh = await vids();
