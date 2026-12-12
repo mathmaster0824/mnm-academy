@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const {readFile} = require('node:fs/promises');
 const path = require('node:path');
 const {chromium} = require('playwright');
+const {Miniflare} = require('miniflare');
+const {createMockUserToken} = require('@firebase/util');
 const {initializeTestEnvironment, assertFails} = require('@firebase/rules-unit-testing');
 
 const projectId = 'demo-mnm-video-hotfix';
@@ -16,6 +18,10 @@ const classId = 'video_fix_class', date = '2026-12-11', id = 'student-a', other 
 const key = classId+'_'+date, previous = classId+'_2026-12-10';
 const archived = classId+'_2026-11-10';
 const copyPath = 'studentRecords/'+key+'_'+id;
+const fridayKey = classId+'_2026-12-07';
+const reservation = {needed:true,time:'18:00',note:'교사용 비공개 메모',tasksText:'재시험 준비'};
+const replyDate = '2026-12-11T17:00:00+09:00';
+const deadline = '2026-12-11T18:00:00+09:00';
 const photo = {url:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='};
 const old = {title:'기존 과제',url:origin+'/older-video',done:true,photos:[photo]};
 const recovered = {title:'학생 사본의 과제',url:origin+'/mirrored-video',done:true,photos:[photo]};
@@ -25,7 +31,7 @@ const fixturePhoto = Buffer.from(photo.url.split(',')[1], 'base64');
 const errorLog = [];
 const photoUploads = [];
 
-async function openApp(browser,uid,clip){
+async function openApp(browser,uid,clip,worker){
   const context=await browser.newContext();
   await context.route('**/*',async route=>{
     const url=new URL(route.request().url());
@@ -44,22 +50,21 @@ async function openApp(browser,uid,clip){
     if(url.origin===origin && name==='clip.webm') return route.fulfill({contentType:'video/webm',body:clip});
     if(url.hostname==='mnm-photo-api.jihagondu.workers.dev'){
       const request=route.request();
-      const headers={'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Methods':'GET, POST, OPTIONS','Access-Control-Allow-Headers':'authorization, x-mnm-role'};
-      if(request.method()==='OPTIONS') return route.fulfill({status:204,headers});
-      if(url.pathname==='/photo') return route.fulfill({headers,contentType:'image/png',body:fixturePhoto});
-      if(url.pathname==='/upload' && request.method()==='POST'){
-        photoUploads.push({headers:request.headers(),body:request.postDataBuffer()});
-        return route.fulfill({headers,json:{photo:{storageKey:'emulator-certification',url:'/photo?key=emulator-certification',contentType:'image/png'}}});
-      }
-      return route.abort();
+      if(!['/photo','/upload'].includes(url.pathname)) return route.abort();
+      const headers=await request.allHeaders();
+      const body=request.postDataBuffer();
+      if(request.method()==='POST') photoUploads.push({headers,body});
+      const result=await worker.dispatchFetch(url.href,{method:request.method(),headers,...(body?{body}:{})});
+      return route.fulfill({status:result.status,headers:Object.fromEntries(result.headers),body:Buffer.from(await result.arrayBuffer())});
     }
     if(url.origin===origin && /^\/[\w.-]+\.js$/.test(url.pathname)){
       try{return await route.fulfill({contentType:'application/javascript',body:await readFile(path.join(root,name))});}
       catch(e){if(e.code!=='ENOENT')throw e;}
     }
     if(url.hostname==='www.gstatic.com' && name.startsWith('firebase-')){
+      const token=createMockUserToken({sub:uid,iat:Math.floor(Date.now()/1000)},projectId);
       const body=name==='firebase-auth-compat.js'
-        ? 'firebase.auth=()=>({onAuthStateChanged:()=>{},currentUser:{uid:'+JSON.stringify(uid)+',getIdToken:async()=>"local-test-token"}});'
+        ? 'firebase.auth=()=>({onAuthStateChanged:()=>{},currentUser:{uid:'+JSON.stringify(uid)+',getIdToken:async()=>'+JSON.stringify(token)+'}});'
         : await readFile(path.join(firebaseDir,name));
       return route.fulfill({contentType:'application/javascript',body});
     }
@@ -68,7 +73,7 @@ async function openApp(browser,uid,clip){
   });
   context.on('page',page=>page.on('pageerror',e=>errorLog.push(e.message)));
   const page=await context.newPage();
-  await page.clock.setFixedTime(new Date('2026-12-11T17:00:00+09:00'));
+  await page.clock.setFixedTime(new Date(replyDate));
   await page.goto(origin+'/index.html');
   return page;
 }
@@ -104,6 +109,15 @@ async function main(){
   const rules=await readFile(path.join(root,'firestore.rules'),'utf8');
   const owner=rules.match(/request\.auth\.uid == '([^']+)'/)[1];
   const env=await initializeTestEnvironment({projectId,firestore:{host,port,rules:rules.replaceAll(owner,director)}});
+  const worker=new Miniflare({
+    modules:true,scriptPath:path.join(root,'worker/mnm-photo-api.js'),compatibilityDate:'2026-01-01',
+    r2Buckets:['PHOTOS'],bindings:{FIREBASE_PROJECT_ID:projectId},
+    outboundService:async request=>{
+      const url=new URL(request.url);
+      if(url.origin!=='https://firestore.googleapis.com' || !url.pathname.startsWith('/v1/projects/'+projectId+'/')) return new Response('External requests disabled',{status:503});
+      return fetch(origin+url.pathname,{headers:request.headers});
+    },
+  });
   let browser;
   try{
     await env.clearFirestore();
@@ -121,6 +135,7 @@ async function main(){
         db.doc('studentSessions/'+student).set({studentId:id,code:'SYNTH-A',pin:'1274'}),
         db.doc('studentCodes/SYNTH-A').set({studentId:id,status:'active'}),
         db.doc('studentPins/SYNTH-A').set({pin:'1274'}),
+        db.doc('fridaySupp/'+fridayKey).set({[id]:reservation,[other]:{needed:true,time:'17:30',note:'다른 학생 메모'}}),
         db.doc('classRecords/'+key).set({[id]:{...retained,videoAssignments:[old]},[other]:retained}),
         db.doc('classRecords/'+previous).set({[id]:{videoAssignments:[...Array.from({length:10},(_,i)=>({...old,title:'직전 과제 '+i}))]}}),
         db.doc('classRecords/'+archived).set({[id]:{...retained,videoAssignments:[pending]}}),
@@ -131,7 +146,7 @@ async function main(){
     const store=env.authenticatedContext(director).firestore();
     const studentStore=env.authenticatedContext(student).firestore();
     browser=await chromium.launch({executablePath:process.env.MNM_CHROMIUM||'/usr/bin/chromium',args:['--no-sandbox','--no-proxy-server']});
-    const page=await openApp(browser,director,clip);
+    const page=await openApp(browser,director,clip,worker);
     await page.evaluate(async previous=>{
       session={mode:'director'};
       const historical=await fsdb.doc('classRecords/'+previous).get();
@@ -161,7 +176,14 @@ async function main(){
     assert.deepEqual((await rows())[other],retained);
     console.log('PASS 실제 규칙에서 양쪽 기존 과제와 사진을 보존하며 차이 복구');
 
-    const studentPage=await openApp(browser,student,clip);
+    const studentPage=await openApp(browser,student,clip,worker);
+    await page.waitForFunction(classId=>currentSubState.videoFridayLoads?.[classId]?.ready,classId);
+    const projected=()=>store.doc('students/'+id).get().then(doc=>doc.data().videoFridayLessons);
+    assert.deepEqual(await projected(),{[fridayKey]:deadline});
+    assert.deepEqual((await store.doc('fridaySupp/'+fridayKey).get()).data()[id],reservation);
+    await assertFails(studentStore.doc('fridaySupp/'+fridayKey).get());
+    await assertFails(studentStore.doc('students/'+other).get());
+    console.log('PASS 기존 금요일 예약의 시간만 학생 본인에게 연결하고 원본 메모·타인 기록 보호');
     await show(studentPage,true);
     await studentPage.getByRole('link',{name:'기존 과제',exact:true}).waitFor();
     await studentPage.getByRole('link',{name:pending.title,exact:true}).waitFor();
@@ -178,16 +200,41 @@ async function main(){
 
     const link=studentPage.getByRole('link',{name:'새 영상 과제',exact:true});
     await link.waitFor();
-    await link.locator('..').getByText('마감 12/15(화) 16:30',{exact:false}).waitFor();
+    await link.locator('..').getByText('마감 12/11(금) 18:00',{exact:false}).waitFor();
     assert.equal(await link.locator('..').getByRole('checkbox',{name:'미인증'}).isDisabled(),true);
     assert.equal((await rows())[id].videoAssignments[2].assignedAt,'2026-12-11T08:00:00.000Z');
-    assert.deepEqual((await store.doc('students/'+id).get()).data(),existingStudent);
+    assert.deepEqual((await store.doc('students/'+id).get()).data(),{...existingStudent,videoFridayLessons:{[fridayKey]:deadline}});
     assert.equal((await store.collection('submissions').get()).size,0);
-    console.log('PASS 원장 저장 휴강·보강이 학생 마감에 반영되고 일반 숙제·경고에 쓰기 없음');
+    assert.equal((await rows())[id].videoAssignments[2].overdueAt,undefined);
+    await page.evaluate(async ({fridayKey,id})=>await updateFriday(fridayKey,id,'needed',false),{fridayKey,id});
+    assert.deepEqual(await projected(),{});
+    await show(studentPage,true);
+    await link.locator('..').getByText('마감 12/15(화) 16:30',{exact:false}).waitFor();
+    await page.evaluate(async ({fridayKey,id})=>await updateFriday(fridayKey,id,'needed',true),{fridayKey,id});
+    assert.deepEqual(await projected(),{[fridayKey]:deadline});
+    await show(studentPage,true);
+    await link.locator('..').getByText('마감 12/11(금) 18:00',{exact:false}).waitFor();
+    console.log('PASS 학생별 보강 취소·복원과 반 휴강·보강이 다음 수업 마감에 반영');
     const [popup]=await Promise.all([studentPage.waitForEvent('popup'),link.click()]);
     await popup.locator('video').evaluate(video=>video.play());
     await popup.waitForFunction(()=>document.querySelector('video')?.currentTime>0.15);
     await popup.close();
+    await page.clock.setFixedTime(new Date(deadline));
+    await studentPage.clock.setFixedTime(new Date(deadline));
+    await page.evaluate(()=>render());
+    await studentPage.evaluate(()=>render());
+    await card.getByText('기한 초과 이력 1건',{exact:true}).waitFor();
+    await link.locator('..').getByText('기한 초과 · 12/11(금) 18:00',{exact:false}).waitFor();
+    await assert.doesNotReject(async ()=>{
+      for(let i=0;i<20;i++){
+        if((await rows())[id].videoAssignments[2].overdueAt) return;
+        await new Promise(resolve=>setTimeout(resolve,100));
+      }
+      throw new Error('기한 초과 기록이 저장되지 않았습니다.');
+    });
+    assert.equal((await rows())[id].videoAssignments[2].overdueAt,'2026-12-11T09:00:00.000Z');
+    assert.equal((await studentStore.doc(copyPath).get()).data().rec.videoAssignments[2].overdueAt,'2026-12-11T09:00:00.000Z');
+    console.log('PASS 수업 시작 시각에 원장·학생 화면과 두 Firestore 기록에 기한 초과 반영');
     const input=studentPage.locator('input[type=file][onchange*="stageVideoPhotos"][onchange*=",2)"]');
     await input.setInputFiles({name:'notes.png',mimeType:'image/png',buffer:fixturePhoto});
     await studentPage.getByText('1장 선택됨',{exact:true}).waitFor();
@@ -196,8 +243,18 @@ async function main(){
     await studentPage.getByRole('button',{name:'사진 인증 제출',exact:true}).click();
     await studentPage.waitForFunction(({key,id})=>db.classRecords[key]?.[id]?.videoAssignments?.[2]?.done,{key,id});
     const after=(await rows())[id];
-    assert.equal(after.videoAssignments[2].photos[0].storageKey,'emulator-certification');
-    assert.equal(after.videoAssignments[2].certifiedAt,'2026-12-11T08:00:00.000Z');
+    const savedPhoto=after.videoAssignments[2].photos[0];
+    assert.match(savedPhoto.storageKey,/^mnm\/student-a\/general\//);
+    const storedPhoto=await (await worker.getR2Bucket('PHOTOS')).get(savedPhoto.storageKey);
+    assert.equal(storedPhoto.customMetadata.uploaderRole,'student');
+    assert.deepEqual(Buffer.from(await storedPhoto.arrayBuffer()),fixturePhoto);
+    assert.equal(after.videoAssignments[2].certifiedAt,'2026-12-11T09:00:00.000Z');
+    assert.equal(after.videoAssignments[2].overdueAt,'2026-12-11T09:00:00.000Z');
+    await link.locator('..').getByText('기한 후 인증 · 12/11(금) 18:00',{exact:true}).waitFor();
+    const directorAssignment=card.locator('[data-assigned-video]').filter({hasText:'새 영상 과제'});
+    await directorAssignment.getByText('기한 후 인증 · 12/11(금) 18:00',{exact:true}).waitFor();
+    await directorAssignment.locator('.vphoto img').waitFor();
+    assert.equal(await directorAssignment.getByRole('checkbox').isChecked(),true);
     assert.equal(photoUploads.length,1);
     assert.equal(photoUploads[0].headers['x-mnm-role'],'student');
     assert.ok(photoUploads[0].body.includes(Buffer.from('name="file"')));
@@ -211,11 +268,13 @@ async function main(){
     await studentPage.getByRole('link',{name:pending.title,exact:true}).waitFor();
     await studentPage.waitForFunction(({key,id})=>db.classRecords[key]?.[id]?.videoAssignments?.[2]?.done,{key,id});
     assert.deepEqual((await store.doc('classRecords/'+archived).get()).data()[id].videoAssignments,[pending]);
-    assert.deepEqual((await store.doc('students/'+id).get()).data(),existingStudent);
+    assert.deepEqual((await store.doc('students/'+id).get()).data(),{...existingStudent,videoFridayLessons:{[fridayKey]:deadline}});
+    assert.equal((await store.collection('submissions').get()).size,0);
     assert.deepEqual(errorLog,[]);
-    console.log('PASS 학생 목록 실시간 갱신·실제 영상 재생·필기 인증 양쪽 저장·새로고침 후 유지');
+    console.log('PASS 학생 영상 재생·필기 인증 양쪽 저장·원장 화면 즉시 갱신·새로고침 후 유지');
   }finally{
     await browser?.close();
+    await worker.dispose();
     await env.cleanup();
   }
 }

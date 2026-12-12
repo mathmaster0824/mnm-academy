@@ -67,6 +67,7 @@ module.exports = `(function(){
         const result=await fn({
           get:ref=>ref.get(),
           set:(ref,data,opts)=>{writes.push(()=>ref.set(data,opts));},
+          update:(ref,data)=>{writes.push(()=>ref.update(data));},
           delete:ref=>{writes.push(()=>ref.delete());},
         });
         for(const write of writes) await write();
