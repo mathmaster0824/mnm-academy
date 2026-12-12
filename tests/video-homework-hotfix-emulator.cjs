@@ -21,6 +21,7 @@ const old = {title:'기존 과제',url:origin+'/older-video',done:true,photos:[p
 const recovered = {title:'학생 사본의 과제',url:origin+'/mirrored-video',done:true,photos:[photo]};
 const current = {title:'새 영상 과제',url:origin+'/play-test-video',videoType:'개념',courseId:'course',unit:'단원'};
 const pending = {title:'지난달 미완료 과제',url:origin+'/archived-video',done:false};
+const otherTask = {...current,done:false};
 const fixturePhoto = Buffer.from(photo.url.split(',')[1], 'base64');
 const errorLog = [];
 const photoUploads = [];
@@ -92,7 +93,7 @@ async function show(page,studentMode){
       const snaps=await Promise.all(cols.map(col=>fsdb.collection(col).get()));
       cols.forEach((col,i)=>{db[col]=snaps[i].docs.map(doc=>({id:doc.id,...doc.data()}));});
       currentView='classes';
-      currentSubState={classId,classDate:date};
+      currentSubState={classId,classDate:date,_classDateLoaded:{[classId+'_'+date]:true}};
       await ensureClassDateData(classId,date,true);
     }
     render();
@@ -116,13 +117,14 @@ async function main(){
         db.doc('courses/course').set({name:'중1-1',steps:[]}),
         db.doc('videos/clip').set(current),
         db.doc('videos/old').set({...current,title:'제목이 바뀐 기존 과제',url:old.url}),
+        db.doc('videos/historical').set({...current,title:'지난달 영상 다시 선택',url:pending.url}),
         db.doc('students/'+id).set(existingStudent),
         db.doc('students/'+other).set({name:'검증 학생 B',grade:'중1',classId,status:'active'}),
         db.doc('studentSessions/'+student).set({studentId:id,code:'SYNTH-A',pin:'1274'}),
         db.doc('studentCodes/SYNTH-A').set({studentId:id,status:'active'}),
         db.doc('studentPins/SYNTH-A').set({pin:'1274'}),
         db.doc('classRecords/'+key).set({[id]:{...retained,videoAssignments:[old]},[other]:retained}),
-        db.doc('classRecords/'+previous).set({[id]:{videoAssignments:[...Array.from({length:10},(_,i)=>({...old,title:'직전 과제 '+i}))]}}),
+        db.doc('classRecords/'+previous).set({[id]:{videoAssignments:[...Array.from({length:10},(_,i)=>({...old,title:'직전 과제 '+i}))]},[other]:{videoAssignments:[otherTask]}}),
         db.doc('classRecords/'+archived).set({[id]:{...retained,videoAssignments:[pending]}}),
         db.doc('studentRecords/'+archived+'_'+id).set({studentId:id,date:archived.slice(-10),classId,classKey:archived,rec:{...retained,videoAssignments:[pending]}}),
         db.doc(copyPath).set({studentId:id,date,classId,classKey:key,rec:{...retained,videoAssignments:[recovered]}}),
@@ -143,6 +145,7 @@ async function main(){
     await card.locator('[data-assigned-video]').filter({hasText:pending.title}).getByText('미인증',{exact:true}).waitFor();
     assert.equal(await page.evaluate(key=>!!db.classRecords[key],archived),false);
     console.log('PASS 원장 화면은 한 달 지난 미완료 과제를 빨간 미인증과 합계에 포함');
+    await page.waitForFunction(()=>!['idle','loading'].includes(yjPool.state));
     await page.getByText('동영상 과제 수업 일정',{exact:true}).click();
     await page.locator('input[name=time]').fill('17:30');
     await page.locator('textarea[name=breaks]').fill('2026-12-14');
@@ -212,8 +215,96 @@ async function main(){
     await studentPage.waitForFunction(({key,id})=>db.classRecords[key]?.[id]?.videoAssignments?.[2]?.done,{key,id});
     assert.deepEqual((await store.doc('classRecords/'+archived).get()).data()[id].videoAssignments,[pending]);
     assert.deepEqual((await store.doc('students/'+id).get()).data(),existingStudent);
-    assert.deepEqual(errorLog,[]);
     console.log('PASS 학생 목록 실시간 갱신·실제 영상 재생·필기 인증 양쪽 저장·새로고침 후 유지');
+
+    // 같은 화면에서 원장에게는 미인증 삭제 버튼만 표시한다.
+    await show(page,false);
+    const picker=card.locator('.vid-add-btn').locator('..');
+    const modal=page.locator('#modalBg');
+    const okay=modal.getByRole('button',{name:'확인',exact:true});
+    const cancel=modal.getByRole('button',{name:'취소',exact:true});
+    const archiveDelete=card.getByRole('button',{name:pending.title+' 과제 삭제',exact:true});
+    const allowReview=picker.getByRole('button',{name:'선택한 중복 영상 복습으로 재배정',exact:true});
+    const assigned=card.locator('[data-assigned-videos]');
+    const reviewRow=assigned.locator('[data-assigned-video]').filter({hasText:'복습 재배정'});
+    const allVideoLinks=studentPage.getByRole('link',{name:current.title,exact:true});
+    assert.equal(await card.getByRole('button',{name:current.title+' 과제 삭제',exact:true}).count(),0);
+    assert.equal(await studentPage.getByRole('button',{name:/과제 삭제$/}).count(),0);
+    const staleChoice=picker.getByRole('checkbox',{name:'지난달 영상 다시 선택',exact:true});
+    await staleChoice.check();
+    await picker.getByRole('button',{name:'선택한 영상 1개 과제로 추가',exact:true}).click();
+    await picker.getByRole('status').getByText('과제 0건을 추가했습니다. 이미 부여된 1건은 유지했습니다.').waitFor();
+    assert.deepEqual((await rows())[id],after);
+    await staleChoice.uncheck();
+    console.log('PASS 과거 날짜의 동일 링크를 중복으로 안내하고 학생·인증 과제에는 삭제 버튼 미노출');
+
+    const repeatChoice=picker.getByRole('checkbox',{name:current.title,exact:true});
+    async function openReview(){
+      await repeatChoice.check();
+      await picker.getByRole('button',{name:'선택한 영상 1개 과제로 추가',exact:true}).click();
+      await allowReview.click();
+      await modal.getByText('복습 과제를 다시 배정할까요?',{exact:true}).waitFor();
+    }
+    await openReview();
+    await cancel.click();
+    assert.deepEqual((await rows())[id],after);
+    await allowReview.click();
+    await okay.click();
+    await reviewRow.waitFor();
+    await studentPage.waitForFunction(title=>[...document.querySelectorAll('a.link')].filter(a=>a.textContent===title).length===2,current.title);
+    const review=(await rows())[id].videoAssignments[3];
+    assert.equal(review.review,true);
+    assert.notEqual(review.assignmentId,after.videoAssignments[2].assignmentId);
+    assert.equal(review.photos,undefined);
+    assert.deepEqual((await rows())[id].videoAssignments.slice(0,3),after.videoAssignments);
+    console.log('PASS 확인한 복습 배정에 별도 ID를 부여하고 원래 인증 사진과 기록을 유지');
+
+    await reviewRow.getByRole('button',{name:current.title+' 과제 삭제',exact:true}).click();
+    const reviewInput=studentPage.locator('input[type=file][onchange*="stageVideoPhotos"][onchange*=",3)"]');
+    await reviewInput.setInputFiles({name:'review-notes.png',mimeType:'image/png',buffer:fixturePhoto});
+    await studentPage.getByRole('button',{name:'사진 인증 제출',exact:true}).click();
+    await studentPage.waitForFunction(({key,id})=>db.classRecords[key]?.[id]?.videoAssignments?.[3]?.done,{key,id});
+    await okay.click();
+    await assigned.getByRole('status').getByText('인증 또는 학습 기록이 있어 이 과제를 보존했습니다.').waitFor();
+    assert.ok((await rows())[id].videoAssignments[3].photos.length);
+    assert.equal(await reviewRow.getByRole('button',{name:current.title+' 과제 삭제',exact:true}).count(),0);
+    console.log('PASS 확인창이 열린 동안 제출된 인증도 삭제 트랜잭션에서 보호');
+
+    const certifiedRecords=(await rows())[id].videoAssignments;
+    await openReview();
+    await okay.click();
+    await studentPage.waitForFunction(title=>[...document.querySelectorAll('a.link')].filter(a=>a.textContent===title).length===3,current.title);
+    await reviewRow.getByRole('button',{name:current.title+' 과제 삭제',exact:true}).click();
+    await okay.click();
+    await studentPage.waitForFunction(title=>[...document.querySelectorAll('a.link')].filter(a=>a.textContent===title).length===2,current.title);
+    assert.deepEqual((await rows())[id].videoAssignments,certifiedRecords);
+    assert.deepEqual((await studentStore.doc(copyPath).get()).data().rec.videoAssignments,certifiedRecords);
+    console.log('PASS 같은 제목과 주소의 당일 복습 중 선택한 미인증 과제만 삭제');
+
+    await archiveDelete.click();
+    await modal.getByText(pending.title+' 과제를 검증 학생 A의 과제 목록에서 삭제합니다.',{exact:true}).waitFor();
+    await cancel.click();
+    await studentPage.getByRole('link',{name:pending.title,exact:true}).waitFor();
+    assert.deepEqual((await store.doc('classRecords/'+archived).get()).data()[id].videoAssignments,[pending]);
+    await archiveDelete.click();
+    await okay.click();
+    await assigned.getByRole('status').getByText('동영상 과제 1건을 삭제했습니다.').waitFor();
+    await archiveDelete.waitFor({state:'detached'});
+    await studentPage.getByRole('link',{name:pending.title,exact:true}).waitFor({state:'detached'});
+    assert.deepEqual((await store.doc('classRecords/'+archived).get()).data()[id],{...retained,videoAssignments:[]});
+    assert.deepEqual((await store.doc('studentRecords/'+archived+'_'+id).get()).data().rec,{...retained,videoAssignments:[]});
+    await page.evaluate(archived=>syncStudentRecordsForClassKey(archived),archived);
+    await studentPage.reload();
+    await show(studentPage,true);
+    await allVideoLinks.first().waitFor();
+    assert.equal(await studentPage.getByRole('link',{name:pending.title,exact:true}).count(),0);
+    assert.equal(await allVideoLinks.count(),2);
+    assert.deepEqual((await store.doc('classRecords/'+previous).get()).data()[other].videoAssignments,[otherTask]);
+    assert.equal((await store.doc('videos/historical').get()).data().url,pending.url);
+    assert.deepEqual((await store.doc('videos/clip').get()).data(),current);
+    assert.deepEqual((await rows())[id].videoAssignments.slice(0,3),after.videoAssignments);
+    assert.deepEqual(errorLog,[]);
+    console.log('PASS 삭제 취소와 개별 삭제·학생 즉시 반영·새로고침 및 사본 동기화 후 보존');
   }finally{
     await browser?.close();
     await env.cleanup();
