@@ -635,13 +635,13 @@ function mergeFridaySuppData(preferred,legacy){
   Object.entries(preferred||{}).forEach(([stuId,value])=>{ if(value&&typeof value==='object') merged[stuId]={...(merged[stuId]||{}),...value}; });
   return merged;
 }
-async function readFridaySuppWeek(clsId,weekStart){
+async function readFridaySuppWeek(clsId,weekStart,read=ref=>ref.get({source:'server'})){
   const currentKey=clsId+'_'+weekStart;
   // 예전 일요일 키 기록도 읽기만 해서 현재 주 보강에 합쳐 보여준다. 원본/Firestore 문서는 옮기거나 지우지 않는다.
   const legacyKey=clsId+'_'+shiftISODate(weekStart,-1);
   const [currentDoc,legacyDoc]=await Promise.all([
-    fsdb.collection('fridaySupp').doc(currentKey).get({source:'server'}),
-    fsdb.collection('fridaySupp').doc(legacyKey).get({source:'server'})
+    read(fsdb.collection('fridaySupp').doc(currentKey)),
+    read(fsdb.collection('fridaySupp').doc(legacyKey))
   ]);
   const current=currentDoc.exists?currentDoc.data():{};
   const legacy=legacyDoc.exists?legacyDoc.data():{};
@@ -1346,6 +1346,7 @@ function buildNav(){
 function clearViewListeners(){
   viewUnsubscribers.forEach(u=>{ try{ u(); }catch(e){} });
   viewUnsubscribers=[];
+  watchVisibleVideoRecords([]);
 }
 function attachDirectorViewListeners(v){
   clearViewListeners();
@@ -2988,12 +2989,17 @@ function videoClassStartTime(cls){
   if(hour<1 || hour>23) return '';
   return String(hour<12?hour+12:hour).padStart(2,'0')+':'+label[2];
 }
-function nextVideoLessonAt(cls,assignedAt){
+function nextVideoLessonAt(cls,assignedAt,student){
   if(!cls || !Number.isFinite(assignedAt)) return null;
   const schedule=cls.videoLessonSchedule||{};
   const extras=(schedule.extras||[]).filter(lesson=>validVideoLessonDate(lesson.date) && VIDEO_LESSON_TIME.test(lesson.time));
   const toTime=(date,time)=>Date.parse(date+'T'+time+':00+09:00');
   const extraTimes=extras.map(lesson=>toTime(lesson.date,lesson.time)).filter(time=>time>assignedAt);
+  Object.entries(student?.videoFridayLessons||{}).forEach(([key,when])=>{
+    if(key.slice(0,-11)!==cls.id) return;
+    const at=Date.parse(when);
+    if(at>assignedAt) extraTimes.push(at);
+  });
   const extraAt=extraTimes.length?Math.min(...extraTimes):null;
   const regularTime=videoClassStartTime(cls);
   if(!regularTime || !['mon-wed','tue-thu'].includes(cls.dayGroup)) return extraAt;
@@ -3011,19 +3017,46 @@ function nextVideoLessonAt(cls,assignedAt){
   }
   return extraAt;
 }
-function videoHomeworkDeadline(v,key,now=Date.now()){
+function videoHomeworkDeadlineAt(v,key,stuId){
   const recorded=Date.parse(v.assignedAt);
   // 이전 과제에 배정 시각이 없으면 원본 수업일이 끝난 뒤의 첫 수업을 사용한다.
-  const at=nextVideoLessonAt(classById(key.slice(0,-11)),Number.isFinite(recorded)?recorded:Date.parse(key.slice(-10)+'T23:59:59+09:00'));
-  if(at===null) return '다음 수업시간 확인 필요';
+  const anchor=Number.isFinite(recorded)?recorded:Date.parse(key.slice(-10)+'T23:59:59+09:00');
+  return nextVideoLessonAt(classById(key.slice(0,-11)),anchor,studentById(stuId));
+}
+function videoOverdueAt(v,due,now){
+  if(Number.isFinite(Date.parse(v.overdueAt))) return v.overdueAt;
+  // 배정 시각이 없는 구형 기록과 시각 증거가 없는 구형 완료 기록은 소급 확정하지 않는다.
+  if(due===null || !Number.isFinite(Date.parse(v.assignedAt))) return '';
+  const certified=Date.parse(v.certifiedAt);
+  const exceeded=v.done ? Number.isFinite(certified) && certified>=due : now>=due;
+  return exceeded?new Date(due).toISOString():'';
+}
+function videoHomeworkDeadline(v,key,now=Date.now(),stuId){
+  const due=videoHomeworkDeadlineAt(v,key,stuId);
+  const overdueAt=videoOverdueAt(v,due,now);
+  const at=overdueAt?Date.parse(overdueAt):due;
+  if(at===null) return v.done?'':'다음 수업시간 확인 필요';
+  if(v.done && !overdueAt) return '';
   const day=videoKoreaDate(at);
   const time=new Date(at+9*60*60*1000).toISOString().slice(11,16);
-  return `${now>=at?'마감 지남 · ':'마감 '}${fmtDate(day)} ${time}`;
+  return `${overdueAt?(v.done?'기한 후 인증 · ':'기한 초과 · '):now>=at?'기한 확인 필요 · ':'마감 '}${fmtDate(day)} ${time}`;
 }
+function renderVideoDeadline(v,key,stuId,prefix=''){
+  const label=videoHomeworkDeadline(v,key,Date.now(),stuId);
+  if(!label) return '';
+  const at=videoHomeworkDeadlineAt(v,key,stuId);
+  return ` <span data-video-deadline="${label.startsWith('마감 ')?at:''}" style="color:#6b6858;font-size:11px;">${prefix}${label}</span>`;
+}
+setInterval(()=>{
+  if(document.visibilityState==='hidden' || !session || !['classes','studentHomework'].includes(currentView)) return;
+  const now=Date.now();
+  if([...document.querySelectorAll('[data-video-deadline]')].some(el=>el.dataset.videoDeadline && Number(el.dataset.videoDeadline)<=now)) scheduleRender();
+},15000);
 function renderVideoLessonSchedule(cls){
   const schedule=cls.videoLessonSchedule||{};
   return `<details${currentSubState.videoScheduleSaved===cls.id?' open':''} style="margin-top:10px;">
     <summary>동영상 과제 수업 일정</summary>
+    <p style="font-size:12px;margin:6px 0;">반의 정규 요일과 학생별 금요일 보강 예약을 사용합니다. 휴강·방학과 반 전체 일정 변경을 아래에 입력하세요.</p>
     <form class="class-field" onsubmit="saveVideoLessonSchedule(event,'${cls.id}')" style="margin-top:8px;max-width:440px;">
       <label>정규 수업 시작 <input type="time" name="time" value="${escapeHtml(videoClassStartTime(cls))}"></label>
       <label>휴강·방학 (줄마다 YYYY-MM-DD 또는 YYYY-MM-DD ~ YYYY-MM-DD)
@@ -3088,12 +3121,17 @@ function renderClassDetail(cls){
     setTimeout(()=>ensureClassDateData(cls.id,date,true),0);
   }
   const videoHistory = ensureVideoHomeworkArchive(cls.id);
+  const fridayCalendar = ensureVideoFridayCalendar(cls.id);
+  if(!videoHistory.loading && !videoHistory.error && fridayCalendar.ready) recordClassVideoDeadlines(cls);
   const dayGroupLabel = cls.dayGroup==='mon-wed' ? '월수반' : '화목반';
   const students = (cls.studentIds||[]).map(studentById).filter(Boolean);
   const bulkTrack=bulkTrackDraft(cls.id);
   const {presets,bundles}=selectedBulkTrackBundle(cls.id);
   const key = cls.id+'_'+date;
   const rec = db.classRecords[key] || {};
+  const visibleVideoKeys=new Set([key]);
+  students.forEach(student=>previousVideoAssignments(student.id,date).forEach(item=>visibleVideoKeys.add(item.key)));
+  watchVisibleVideoRecords(visibleVideoKeys);
   const unassigned = db.students.filter(s=>!(cls.studentIds||[]).includes(s.id) && s.status!=='withdrawn');
 
   currentSubState._attSeeded = currentSubState._attSeeded || {};
@@ -3134,6 +3172,7 @@ function renderClassDetail(cls){
     </div>
     ${renderClassVideoCheck(key)}
     ${renderVideoLessonSchedule(cls)}
+    ${fridayCalendar.error?`<div role="status" style="font-size:12px;color:var(--red);">금요일 보강 일정을 반영하지 못했어요. <button type="button" class="btn sm outline" onclick="delete currentSubState.videoFridayLoads['${cls.id}']; render();">일정 다시 확인</button></div>`:''}
     ${videoHistory.error?`<div role="status" style="font-size:12px;color:var(--red);margin-top:8px;">이전 동영상 과제를 불러오지 못했어요. <button type="button" class="btn sm outline" onclick="delete currentSubState.videoHistoryLoads['${cls.id}']; render();">다시 불러오기</button></div>`:videoHistory.loading?'<div role="status" style="font-size:12px;margin-top:8px;">이전 미완료 동영상 과제를 확인 중이에요.</div>':''}
   </div>
 
@@ -4243,12 +4282,84 @@ function renderFridaySupp(cls,date){
     }).join('')}
   </table>`;
 }
+// 학생에게 기존 보강 예약의 날짜·시간만 전달한다. 보강 메모와 다른 학생 정보는 원장 전용이다.
+function videoFridayProjection(doc,key,reservation){
+  const time=reservation?.time;
+  const date=shiftISODate(key.slice(-10),4);
+  const at=reservation?.needed && VIDEO_LESSON_TIME.test(time) ? date+'T'+time+':00+09:00' : '';
+  const schedule=doc.data()?.videoFridayLessons||{};
+  if(!doc.exists || (schedule[key]||'')===at) return null;
+  const next={...schedule};
+  if(at) next[key]=at;
+  else delete next[key];
+  return next;
+}
+function updateLocalVideoFriday(stuId,schedule){
+  const student=studentById(stuId);
+  if(student && schedule) student.videoFridayLessons=schedule;
+}
+async function syncVideoFridayWeek(clsId,week){
+  const updates=await fsdb.runTransaction(async tx=>{
+    const {key,data}=await readFridaySuppWeek(clsId,week,ref=>tx.get(ref));
+    const refs=Object.keys(data).map(id=>fsdb.collection('students').doc(id));
+    const docs=await Promise.all(refs.map(ref=>tx.get(ref)));
+    const updates=[];
+    docs.forEach((doc,i)=>{
+      const schedule=videoFridayProjection(doc,key,data[doc.id]);
+      if(!schedule) return;
+      tx.update(refs[i],{videoFridayLessons:schedule});
+      updates.push([doc.id,schedule]);
+    });
+    return updates;
+  });
+  updates.forEach(([id,schedule])=>updateLocalVideoFriday(id,schedule));
+}
+function ensureVideoFridayCalendar(clsId){
+  const state=currentSubState, role=session;
+  const loads=state.videoFridayLoads||=Object.create(null);
+  if(loads[clsId]) return loads[clsId];
+  const status=loads[clsId]={ready:false,error:false};
+  // 현재·직전 주와 이후 예약은 기존 문서에서 읽어 최초 한 번 연결한다.
+  const start=shiftISODate(weekStartISO(academicTodayISO()),-8);
+  idRecentRangeQuery('fridaySupp',clsId+'_',start).get({source:'server'}).then(async snap=>{
+    if(session!==role || currentSubState!==state) return;
+    const weeks=new Set();
+    for(const doc of snap.docs){
+      if(doc.id.slice(0,-11)!==clsId) continue;
+      const date=doc.id.slice(-10);
+      if(!validVideoLessonDate(date)) continue;
+      const dow=new Date(date+'T12:00:00').getDay();
+      if(dow===0 || dow===1) weeks.add(dow===0?shiftISODate(date,1):date);
+    }
+    for(const week of weeks) await syncVideoFridayWeek(clsId,week);
+    status.ready=true;
+  }).catch(e=>{
+    status.error=true;
+    console.warn('[영상 과제 보강 일정]',e?.code||e);
+  }).finally(()=>{
+    if(session===role && currentSubState===state) scheduleRender();
+  });
+  return status;
+}
 async function updateFriday(key,stuId,field,val){
-  const byStudent=db.fridaySupp[key]||{};
-  const updatedStudent={...(byStudent[stuId]||{}),[field]:val};
-  const ok=await fsSet('fridaySupp', key, {[stuId]:updatedStudent});
-  if(!ok) return false;
-  db.fridaySupp[key]={...byStudent,[stuId]:updatedStudent};
+  let updatedStudent,schedule;
+  try{
+    ({updatedStudent,schedule}=await fsdb.runTransaction(async tx=>{
+      const user=fsdb.collection('students').doc(stuId);
+      const [week,doc]=await Promise.all([readFridaySuppWeek(key.slice(0,-11),key.slice(-10),ref=>tx.get(ref)),tx.get(user)]);
+      const updatedStudent={...week.data[stuId],[field]:val};
+      const schedule=videoFridayProjection(doc,key,updatedStudent);
+      tx.set(fsdb.collection('fridaySupp').doc(key),{[stuId]:updatedStudent},{merge:true});
+      if(schedule) tx.update(user,{videoFridayLessons:schedule});
+      return {updatedStudent,schedule};
+    }));
+  }catch(e){
+    console.warn('[금요일 보강 저장]',e?.code||e);
+    alert('보강 예약을 저장하지 못했어요. 다시 시도해주세요.');
+    return false;
+  }
+  updateLocalVideoFriday(stuId,schedule);
+  db.fridaySupp[key]={...db.fridaySupp[key],[stuId]:updatedStudent};
   if(currentView==='dashboard'||currentView==='fridaySupp') scheduleRender();
   return true;
 }
@@ -4265,7 +4376,7 @@ async function addFridayFromDashboard(){
   const stuId = document.getElementById('fridayAddStudent').value;
   if(!clsId || !stuId){ alert('반과 학생을 모두 선택해주세요.'); return; }
   const key = clsId+'_'+weekStartISO(todayISO());
-  await fsSet('fridaySupp', key, {[stuId]: {needed:true}});
+  if(!await updateFriday(key,stuId,'needed',true)) return;
   document.getElementById('fridayAddClass').value = '';
   document.getElementById('fridayAddStudent').innerHTML = '<option value="">학생 선택 (반 먼저)</option>';
 }
@@ -6129,12 +6240,63 @@ const VIDEO_PHOTO_MAX=10;
 function videoAssignmentsAt(key,stuId){
   return db.classRecords[key]?.[stuId]?.videoAssignments ?? videoHomeworkArchive.get(key)?.[stuId] ?? [];
 }
+const videoRecordWatches=new Map();
+function watchVisibleVideoRecords(keys){
+  const wanted=new Set(keys);
+  for(const [key,stop] of videoRecordWatches){
+    if(wanted.has(key)) continue;
+    stop();
+    videoRecordWatches.delete(key);
+  }
+  const role=session;
+  if(role?.mode!=='director') return;
+  for(const key of wanted){
+    if(videoRecordWatches.has(key)) continue;
+    const stop=fsdb.collection('classRecords').doc(key).onSnapshot({includeMetadataChanges:true},doc=>{
+      if(session!==role || !videoRecordWatches.has(key) || doc.metadata?.fromCache || doc.metadata?.hasPendingWrites) return;
+      const next=Object.fromEntries(Object.entries(doc.data()||{}).filter(([,row])=>row?.videoAssignments?.length).map(([id,row])=>[id,row.videoAssignments]));
+      const archive=videoHomeworkArchive.get(key)||{};
+      const rows=db.classRecords[key]||{};
+      let changed=false;
+      for(const id of new Set([...Object.keys(next),...Object.keys(archive),...Object.keys(rows)])){
+        if(srSame(videoAssignmentsAt(key,id),next[id]||[])) continue;
+        if(rows[id]) rows[id].videoAssignments=next[id]||[];
+        changed=true;
+      }
+      videoHomeworkArchive.set(key,next);
+      if(changed) scheduleRender();
+    },e=>console.warn('[반 영상 과제 실시간 확인]',e?.code||e));
+    videoRecordWatches.set(key,stop);
+  }
+}
 function storedVideoAssignments(stuId){
   const keys=new Set([...Object.keys(db.classRecords),...videoHomeworkArchive.keys()]);
   return [...keys].flatMap(key=>{
     const date=key.slice(-10);
     return validVideoLessonDate(date)?videoAssignmentsAt(key,stuId).map((v,idx)=>({key,date,idx,v})):[];
   }).sort((a,b)=>b.date.localeCompare(a.date)||a.idx-b.idx);
+}
+const videoDeadlineWrites=new Set();
+function recordClassVideoDeadlines(cls){
+  if(session?.mode!=='director') return;
+  const now=Date.now();
+  for(const stuId of cls.studentIds||[]){
+    const keys=new Set(storedVideoAssignments(stuId).filter(({key,v})=>
+      key.slice(0,-11)===cls.id && !v.overdueAt && videoOverdueAt(v,videoHomeworkDeadlineAt(v,key,stuId),now)
+    ).map(({key})=>key));
+    for(const key of keys){
+      const saveKey=key+'|'+stuId;
+      if(videoDeadlineWrites.has(saveKey)) continue;
+      videoDeadlineWrites.add(saveKey);
+      saveVideoAssignments(key,stuId,items=>{
+        items.forEach((v,idx)=>{
+          if(v.overdueAt) return;
+          const overdueAt=videoOverdueAt(v,videoHomeworkDeadlineAt(v,key,stuId),now);
+          if(overdueAt) items[idx]={...v,overdueAt};
+        });
+      }).catch(e=>console.warn('[영상 과제 기한 초과 기록]',e?.code||e)).finally(()=>videoDeadlineWrites.delete(saveKey));
+    }
+  }
 }
 // 반을 열 때만 원본의 지난 동영상 필드를 읽는다. 일반 숙제와 출석 기록은 적재하지 않는다.
 function ensureVideoHomeworkArchive(clsId){
@@ -6162,14 +6324,19 @@ function ensureVideoHomeworkArchive(clsId){
 }
 function previousVideoAssignments(stuId,date,days=7){
   const from=addDaysISO(date,-days);
-  return storedVideoAssignments(stuId).filter(item=>item.date<date && (item.date>=from || !item.v.done));
+  return storedVideoAssignments(stuId).filter(({date:assigned,v})=>assigned<date && videoAssignmentVisible(v,assigned,from));
+}
+function videoAssignmentVisible(v,date,from){
+  const certifiedAt=Date.parse(v.certifiedAt);
+  return !v.done || date>=from || (Number.isFinite(certifiedAt) && videoKoreaDate(certifiedAt)>=from);
 }
 function renderAssignedVideoAssignments(stuId,selectedDate,canToggle,items){
+  const late=items.filter(({v,key})=>videoOverdueAt(v,videoHomeworkDeadlineAt(v,key,stuId),Date.now())).length;
   return `<div data-assigned-videos style="margin-top:8px;">
-    <div style="font-size:11px;font-weight:800;">부여한 과제</div>
+    <div style="font-size:11px;font-weight:800;">부여한 과제${late?` <span class="badge yellow">기한 초과 이력 ${late}건</span>`:''}</div>
     ${items.length ? items.map(({v,key,idx,date})=>`<div data-assigned-video="${key}|${idx}" style="font-size:11px;margin-top:4px;">
       <label${v.done?'':' style="color:#c94236;"'}>${canToggle?`<input type="checkbox" ${v.done?'checked':''} onchange="toggleVideoDoneByKey('${key}','${stuId}',${idx},this.checked)"> `:(v.done?'✓ ':'○ ')}<span>${escapeHtml(v.title||'')}</span>${date!==selectedDate?` <time datetime="${date}" style="color:#6b6858;">${fmtDate(date)}</time>`:''}${v.done?'':' <strong>미인증</strong>'}</label>
-      ${v.done?'':` <span style="color:#6b6858;">${videoHomeworkDeadline(v,key)}</span>`}
+      ${renderVideoDeadline(v,key,stuId)}
       ${v.photos?.length?` <span style="color:#4a7fd6;">📷${v.photos.length}</span>`:''}
       ${videoPhotoBlock(v,key,stuId,idx,false)}
     </div>`).join('') : '<div style="font-size:11px;color:#8a8674;">표시할 동영상 과제가 없어요.</div>'}
@@ -12454,10 +12621,7 @@ function renderStudentHomeworkPage(){
   const s = studentById(stuId);
   if(!s) return `<div class="empty">학생 정보를 찾을 수 없어요.</div>`;
   const recentStart=addDaysISO(academicTodayISO(),-7);
-  const videoAssignFlat=storedVideoAssignments(stuId).filter(({v,date})=>{
-    const certifiedAt=Date.parse(v.certifiedAt);
-    return !v.done || date>=recentStart || (Number.isFinite(certifiedAt) && videoKoreaDate(certifiedAt)>=recentStart);
-  });
+  const videoAssignFlat=storedVideoAssignments(stuId).filter(({v,date})=>videoAssignmentVisible(v,date,recentStart));
 
   return `
     <div class="card">
@@ -12473,7 +12637,7 @@ function renderStudentHomeworkPage(){
       <h3 style="margin-top:0;">개념동영상학습</h3>
       ${videoAssignFlat.length ? videoAssignFlat.map(({v,key,date,idx})=>`<div class="row" style="padding:7px 0;border-bottom:1px solid var(--line);">
         <input type="checkbox" ${v.done?'checked':''} disabled aria-label="${v.done?'인증 완료':'미인증'}">
-        <a class="link" href="${escapeHtml(v.url||'')}" target="_blank" rel="noopener">${escapeHtml(v.title||'')}</a><span style="color:#9c9880;font-size:11px;">(${fmtDate(date)})</span>${v.done?'':`<span style="color:#D65A4A;font-size:11px;">필기 사진 첨부 후 인증 제출 · ${videoHomeworkDeadline(v,key)}</span>`}
+        <a class="link" href="${escapeHtml(v.url||'')}" target="_blank" rel="noopener">${escapeHtml(v.title||'')}</a><span style="color:#9c9880;font-size:11px;">(${fmtDate(date)})</span>${renderVideoDeadline(v,key,stuId,v.done?'':'필기 사진 첨부 후 인증 제출 · ')}
       </div>${videoPhotoBlock(v,key,stuId,idx,true)}`).join('') : `<div class="empty">부여된 영상 과제가 없어요.</div>`}
     </div>
 

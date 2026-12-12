@@ -97,7 +97,10 @@ const results = []; const check = (n, ok, d) => { results.push(ok); console.log(
       ['방학 중 등록한 실제 보강을 다음 수업으로 사용',nextVideoLessonAt(moved,assignedAt)===at('2026-11-06','15:00')],
       ['공식 변경 시간이 지난 뒤 그날 정규 시간을 다시 적용하지 않음',nextVideoLessonAt({...monWed,videoLessonSchedule:{extras:[{date:'2026-11-02',time:'15:00'}]}},assignedAt)===at('2026-11-04','17:30')],
       ['수업 시간이 확인되지 않으면 임의로 마감하지 않음',nextVideoLessonAt({name:'별도시간',dayGroup:'mon-wed'},assignedAt)===null],
-      ['마감 안내는 한국시간 수업 시작에서 전환',videoHomeworkDeadline({assignedAt:new Date(assignedAt).toISOString()},'cls_x_2026-11-02',at('2026-11-02','17:29')).startsWith('마감 11/2') && videoHomeworkDeadline({assignedAt:new Date(assignedAt).toISOString()},'cls_x_2026-11-02',at('2026-11-02','17:30')).startsWith('마감 지남')],
+      ['마감 안내는 한국시간 수업 시작에서 전환',videoHomeworkDeadline({assignedAt:new Date(assignedAt).toISOString()},'cls_x_2026-11-02',at('2026-11-02','17:29')).startsWith('마감 11/2') && videoHomeworkDeadline({assignedAt:new Date(assignedAt).toISOString()},'cls_x_2026-11-02',at('2026-11-02','17:30')).startsWith('기한 초과')],
+      ['기존 과제의 배정 시각이 없으면 기한 초과를 소급 확정하지 않음',videoOverdueAt({done:false},at('2026-11-04','17:30'),at('2026-11-16','16:00'))===''],
+      ['기한 전에 인증한 과제는 늦게 조회해도 기한 초과로 기록하지 않음',videoOverdueAt({assignedAt:new Date(assignedAt).toISOString(),done:true,certifiedAt:'2026-11-04T08:29:00Z'},at('2026-11-04','17:30'),at('2026-11-16','16:00'))===''],
+      ['기록한 기한 초과 시점은 일정 변경이나 인증 후에도 보존',videoOverdueAt({overdueAt:'2026-11-04T08:30:00Z',done:true},at('2026-11-16','16:00'),at('2026-11-16','15:00'))==='2026-11-04T08:30:00Z'],
     ];
   });
   deadlines.forEach(([name, ok]) => check(name, ok));
