@@ -158,6 +158,11 @@
     return {id, typeIds, prompt:row.problemText, source:'repository', sourceRef:id};
   }
 
+  function isVerifiedAnswer(key) {
+    return key?.verification==='director-confirmed-v1' && Boolean(key.verifiedAt) &&
+      [key.answer,...array(key.acceptedAnswers)].some(answer=>typeof answer==='string'&&Boolean(answer.trim()));
+  }
+
   function homeworkAttempts(studentId,submissions,assignments,problems,catalog) {
     const records=byId(catalog.records);
     return submissions.flatMap(submission=>{
@@ -298,6 +303,21 @@
     const slots = requests.flatMap(({typeId,count}) =>
       Array.from({length:count}, () => ({typeId, choices:pool.filter(p=>p.typeIds.includes(typeId))
         .map(problem=>({problem, key:normalizedPrompt(problem.prompt)}))})));
+    matchSlots(slots);
+    const shortages = requests.flatMap(({typeId,count}) => {
+      const available = slots.filter(slot=>slot.typeId===typeId && slot.problem).length;
+      return available < count ? [{typeId, requested:count, available}] : [];
+    });
+    const items = slots.filter(slot=>slot.problem).map(({problem,typeId}) => {
+      const type = index.get(typeId);
+      return {problemId:problem.id, typeId, typeName:type.name, stage:type.stage, courseId:type.courseId,
+        skillIds:[...new Set([...type.skillIds,...type.coreSkillIds,...type.supportSkillIds])],
+        bookmarkAreaIds:type.bookmarkAreaIds, prompt:problem.prompt, problemSource:problem.source, problemSourceId:problem.sourceRef};
+    });
+    return {items, shortages};
+  }
+
+  function matchSlots(slots) {
     const owners = new Map();
     function assign(slot, seen) {
       for (const {problem,key} of slot.choices) {
@@ -312,17 +332,6 @@
       return false;
     }
     for (const slot of slots) assign(slot,new Set());
-    const shortages = requests.flatMap(({typeId,count}) => {
-      const available = slots.filter(slot=>slot.typeId===typeId && slot.problem).length;
-      return available < count ? [{typeId, requested:count, available}] : [];
-    });
-    const items = slots.filter(slot=>slot.problem).map(({problem,typeId}) => {
-      const type = index.get(typeId);
-      return {problemId:problem.id, typeId, typeName:type.name, stage:type.stage, courseId:type.courseId,
-        skillIds:[...new Set([...type.skillIds,...type.coreSkillIds,...type.supportSkillIds])],
-        bookmarkAreaIds:type.bookmarkAreaIds, prompt:problem.prompt, problemSource:problem.source, problemSourceId:problem.sourceRef};
-    });
-    return {items, shortages};
   }
 
   function makeAttempt({id, sheet, item, kind, outcome, help, related, confirmedSimilar, attempts}) {
@@ -349,8 +358,8 @@
   }
 
   const api = {stages, signals, kinds, outcomes, validId, resolveId, digest, readApproved, catalogChunks, signalFor, prerequisites,
-    representative, repositoryProblem, homeworkAttempts, worksheetEvidence, gradingEvidence, evidenceSummary, evidenceTime,
-    monthlyEvidence, makeWorksheet, makeAttempt};
+    representative, repositoryProblem, isVerifiedAnswer, homeworkAttempts, worksheetEvidence, gradingEvidence, evidenceSummary, evidenceTime,
+    monthlyEvidence, makeWorksheet, matchSlots, makeAttempt};
   if (typeof module === 'object') module.exports = api;
   else scope.TypeLearningCore = Object.freeze(api);
 })(globalThis);

@@ -2,11 +2,12 @@ name: Answer grading and written work regression
 
 on:
   pull_request:
-    branches: [main, codex/issue78-answer-grading]
+    branches: [main, codex/issue78-answer-grading, codex/issue78-student-evidence]
     paths:
       - index.html
       - answer-work-review.js
       - student-learning-evidence.js
+      - daily-test.js
       - preview/type-learning-*.js
       - firestore.rules
       - firestore.indexes.json
@@ -14,6 +15,7 @@ on:
       - tests/answer-grading-emulator.cjs
       - tests/student-learning-evidence-emulator.cjs
       - tests/type-learning-preview.test.cjs
+      - tests/daily-test*.cjs
       - .github/workflows/answer-grading.yml
 
 permissions:
@@ -42,3 +44,7 @@ jobs:
         run: |
           node tests/type-learning-preview.test.cjs
           npx firebase emulators:exec --only firestore --project demo-mnm-student-evidence 'node tests/student-learning-evidence-emulator.cjs'
+      - name: Verify daily test allocation, grading safeguards and draft reuse
+        run: |
+          node tests/daily-test.test.cjs
+          npx firebase emulators:exec --only firestore --project demo-mnm-daily-test 'node tests/daily-test-emulator.cjs'

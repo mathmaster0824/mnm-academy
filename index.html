@@ -1350,6 +1350,7 @@ function clearViewListeners(){
   viewUnsubscribers=[];
   window.lessonPlanner?.stop();
   window.studentLearningEvidence?.close();
+  window.dailyTest?.close();
   window.answerWorkReview?.close();
 }
 function attachDirectorViewListeners(v){
@@ -3801,7 +3802,7 @@ function renderClassRow(cls, s, date, rec, hwText, bookNames, focusRecommended=f
         <h4>기본 기록</h4>
         <div class="class-mini-grid">
           <div class="class-field"><label>출석</label><select onchange="updateClassRec('${cls.id}','${date}','${s.id}','attendance',this.value)">${['출석','지각','결석'].map(o=>`<option ${r.attendance===o?'selected':''}>${o}</option>`).join('')}</select></div>
-          <div class="class-field"><label>일일테스트</label><input type="number" value="${r.dailyTestScore}" onchange="updateClassRec('${cls.id}','${date}','${s.id}','dailyTestScore',this.value)"></div>
+          <div class="class-field"><label>일일테스트</label><input type="number" value="${r.dailyTestScore}" onchange="updateClassRec('${cls.id}','${date}','${s.id}','dailyTestScore',this.value)">${window.dailyTest?.button(cls,s,date)||''}</div>
           <div class="class-field"><label>KMM</label><input type="number" value="${kmm?.score ?? ''}" placeholder="점수" onchange="updateKmmScore('${s.id}','${date}',this.value)">${kmm? `<div style="font-size:10px;margin-top:3px;">${kmmAwardText(kmm.score)}</div>`:''}</div>
         </div>
       </div>
@@ -12259,7 +12260,8 @@ async function saveExamMakerDraft(){
     const keepItemIds=new Set(examMakerStore.items.map((_,index)=>examId+'_'+String(index+1).padStart(3,'0')));
     (oldItems?.docs||[]).forEach(d=>{if(!keepItemIds.has(d.id))batch.delete(d.ref);});
     const existing=examMakerStore.exams.find(x=>x.id===examId);
-    const exam={title,grade:examMakerStore.grade||'',range:examMakerStore.range||'',examDate:examMakerStore.examDate||todayISO(),duration:examMakerStore.duration||'',instructions:examMakerStore.instructions||'',itemCount:examMakerStore.items.length,totalPoints:examMakerStore.items.reduce((n,x)=>n+Number(x.points||0),0),status:'draft',createdAt:existing?.createdAt||now,updatedAt:now,createdByMode:'director',schemaVersion:1};
+    const daily=existing?.source==='daily-test'?{source:existing.source,classId:existing.classId,studentId:existing.studentId,dailyTest:existing.dailyTest}:{};
+    const exam={...daily,title,grade:examMakerStore.grade||'',range:examMakerStore.range||'',examDate:daily.source?existing.examDate:examMakerStore.examDate||todayISO(),duration:examMakerStore.duration||'',instructions:examMakerStore.instructions||'',itemCount:examMakerStore.items.length,totalPoints:examMakerStore.items.reduce((n,x)=>n+Number(x.points||0),0),status:'draft',createdAt:existing?.createdAt||now,updatedAt:now,createdByMode:'director',schemaVersion:1};
     batch.set(examRef,exam);
     examMakerStore.items.forEach((item,index)=>{
       const itemId=examId+'_'+String(index+1).padStart(3,'0');
@@ -13136,6 +13138,7 @@ initFirebase();
 <script src="preview/type-learning-core.js?v=20261213-evidence"></script>
 <script src="preview/type-learning-store.js?v=20261213-evidence"></script>
 <script src="student-learning-evidence.js?v=20261213"></script>
+<script src="daily-test.js?v=20261213"></script>
 </body>
 </html>
 

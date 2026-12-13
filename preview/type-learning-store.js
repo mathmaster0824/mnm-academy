@@ -125,7 +125,7 @@
         const problem = core.repositoryProblem(id,row,[...typeIds,...aliases]);
         if (!problem) return null;
         const key = await db.collection('problemKeys').doc(id).get();
-        if (key.data()?.verification !== 'director-confirmed-v1' || !key.data()?.verifiedAt) return null;
+        if (!core.isVerifiedAnswer(key.data())) return null;
         problem.typeIds = [...new Set(problem.typeIds.map(typeId=>core.resolveId(catalog.mergedIds,typeId)))];
         return problem;
       }));
