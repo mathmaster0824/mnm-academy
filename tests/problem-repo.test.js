@@ -34,7 +34,8 @@ const STUB = `(function(){
   }
   const fsdb = {
     collection:(c)=>Object.assign(query(c),{
-      doc:(id)=>({
+      doc:(id='auto'+(++seq))=>({
+        id, collection:sub=>fsdb.collection(c+'/'+id+'/'+sub),
         get:async()=>snapOf(c,id),
         set:async(data,opts)=>{ const cur=col(c)[id]; col(c)[id]=(opts&&opts.merge&&cur)?{...cur,...clone(data)}:clone(data); },
         update:async(data)=>{ if(col(c)[id]===undefined) throw Object.assign(new Error('not-found'),{code:'not-found'}); col(c)[id]={...col(c)[id],...clone(data)}; },
@@ -44,6 +45,12 @@ const STUB = `(function(){
       add:async(data)=>{ const id='auto'+(++seq); col(c)[id]=clone(data); return {id}; },
     }),
     batch:()=>{ const ops=[]; return { set:(ref,data,opts)=>{ ops.push(()=>ref.set(data,opts)); }, commit:async()=>{ for(const f of ops) await f(); } }; },
+    runTransaction:async action=>{
+      const writes=[];
+      const result=await action({get:ref=>ref.get(),set:(ref,data)=>writes.push(()=>ref.set(data)),update:(ref,data)=>writes.push(()=>ref.update(data))});
+      for(const write of writes)await write();
+      return result;
+    },
     enablePersistence:()=>Promise.resolve(), settings:()=>{},
   };
   window.firebase={initializeApp:()=>{},auth:()=>({onAuthStateChanged:()=>{},signInAnonymously:()=>Promise.resolve({}),currentUser:null}),
@@ -136,38 +143,45 @@ const check = (name, ok, detail) => { results.push(ok); console.log(`PROBLEM-REP
     ps.forEach((p, i) => { const el = document.getElementById(`ans_${aid}_${i}`); el.value = p.type === 'mc' ? '3' : '17'; });
     await submitAnswerSheet(aid, 'stu_a');
     const sub = window.__store.answerSubmissions[`${aid}_stu_a`];
-    return { aid, states: sub.autoResults.map((r) => r.state), studentHtmlHasKey: html.includes('17') && false };
+    return { aid, states: answerMarks(db.assignments[aid],sub).map((r) => r.state), studentSetGrade:Object.hasOwn(sub,'autoResults') };
   });
-  check('학생 답지 제출 → 채점 대기(grading) 상태로 저장', r4.states.every((s) => s === 'grading'), JSON.stringify(r4.states));
+  check('학생 답지 제출 → 채점 대기를 표시하고 학생이 결과를 쓰지 않음', r4.states.every((s) => s === 'grading')&&!r4.studentSetGrade, JSON.stringify(r4));
 
   // 5) 원장 채점: 정답키(problemKeys)로 채점되어야 한다
   const r5 = await page.evaluate(async ([aid]) => {
     session = { mode: 'director' };
     db.answerSubmissions = { [`${aid}_stu_a`]: { id: `${aid}_stu_a`, ...window.__store.answerSubmissions[`${aid}_stu_a`] } };
     await directorGradeAnswerSubmission(aid, 'stu_a');
-    return window.__store.answerSubmissions[`${aid}_stu_a`].autoResults.map((r) => ({ s: r.state, p: r.earnedPoints }));
+    const sub=window.__store.answerSubmissions[`${aid}_stu_a`];
+    const event=window.__store[`answerSubmissions/${aid}_stu_a/gradingEvents`][sub.gradeEventId];
+    return event.results.map((r,i) => ({ s:sub.autoResults[i].state, p:r.earnedPoints, scoreExposed:'earnedPoints' in sub.autoResults[i] }));
   }, [r4.aid]);
   check('원장 자동 채점: 정답을 입력했으므로 전 문항 정답(correct)', r5.every((r) => r.s === 'correct'), JSON.stringify(r5));
-  check('원장 자동 채점 점수 = 배점 합', r5.reduce((n, r) => n + (r.p || 0), 0) === 5, JSON.stringify(r5));
+  check('원장 자동 채점 점수 합계와 학생용 점수 비공개', r5.reduce((n, r) => n + (r.p || 0), 0) === 5 && r5.every(r=>!r.scoreExposed), JSON.stringify(r5));
 
-  // 6) 오답은 오답, 정답키가 없으면 단정하지 않고 확인중, 정답이 배정 문서에 있는 테스트 세트는 기존 방식 그대로
+  // 6) 새 제출에서만 오답·정답키 미등록을 검사하고 처음 제출은 보존한다.
   const r6 = await page.evaluate(async ([aid]) => {
-    const key = `${aid}_stu_a`; const out = {};
-    const sub = window.__store.answerSubmissions[key];
-    sub.originalAnswers = sub.originalAnswers.map(() => '999');
-    db.answerSubmissions[key] = { id: key, ...sub };
-    await directorGradeAnswerSubmission(aid, 'stu_a');
-    out.wrong = window.__store.answerSubmissions[key].autoResults.map((r) => r.state);
+    const original=JSON.stringify(window.__store.answerSubmissions[`${aid}_stu_a`]);
+    const out = {};
+    const submitWrong=async studentId=>{
+      const id=`${aid}_${studentId}`;
+      const data={assignmentId:aid,studentId,gradingSchema:'private-v1',originalAnswers:['999','999'],submittedAt:new Date().toISOString(),wrongReasons:{}};
+      window.__store.answerSubmissions[id]={...data};
+      db.answerSubmissions[id]={id,...data};
+      await directorGradeAnswerSubmission(aid,studentId);
+      return window.__store.answerSubmissions[id].autoResults.map((r)=>r.state).sort();
+    };
+    out.wrong = await submitWrong('wrong_student');
     const keyIds = Object.keys(window.__store.problemKeys), savedKey = window.__store.problemKeys[keyIds[0]]; delete window.__store.problemKeys[keyIds[0]];
-    await directorGradeAnswerSubmission(aid, 'stu_a');
-    out.missing = window.__store.answerSubmissions[key].autoResults.map((r) => r.state).sort();
+    out.missing = await submitWrong('missing_student');
     window.__store.problemKeys[keyIds[0]] = savedKey; // 뒤 시험을 위해 복구
+    out.originalRetained=JSON.stringify(window.__store.answerSubmissions[`${aid}_stu_a`])===original;
     out.legacy = [localGradeProblem({ type: 'short', answer: '12', points: 3 }, ' 12 ').state, localGradeProblem({ type: 'short', answer: '12', points: 3 }, '13').state, localGradeProblem({ type: 'mc', acceptedAnswers: ['3', '③'], points: 2 }, '③').state];
     return out;
   }, [r4.aid]);
   check('오답 입력 → 전 문항 오답(wrong)', r6.wrong.every((s) => s === 'wrong'), JSON.stringify(r6.wrong));
   check('정답키가 없는 문항은 오답으로 단정하지 않고 확인중(pending)', r6.missing.includes('pending') && r6.missing.includes('wrong'), JSON.stringify(r6.missing));
-  check('정답이 배정 문서에 있는 테스트 세트 채점은 기존 방식 그대로', r6.legacy.join() === 'correct,wrong,correct', JSON.stringify(r6.legacy));
+  check('기존 정답 정규화 및 다른 제출의 최초 답안 보존', r6.legacy.join() === 'correct,wrong,correct'&&r6.originalRetained, JSON.stringify(r6));
 
   // 7) 수집 초안 → 저장소 저장(saveProblemDraft), 같은 문제 재저장 시 중복 연결, 수집 대기열 화면 렌더
   const r7 = await page.evaluate(async () => {
@@ -213,12 +227,6 @@ const check = (name, ok, detail) => { results.push(ok); console.log(`PROBLEM-REP
   const r9 = await page.evaluate(async ([aid]) => {
     const key = `${aid}_stu_a`;
     const out = {};
-    // 앞 시험이 바꾼 상태를 되돌리고, 정답을 낸 답지를 원장이 채점한 뒤 학생 화면을 본다
-    const ps = db.assignments[aid].problems;
-    window.__store.answerSubmissions[key] = { ...window.__store.answerSubmissions[key], originalAnswers: ps.map((p) => (p.type === 'mc' ? '3' : '17')), learningCompletedAt: null, review: null, wrongReasons: {} };
-    session = { mode: 'director' };
-    db.answerSubmissions = { [key]: { id: key, ...window.__store.answerSubmissions[key] } };
-    await directorGradeAnswerSubmission(aid, 'stu_a');
     session = { mode: 'student', studentId: 'stu_a' };
     db.answerSubmissions = { [key]: { id: key, ...window.__store.answerSubmissions[key] } };
     const html = renderOneStudentAnswerSheet(db.assignments[aid], 'stu_a');
@@ -235,7 +243,8 @@ const check = (name, ok, detail) => { results.push(ok); console.log(`PROBLEM-REP
     out.directorView = dir.includes('1번') && dir.includes('2번');
     await finalizeAnswerReview(aid, 'stu_a');
     const rv = window.__store.answerSubmissions[key].review;
-    out.review = rv ? { e: rv.earnedPoints, m: rv.maxPoints } : null;
+    const saved=rv&&window.__store[`answerSubmissions/${aid}_stu_a/gradingEvents`][rv.eventId];
+    out.review = saved ? { e:saved.results.reduce((n,r)=>n+r.earnedPoints,0),m:saved.results.reduce((n,r)=>n+r.maxPoints,0) } : null;
     return out;
   }, [r4.aid]);
   check('채점 후 학생 화면에 ○ 표시, 정답키·배정 문서 정답 노출 없음', r9.studentSeesMarks >= 2 && !r9.keysInStudentHtml && !r9.assignmentHasKey, JSON.stringify(r9));
