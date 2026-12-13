@@ -4,6 +4,16 @@
 
 운영 IAM과 수동 콘솔 배포 이력은 관리자 계정으로 확인한다. [Workload Identity Federation](https://console.cloud.google.com/iam-admin/workload-identity-pools?project=math-master-6a888)에서 기존 풀과 제공업체를, [로그 탐색기](https://console.cloud.google.com/logs/query?project=math-master-6a888)에서 Cloud Functions, Firestore, Firebase Rules의 Admin Activity를 확인한다. 기존 운영 연결이 동일한 저장소, 브랜치, 워크플로, 승인 환경을 제한하고 있으면 재사용을 검토한다.
 
+로그 탐색기에서 **쿼리 표시 → 아래 식 입력 → 쿼리 실행**을 선택하면 최근 Admin Activity 범위를 확인할 수 있다.
+
+```text
+log_id("cloudaudit.googleapis.com/activity")
+(protoPayload.serviceName="cloudfunctions.googleapis.com" OR
+ protoPayload.serviceName="firebaserules.googleapis.com" OR
+ protoPayload.serviceName="firestore.googleapis.com" OR
+ protoPayload.serviceName="datastore.googleapis.com")
+```
+
 ## 1. GitHub 환경 설정
 
 [저장소 환경 설정](https://github.com/mathmaster0824/mnm-academy/settings/environments) → **New environment** → `mnm-firebase-production` → **Configure environment**. **Required reviewers**에 운영 승인자를 넣고 **Save protection rules**를 누른다. 두 계정으로 실행·승인을 나눌 수 있으면 **Prevent self-review**를 켠다. 단일 승인자가 직접 실행하는 경우에는 검토를 완료할 수 있도록 이 선택을 끈다. **Allow administrators to bypass configured protection rules**는 끈다. **Deployment branches and tags → Selected branches and tags → Add deployment branch or tag rule → Branch**에서 `main`만 추가한다.
@@ -35,7 +45,7 @@ assertion.repository_owner_id == '320496130' &&
 assertion.ref == 'refs/heads/main' &&
 assertion.event_name == 'workflow_dispatch' &&
 assertion.workflow_ref == 'mathmaster0824/mnm-academy/.github/workflows/mnm-firebase-production.yml@refs/heads/main' &&
-assertion.sub == 'repo:mathmaster0824/mnm-academy:environment:mnm-firebase-production'
+assertion.environment == 'mnm-firebase-production'
 ```
 
 4. [서비스 계정](https://console.cloud.google.com/iam-admin/serviceaccounts?project=math-master-6a888) → `mnm-firebase-deploy` → **Permissions → Grant access**. **New principals**에 다음 값을 넣고 **Workload Identity User** 역할을 선택해 저장한다. `PROJECT_NUMBER`는 [프로젝트 설정](https://console.firebase.google.com/project/math-master-6a888/settings/general)에서 숫자만 복사한다.
