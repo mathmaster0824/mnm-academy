@@ -96,3 +96,14 @@ test('requires explicit pace and existing STEP id and preserves unresolvable ove
   assert.match(plan({courses:[]}).error,/과정 또는 시작 STEP/);
   assert.equal(plan({cls:{}}).unplaced,6);
 });
+
+test('schedules beyond one year and respects a make-up within a long closure',()=>{
+  const longCourse = [{...courses[0],steps:Array.from({length:120},(_,index)=>({id:'step-'+index,name:'STEP '+index}))}];
+  const longPlan = saveSettings({},trackId,{...settings,startStepId:'step-0'},longCourse);
+  const result = plan({student:longPlan,courses:longCourse,cls:{...cls,videoLessonSchedule:{
+    breaks:[{start:today,end:'2027-12-31'}],extras:[{date:'2027-02-05',time:'15:30'}],
+  }}});
+  assert.deepEqual(slots(result).slice(0,2),[['2027-02-05','step-0'],['2028-01-03','step-1']]);
+  assert.equal(result.rows.length,120);
+  assert.equal(result.unplaced,0);
+});

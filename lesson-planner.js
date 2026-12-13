@@ -19,13 +19,28 @@
     value.setUTCDate(value.getUTCDate() + 1);
     return value.toISOString().slice(0,10);
   }
-  function lessonDays(cls) {
+  function lessonCalendar(cls) {
     const rules = cls?.videoLessonSchedule || {};
     const days = regularDays[cls?.dayGroup] || [];
     const breaks = (rules.breaks || []).filter(period=>validDate(period.start) && validDate(period.end) && period.start<=period.end);
-    const extras = new Set((rules.extras || []).map(lesson=>lesson.date).filter(validDate));
-    return date=>extras.has(date) || (days.includes(new Date(date+'T00:00:00Z').getUTCDay()) &&
-      !breaks.some(period=>period.start<=date && date<=period.end));
+    const extras = [...new Set((rules.extras || []).map(lesson=>lesson.date).filter(validDate))].sort();
+    const regular = date=>days.includes(new Date(date+'T00:00:00Z').getUTCDay());
+    const closedUntil = date=>breaks.reduce((end,period)=>
+      period.start<=date && date<=period.end && period.end>end ? period.end:end,'');
+    return {
+      has:date=>extras.includes(date) || (regular(date) && !closedUntil(date)),
+      next(from) {
+        const extra = extras.find(date=>date>=from);
+        if (!days.length) return extra;
+        for (let date=from; validDate(date); date=nextDate(date)) {
+          if (extra && extra<=date) return extra;
+          const closed = closedUntil(date);
+          if (closed) date=closed;
+          else if (regular(date)) return date;
+        }
+        return extra;
+      },
+    };
   }
   function planSteps(plan, courses) {
     const steps = courses.find(course=>course.id===plan?.courseId)?.steps || [];
@@ -67,13 +82,12 @@
     if (!steps.length || !validDate(plan.startDate) || !Number.isInteger(plan.stepsPerLesson) || plan.stepsPerLesson<1) {
       return {error:'과정 또는 시작 STEP을 다시 선택해 주세요.'};
     }
-    const isLesson = lessonDays(cls);
+    const calendar = lessonCalendar(cls);
     const actual = actualProgress({student,records,courses,trackId,today,steps});
     const pending = new Map(steps.filter(step=>!actual.completed.has(step.id)).map(step=>[step.id,step]));
     const order = new Map(steps.map((step,index)=>[step.id,index]));
     const locks = Object.entries(plan.overrides || {}).filter(([day])=>validDate(day) && day>=today)
       .sort(([a],[b])=>a.localeCompare(b));
-    const lockedByDate = new Map(locks);
     const reserved = new Map();
     for (const [date,fixed] of locks) {
       for (const step of fixed) {
@@ -81,13 +95,11 @@
       }
     }
     const rows = [];
-    const cutoff = new Date(today+'T00:00:00Z');
-    cutoff.setUTCFullYear(cutoff.getUTCFullYear()+1);
-    const lastDate = cutoff.toISOString().slice(0,10);
     function manualRow(date, fixed) {
       const issues = [];
+      const isLesson = calendar.has(date);
       if (date<plan.startDate) issues.push('계획 시작일 이전');
-      if (!isLesson(date)) issues.push('휴강 또는 수업 일정 없음');
+      if (!isLesson) issues.push('휴강 또는 수업 일정 없음');
       if (actual.dates.has(date)) issues.push('실제 진도 기록 있음');
       if (fixed.some(step=>!order.has(step.id))) issues.push('현재 계획에 없는 STEP');
       if (fixed.some(step=>actual.completed.has(step.id))) issues.push('이미 실제 진도로 기록된 STEP');
@@ -96,25 +108,28 @@
       if (fixed.some(step=>reserved.get(step.id)===date && order.get(step.id)>order.get(firstUnfixed))) {
         issues.push('앞선 STEP이 아직 남아 있음');
       }
-      if (date>=plan.startDate && isLesson(date) && !actual.dates.has(date)) {
+      if (date>=plan.startDate && isLesson && !actual.dates.has(date)) {
         for (const step of fixed) if (reserved.get(step.id)===date) pending.delete(step.id);
       }
       return {date, source:'manual', steps:fixed, issues};
     }
-    for (let day=today; day<=lastDate && (pending.size || lockedByDate.size); day=nextDate(day)) {
-      if (lockedByDate.has(day)) {
-        rows.push(manualRow(day,lockedByDate.get(day)));
-        lockedByDate.delete(day);
-        continue;
-      }
-      if (day<plan.startDate || !isLesson(day) || actual.dates.has(day)) continue;
+    for (let day=today, lockIndex=0; validDate(day) && (pending.size || lockIndex<locks.length);) {
       const nextLock = [...reserved.keys()].reduce((bound,id)=>pending.has(id)?Math.min(bound,order.get(id)):bound,Infinity);
       const picked = [...pending.values()].filter(step=>!reserved.has(step.id) && order.get(step.id)<nextLock).slice(0,plan.stepsPerLesson);
-      if (!picked.length) continue;
-      for (const step of picked) pending.delete(step.id);
-      rows.push({date:day,source:'auto',steps:picked,issues:[]});
+      const slot = picked.length ? calendar.next(day<plan.startDate?plan.startDate:day) : undefined;
+      const [fixedDate,fixed] = locks[lockIndex] || [];
+      if (fixedDate && (!slot || fixedDate<=slot)) {
+        rows.push(manualRow(fixedDate,fixed));
+        lockIndex++;
+        day=nextDate(fixedDate);
+      } else if (slot) {
+        if (!actual.dates.has(slot)) {
+          for (const step of picked) pending.delete(step.id);
+          rows.push({date:slot,source:'auto',steps:picked,issues:[]});
+        }
+        day=nextDate(slot);
+      } else break;
     }
-    for (const [day,fixed] of lockedByDate) rows.push(manualRow(day,fixed));
     return {
       completed:actual.completed.size, remaining:steps.length-actual.completed.size, unplaced:pending.size,
       actualDates:[...actual.dates], ambiguous:actual.ambiguous, rows,
@@ -149,7 +164,7 @@
   }
 
   if (typeof module==='object' && module.exports) {
-    module.exports = {tracks, forecast, saveSettings, saveOverride, lessonDays};
+    module.exports = {tracks, forecast, saveSettings, saveOverride};
     return;
   }
 
@@ -366,7 +381,7 @@
     const rows=plan.rows.slice(0,ctx.limit);
     const conflicts=plan.rows.filter(row=>row.issues.length);
     host.innerHTML='<p>실제 기록 '+plan.completed+' STEP · 남은 '+plan.remaining+' STEP'+
-      (plan.unplaced?' · 1년 이내 수업 일정에 미배치 '+plan.unplaced+' STEP':'')+'</p>'+
+      (plan.unplaced?' · 일정 또는 수동 계획 확인 필요 '+plan.unplaced+' STEP':'')+'</p>'+
       (plan.actualDates.includes(academicTodayISO())?'<p>오늘 실제 진도는 기존 수업 기록에서 반영했습니다.</p>':'')+
       (conflicts.length?'<p data-plan-conflicts>수동 계획 확인 필요 '+conflicts.length+'건 · '+h(conflicts.map(row=>fmtDate(row.date)).join(', '))+'</p>':'')+
       '<div>'+rows.map(row=>'<div class="row" data-plan-date="'+h(row.date)+'" style="margin:4px 0;gap:6px"><b>'+
