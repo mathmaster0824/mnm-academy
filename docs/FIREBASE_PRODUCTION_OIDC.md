@@ -65,6 +65,14 @@ principalSet://iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workl
 
 워크플로만 들어 있는 브랜치를 리뷰해 `main`에 반영한 뒤 [Actions](https://github.com/mathmaster0824/mnm-academy/actions) → **Production Firebase preflight → Run workflow → main**을 실행한다. **Review deployments**에서 `mnm-firebase-production`을 승인한다. 이 단계는 프로젝트, 활성 규칙의 지문, 인덱스 상태, Functions 메타데이터를 조회한다. Firestore 문서, 규칙 원문 및 토큰은 Actions 로그에 출력하지 않는다.
 
+### Cloud Functions 조회에서 403이 나올 때
+
+`Inspect Firestore and Functions without modifying production`의 `reason`과 `permission`을 확인한다. 읽기 항목마다 성공 여부를 표시하고, 실패한 항목이 있으면 사전검사는 실패로 끝난다. 기존 실행에 `HTTP 403`만 남아 있으면 수정된 워크플로를 새로 실행해야 오류 세부 코드가 표시된다.
+
+- `IAM_PERMISSION_DENIED`와 `permission=cloudfunctions.functions.list`가 표시되면 [IAM 역할](https://console.cloud.google.com/iam-admin/roles?project=math-master-6a888) → `mnmFirebasePreflight` → **Edit role → Add permissions**에서 `cloudfunctions.functions.list` 포함 여부를 확인한다. [프로젝트 IAM](https://console.cloud.google.com/iam-admin/iam?project=math-master-6a888) → `mnm-firebase-deploy@math-master-6a888.iam.gserviceaccount.com`에서 이 사용자 지정 역할이 해당 프로젝트에 부여됐는지 확인한다. 이미 포함되고 연결됐으면 조직의 거부 정책과 해당 바인딩의 조건을 확인한다.
+- `SERVICE_DISABLED`가 `cloudfunctions.googleapis.com`에 대해 표시되면 [Cloud Functions API](https://console.cloud.google.com/apis/library/cloudfunctions.googleapis.com?project=math-master-6a888)에서 운영 프로젝트의 API 활성화 상태를 확인한다. `Enable`이 보이면 API 활성화 여부는 운영 관리자가 결정한다. Functions를 조회할 수 없는 상태에서는 배포 단계로 넘어가지 않는다.
+- `ACCESS_TOKEN_SCOPE_INSUFFICIENT`가 표시되면 워크플로의 `google-github-actions/auth`에서 `access_token_scopes`를 확인한다. 현재 고정된 액션 버전은 Cloud Functions REST API가 요구하는 `https://www.googleapis.com/auth/cloud-platform`을 기본 사용한다.
+
 실제 쓰기 배포는 정상 OIDC 실행에서 운영 위치와 규칙 차이를 확인한 뒤 별도 검증된 리비전으로 진행한다. CLI의 배포 권한에 필요한 기본 역할은 **Cloud Functions Developer** (`roles/cloudfunctions.developer`), **Firebase Rules Admin** (`roles/firebaserules.admin`), **Cloud Datastore Index Admin** (`roles/datastore.indexAdmin`)이다. Firebase CLI가 요구하는 프로젝트 조회와 Service Usage 조회는 실행 실패가 확인된 범위에서 보완한다. **Service Account User** (`roles/iam.serviceAccountUser`)는 사용 중인 함수 런타임 및 CLI가 실제 확인하는 서비스 계정에만 부여한다. 프로젝트의 IAM 관리자 역할은 CI 계정에 부여하지 않는다. 런타임 ID와 배포 ID의 권한을 분리하고 이벤트 전달을 위한 Google 관리 서비스 에이전트 설정은 운영 관리자가 확인한다.
 
 PR #88의 배포는 기존 인덱스를 유지하면서 필요한 인덱스만 추가하고, 운영 규칙과 저장소의 차이를 검토한 뒤, `gradeAnswerSubmission` 한 함수와 채점에 필요한 규칙만 반영한다. 그 다음 검증한 프런트엔드를 Pages에 반영한다. 운영 백업을 확인하고 기존 학생을 대상으로 검증용 쓰기를 만들지 않는다. Playwright와 Firestore 에뮬레이터에서 권한·동작을 검증하고 배포 뒤에는 운영 읽기와 함수 메타데이터로 확인한다.
