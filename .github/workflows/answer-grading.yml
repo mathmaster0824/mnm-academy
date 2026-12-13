@@ -2,14 +2,18 @@ name: Answer grading and written work regression
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, codex/issue78-answer-grading]
     paths:
       - index.html
       - answer-work-review.js
+      - student-learning-evidence.js
+      - preview/type-learning-*.js
       - firestore.rules
       - firestore.indexes.json
       - functions/**
       - tests/answer-grading-emulator.cjs
+      - tests/student-learning-evidence-emulator.cjs
+      - tests/type-learning-preview.test.cjs
       - .github/workflows/answer-grading.yml
 
 permissions:
@@ -34,3 +38,7 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Verify grading, corrections, inspection and records
         run: npx firebase emulators:exec --only firestore --project demo-mnm-answer-grading 'node tests/answer-grading-emulator.cjs'
+      - name: Verify evidence, approved taxonomy and student isolation
+        run: |
+          node tests/type-learning-preview.test.cjs
+          npx firebase emulators:exec --only firestore --project demo-mnm-student-evidence 'node tests/student-learning-evidence-emulator.cjs'
