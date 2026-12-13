@@ -1346,6 +1346,7 @@ function buildNav(){
 function clearViewListeners(){
   viewUnsubscribers.forEach(u=>{ try{ u(); }catch(e){} });
   viewUnsubscribers=[];
+  window.lessonPlanner?.stop();
 }
 function attachDirectorViewListeners(v){
   clearViewListeners();
@@ -3079,6 +3080,7 @@ async function seedDefaultAttendance(clsId, date, students){
   if(changed) render();
 }
 function renderClassDetail(cls){
+  window.lessonPlanner?.useClass(cls);
   if(yjPool.state==='idle' && session && session.mode==='director') setTimeout(()=>loadYeopjeonPool(),0);
   const date = currentSubState.classDate || todayISO();
   currentSubState._classDateLoaded=currentSubState._classDateLoaded||{};
@@ -3770,7 +3772,7 @@ function renderClassRow(cls, s, date, rec, hwText, bookNames, focusRecommended=f
       <option value="개념" ${(r.stepType||'개념')==='개념'?'selected':''}>오늘: 개념학습</option>
       <option value="유형" ${r.stepType==='유형'?'selected':''}>오늘: 유형학습</option>
     </select>`;
-    return hint + memoBox + typeSelect + renderStepCascadeSelect(cls.id, date, s.id, r.stepId) + renderLessonDetailInput(cls.id, date, s.id, r) + renderExtraSteps(cls.id, date, s.id, r.extraSteps);
+    return (window.lessonPlanner?.summary(cls,s,date)||'') + hint + memoBox + typeSelect + renderStepCascadeSelect(cls.id, date, s.id, r.stepId) + renderLessonDetailInput(cls.id, date, s.id, r) + renderExtraSteps(cls.id, date, s.id, r.extraSteps);
   })();
 
   return `<div class="class-student-card" style="${nameBg?`border-left:5px solid ${status==='STOP'?'var(--red)':'var(--gold)'};`:''}">
@@ -13006,6 +13008,7 @@ initFirebase();
 <script src="book-tracker-print.js?v=20261207-queue"></script>
 <script src="book-tracker.js?v=20261212-archive-readd"></script>
 <script src="textbook-shelf.js?v=20261208-archive"></script>
+<script src="lesson-planner.js?v=20261213"></script>
 </body>
 </html>
 
