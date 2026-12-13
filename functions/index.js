@@ -8,12 +8,18 @@
  *  - 읽기만 하는 컬렉션: students, classes, courses, classRecords, weeklyPlans, submissions, kmm. 이 코드는 그 문서를 수정/삭제하지 않는다.
  */
 const { onSchedule } = require('firebase-functions/v2/scheduler');
+const { onDocumentCreated } = require('firebase-functions/v2/firestore');
 const logger = require('firebase-functions/logger');
 const admin = require('firebase-admin');
 const core = require('./monthlyReportCore.js');
+const { gradeInitialAnswerSubmission } = require('./answerGradingCore.js');
 
 admin.initializeApp();
 const fs = admin.firestore();
+
+exports.gradeAnswerSubmission = onDocumentCreated({ document: 'answerSubmissions/{id}', region: 'asia-northeast3', retry: true }, async event => {
+  if (event.data) await gradeInitialAnswerSubmission(fs, event.data.ref);
+});
 
 function todayKST() {
   const p = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
