@@ -141,7 +141,9 @@ function seedAuth(ctx,uid,studentId,code){
     await dialog.getByRole('button',{name:'닫기',exact:true}).click();
     await page.locator('[id="reviewPts_'+subId+'_2"]').fill('0');
     await page.locator('[id="reviewPts_'+subId+'_3"]').fill('3');
-    await page.getByRole('button',{name:'최초 채점 확인',exact:true}).click();
+    const finalize=page.getByRole('button',{name:'최초 채점 확인',exact:true});
+    await finalize.click();
+    await finalize.waitFor({state:'hidden'});
     await begin.click();
     const round=dialog.getByRole('button',{name:'새 검사 시작',exact:true});
     const retry=dialog.getByRole('button',{name:'이번 재채점 저장',exact:true});
