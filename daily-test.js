@@ -45,13 +45,21 @@
     return [...new Set([...seen.values()].filter(({row,date})=>date>=from&&row.outcome==='wrong').map(({row})=>row.typeId))];
   }
 
-  if(typeof module==='object'&&module.exports){module.exports={chooseDaily,recentTypes,defaults};return;}
+  function scorePaper(items,marks){
+    const possible=items.reduce((total,item)=>total+item.points,0);
+    if(!items.length||!possible||marks.length!==items.length||marks.some(mark=>mark!=='O'&&mark!=='X'))return null;
+    const earned=items.reduce((total,item,index)=>total+(marks[index]==='O'?item.points:0),0);
+    return Math.round(100*earned/possible);
+  }
+
+  if(typeof module==='object'&&module.exports){module.exports={chooseDaily,recentTypes,defaults,scorePaper};return;}
   if(typeof window.openTypeLearningStore!=='function')return;
   const h=value=>escapeHtml(value??'');
   let current=null;
   function button(cls,s,date){
     if(session?.mode!=='director'||!defaults(s.grade))return '';
-    return '<button type="button" class="btn sm outline" onclick="'+h('dailyTest.open('+[cls.id,s.id,date].map(value=>JSON.stringify(value)).join(',')+')')+'">일일 TEST 준비</button>';
+    const btn=(label,mode)=>'<button type="button" class="btn sm outline" onclick="'+h('dailyTest.open('+[cls.id,s.id,date,mode].map(value=>JSON.stringify(value)).join(',')+')')+'">'+label+'</button>';
+    return btn('일일 TEST 답안표','paper')+btn('일일 TEST 준비','draft');
   }
   function close(){const dialog=current?.dialog;current=null;dialog?.remove();}
   const say=(state,message)=>{state.dialog.querySelector('[data-status]').textContent=message;};
@@ -81,7 +89,7 @@
     return {date:previous.id.slice(-10),typeIds:[...new Set(ids)]};
   }
 
-  async function open(classId,studentId,date){
+  async function open(classId,studentId,date,mode='draft'){
     const cls=classById(classId), student=studentById(studentId), counts=defaults(student?.grade);
     if(session?.mode!=='director'||!counts||!cls?.studentIds?.includes(studentId)||!/^\d{4}-\d{2}-\d{2}$/.test(date))return;
     close();
@@ -102,6 +110,11 @@
       state.ref=fsdb.collection('exams').doc(id);
       const saved=await state.ref.get({source:'server'});
       if(current!==state)return;
+      if(mode==='paper'){
+        if(!saved.exists){say(state,'저장된 일일 TEST가 없습니다. 일일 TEST 준비에서 문항을 저장해 주세요.');return;}
+        await openPaper(state,saved.data());
+        return;
+      }
       if(saved.exists){showSaved(state,saved.data());return;}
       const catalog=await state.store.currentCatalog();
       if(!catalog){say(state,'연결된 승인 TYPE이 없습니다. 새 시험지는 만들 수 없어요.');return;}
@@ -110,6 +123,125 @@
       Object.assign(state,{catalog,evidence,previous});
       paint(state);
     }catch(error){say(state,problemErrorText(error));}
+  }
+
+  function belongsToLesson(state,exam){
+    return exam?.source==='daily-test'&&exam.classId===state.cls.id&&exam.studentId===state.student.id&&exam.examDate===state.date;
+  }
+  async function openPaper(state,exam){
+    if(!belongsToLesson(state,exam)){say(state,'기존 시험지의 수업 정보를 확인하세요.');return;}
+    const classKey=state.cls.id+'_'+state.date;
+    const recordRef=fsdb.collection('classRecords').doc(classKey);
+    const [itemsSnapshot,record]=await Promise.all([
+      fsdb.collection('exam_items').where('examId','==',state.ref.id).get({source:'server'}),recordRef.get({source:'server'}),
+    ]);
+    if(current!==state||session?.mode!=='director')return;
+    const items=itemsSnapshot.docs.map(doc=>({id:doc.id,...doc.data()})).sort((a,b)=>a.itemOrder-b.itemOrder);
+    if(items.length!==exam.itemCount||!items.some(item=>item.points>0)||items.some((item,index)=>item.itemOrder!==index+1||!core.validId(item.problemId)||!Number.isFinite(item.points)||item.points<0)){
+      say(state,'시험지 문항과 배점을 먼저 확인해 주세요.');return;
+    }
+    const keys=await Promise.all(items.map(item=>fsdb.collection('problemKeys').doc(item.problemId).get({source:'server'})));
+    if(current!==state||session?.mode!=='director')return;
+    const answers=keys.map(doc=>{
+      const key=doc.data();
+      if(!core.isVerifiedAnswer(key))return '정답 확인 필요';
+      return [...new Set([key.answer,...(Array.isArray(key.acceptedAnswers)?key.acceptedAnswers:[])].filter(answer=>typeof answer==='string'&&answer.trim()))].join(' / ');
+    });
+    const row=record.data()?.[state.student.id]||{};
+    const previous=row.dailyTestPaperGrade;
+    const identity=items.map(item=>JSON.stringify([item.id,item.problemId,item.problemVersion||'',item.points]));
+    const samePaper=previous?.examId===state.ref.id&&JSON.stringify(previous.items)===JSON.stringify(identity);
+    const marks=items.map((_,index)=>samePaper&&['O','X'].includes(previous.marks?.[index])?previous.marks[index]:'');
+    const host=state.dialog.querySelector('[data-editor]');
+    host.innerHTML='<p>'+h(exam.title)+'</p><div class="row"><button type="button" class="btn sm outline" data-all>전체 정답</button>'+
+      '<button type="button" class="btn sm outline" data-clear>초기화</button></div><ol>'+items.map((item,index)=>'<li><button type="button" class="btn sm outline" data-mark="'+index+'"></button> '+h(item.points)+'점 <span>'+h(answers[index])+'</span></li>').join('')+
+      '</ol><p data-score aria-live="polite"></p><div class="row"><button type="button" class="btn gold" data-save>채점 저장</button> '+
+      '<button type="button" class="btn outline" data-similar>오답 유사문항 찾기</button></div><div data-similar-result></div>';
+    const markButtons=[...host.querySelectorAll('[data-mark]')];
+    const enabledButtons=[...host.querySelectorAll('button')];
+    const saveButton=host.querySelector('[data-save]');
+    const similarButton=host.querySelector('[data-similar]');
+    const similarResult=host.querySelector('[data-similar-result]');
+    let revision=previous?.savedAt||'', priorScore=row.dailyTestScore??'', savedMarks=samePaper?marks.join(''):'', busy=false;
+    const refresh=()=>{
+      const score=scorePaper(items,marks);
+      markButtons.forEach((button,index)=>{
+        button.textContent=marks[index]||'미채점';
+        button.setAttribute('aria-label',`${index+1}번 ${marks[index]||'미채점'}`);
+      });
+      host.querySelector('[data-score]').textContent=score===null?'미채점 '+marks.filter(mark=>!mark).length+'문항':score+'점';
+      saveButton.disabled=busy||score===null||(score===priorScore&&marks.join('')===savedMarks);
+      similarButton.disabled=busy||marks.join('')!==savedMarks||!marks.includes('X');
+      if(similarButton.disabled)similarResult.replaceChildren();
+    };
+    markButtons.forEach((button,index)=>{button.onclick=()=>{marks[index]=marks[index]==='O'?'X':'O';refresh();};});
+    host.querySelector('[data-all]').onclick=()=>{marks.fill('O');refresh();};
+    host.querySelector('[data-clear]').onclick=()=>{marks.fill('');refresh();};
+    saveButton.onclick=async()=>{
+      if(saveButton.disabled||current!==state||session?.mode!=='director')return;
+      const dailyTestScore=scorePaper(items,marks);
+      if(dailyTestScore===null)return;
+      busy=true;
+      enabledButtons.forEach(button=>{button.disabled=true;});
+      const savedAt=new Date().toISOString();
+      const dailyTestPaperGrade={examId:state.ref.id,items:identity,marks:marks.slice(),savedAt};
+      try{
+        await fsdb.runTransaction(async tx=>{
+          const [savedExam,storedRecord,storedClass]=await Promise.all([tx.get(state.ref),tx.get(recordRef),tx.get(fsdb.collection('classes').doc(state.cls.id))]);
+          const latest=savedExam.data();
+          const stored=storedRecord.data()?.[state.student.id]||{};
+          if(!storedClass.data()?.studentIds?.includes(state.student.id))throw Error('이 학생의 현재 반 배정을 확인하세요.');
+          if(!belongsToLesson(state,latest)||latest.updatedAt!==exam.updatedAt)throw Error('시험지가 바뀌었습니다. 답안표를 다시 열어 주세요.');
+          if((stored.dailyTestPaperGrade?.savedAt||'')!==revision||(stored.dailyTestScore??'')!==priorScore)throw Error('저장된 점수가 바뀌었습니다. 답안표를 다시 열어 주세요.');
+          tx.set(recordRef,{[state.student.id]:{dailyTestScore,dailyTestPaperGrade}},{merge:true});
+        });
+        const rows=db.classRecords[classKey]||{};
+        db.classRecords[classKey]={...rows,[state.student.id]:{...rows[state.student.id],dailyTestScore,dailyTestPaperGrade}};
+        queueStudentRecordSync(classKey);
+        revision=savedAt;priorScore=dailyTestScore;savedMarks=dailyTestPaperGrade.marks.join('');
+        if(current===state)say(state,'채점 및 점수를 저장했습니다.');
+        render();
+      }catch(error){if(current===state)say(state,problemErrorText(error));}
+      finally{busy=false;enabledButtons.forEach(button=>{button.disabled=false;});refresh();}
+    };
+    similarButton.onclick=async()=>{
+      if(busy||current!==state||session?.mode!=='director')return;
+      const revisionAtStart=revision;
+      similarButton.disabled=true;
+      similarResult.textContent='검수된 유사문항을 찾는 중…';
+      try{
+        const wrong=items.filter((_,index)=>marks[index]==='X');
+        const selected=await paperSimilarQuestions(state,items,wrong);
+        if(current!==state||revision!==revisionAtStart||marks.join('')!==savedMarks)return;
+        similarResult.innerHTML='<p role="status">요청 '+wrong.length+'문항 · 확보 '+selected.length+'문항 · 부족 '+(wrong.length-selected.length)+'문항</p>';
+        if(selected.length){
+          const print=document.createElement('button');
+          print.type='button';print.className='btn outline';print.textContent='유사문항 인쇄';
+          print.onclick=()=>printExamPaper(false,{exam:{title:exam.title+' 오답 유사문항',grade:exam.grade,examDate:state.date},items:selected});
+          similarResult.append(print);
+        }
+      }catch(error){if(current===state&&revision===revisionAtStart&&marks.join('')===savedMarks)similarResult.textContent=problemErrorText(error);}
+      finally{if(current===state)refresh();}
+    };
+    say(state,samePaper?'저장한 채점을 불러왔습니다.':'');
+    refresh();
+  }
+  async function paperSimilarQuestions(state,items,wrong){
+    const currentCatalog=await state.store.currentCatalog();
+    if(!currentCatalog)return [];
+    const catalog=currentCatalog.data;
+    const approved=new Set(catalog.records.filter(item=>item.kind==='type'&&item.status==='approved').map(item=>item.id));
+    const typeOf=item=>core.resolveId(catalog.mergedIds,item.typeId||item.problemSnapshot?.primaryTypeId);
+    const wrongTypes=wrong.map(typeOf).filter(id=>approved.has(id));
+    if(!wrongTypes.length)return [];
+    const [candidates,evidence]=await Promise.all([state.store.candidates([...new Set(wrongTypes)],catalog),state.store.studentEvidence(state.student.id,catalog)]);
+    const key=prompt=>String(prompt||'').normalize('NFC').trim().replace(/\s+/g,' ');
+    const originalTexts=new Set(items.map(item=>key(item.problemSnapshot?.problemText)));
+    const used=new Set([...items.map(item=>item.problemId),...evidence.history.map(attempt=>attempt.problemId)]);
+    const verified=candidates.filter(problem=>!used.has(problem.id)&&!originalTexts.has(key(problem.prompt)));
+    const slots=wrongTypes.map(typeId=>({choices:verified.filter(problem=>problem.typeIds.includes(typeId)).map(problem=>({problem,key:key(problem.prompt)}))}));
+    core.matchSlots(slots);
+    return slots.flatMap(slot=>slot.problem?[{problemId:slot.problem.id,points:1,problemSnapshot:{problemText:slot.problem.prompt}}]:[]);
   }
   function paint(state){
     const host=state.dialog.querySelector('[data-editor]');
@@ -187,7 +319,7 @@
     finally{state.busy=false;}
   }
   function showSaved(state,exam){
-    if(exam.source!=='daily-test'||exam.classId!==state.cls.id||exam.studentId!==state.student.id||exam.examDate!==state.date){
+    if(!belongsToLesson(state,exam)){
       say(state,'기존 시험지의 수업 정보를 확인하세요.');return;
     }
     say(state,'저장된 초안 '+exam.itemCount+'문항 · 부족 '+(exam.dailyTest?.missing||0)+'문항');
