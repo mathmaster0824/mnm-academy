@@ -52,6 +52,29 @@ test('traffic lights have no scoring calculation and mark manual colors explicit
   assert.equal(core.signalFor(history,'incorrect-color').status,'insufficient');
 });
 
+test('first attempt accuracy uses the approved cutoffs and holds when fewer than five questions were graded',()=>{
+  const date='2026-12-14T08:00:00Z';
+  const attempts=(count,correct)=>Array.from({length:count},(_,i)=>({kind:'first',outcome:i<correct?'correct':'wrong',problemId:'p'+i,recordedAt:date}));
+  assert.equal(core.firstAttemptAccuracy([]).status,'unlearned');
+  assert.equal(core.firstAttemptAccuracy(attempts(4,4)).status,'insufficient');
+  assert.equal(core.firstAttemptAccuracy(attempts(10,9)).status,'stable');
+  assert.equal(core.firstAttemptAccuracy(attempts(10,8)).status,'good');
+  assert.equal(core.firstAttemptAccuracy(attempts(5,3)).status,'improve');
+  assert.equal(core.firstAttemptAccuracy(attempts(10,5)).status,'focus');
+  const first=attempts(5,3);
+  const second=[{...first[3],kind:'retest',outcome:'correct'}, {...first[4],kind:'similar',outcome:'correct'},
+    {...first[3],outcome:'correct',recordedAt:'2026-12-15T08:00:00Z'}, {...first[3],kind:'correction',outcome:'correct'},
+    {...first[3],outcome:'wrong'}];
+  assert.deepEqual(core.firstAttemptAccuracy([...second,...first]),{status:'improve',correct:3,total:5,percent:60});
+});
+
+test('first-attempt reporting excludes unknown grades and uses submission time when a grade was delayed',()=>{
+  const attempt={kind:'first',problemId:'p',outcome:'wrong',attemptedAt:'2026-12-12',recordedAt:'2026-12-14'};
+  const result=core.firstAttemptAccuracy([attempt,{...attempt,outcome:'correct',attemptedAt:'2026-12-13',recordedAt:'2026-12-13'},
+    {...attempt,problemId:'p2',outcome:'pending'}, {...attempt,problemId:'p3',outcome:'correct',recordedAt:null,attemptedAt:null}]);
+  assert.deepEqual(result,{status:'insufficient',correct:0,total:1,percent:0});
+});
+
 test('prerequisites expose approved type and skill paths and stop at cycles',()=>{
   const data = core.readApproved(transfer());
   assert.deepEqual(core.prerequisites('A',data).map(({row,path})=>[row.kind,path]),[['type',['A','B']],['skill',['A','B','S']]]);

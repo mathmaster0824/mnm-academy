@@ -11,6 +11,7 @@ const director='evidence-test-director', owner=director, studentId='evidence-stu
 const catalog={dataset:'mnm-taxonomy-approved-transfer',schemaVersion:1,productionApproved:false,sourceRevision:'evidence-test-only',
   courses:[{id:'M2',name:'합성 중2'}],mergedIds:{previous:'type-1'},records:[
     {id:'type-1',courseId:'M2',kind:'type',name:'검증 승인 유형',status:'approved',stage:'유형'},
+    {id:'type-2',courseId:'M2',kind:'type',name:'풀이 전 승인 유형',status:'approved',stage:'개념'},
     {id:'skill-1',courseId:'M2',kind:'skill',name:'검증 승인 풀이 기술',status:'approved'},
   ]};
 const assignment={source:'problem-repository',classId:'example-class',studentIds:[studentId],problems:[{problemId:'problem-1',no:7},{problemId:'problem-2',no:8}]};
@@ -94,8 +95,12 @@ const report={month:'2026-12',studentId,status:'edited',generated:{version:1,tex
     const open=page.getByRole('button',{name:'문항별 학습 이력',exact:true});
     await open.click();
     const dialog=page.getByRole('dialog');
-    await dialog.getByText('승인 분류 2개 · 이력 3건',{exact:true}).waitFor();
-    await dialog.getByText('근거 부족 · 미해결 1 · 최초 2 · 재시험 0 · 유사 0',{exact:true}).waitFor();
+    await dialog.getByText('승인 분류 3개 · 이력 3건',{exact:true}).waitFor();
+    await dialog.getByText('판단 보류',{exact:true}).waitFor();
+    await dialog.getByText('미해결 1 · 재시험 0 · 유사 0',{exact:true}).waitFor();
+    await dialog.getByLabel('과정',{exact:true}).selectOption('M2');
+    await dialog.locator('b').filter({hasText:'풀이 전 승인 유형'}).waitFor();
+    await dialog.getByText('미학습',{exact:true}).waitFor();
     await dialog.getByText('종이 풀이 수정',{exact:true}).waitFor();
     await dialog.getByText('점검 후보 SKILL 검증 승인 풀이 기술',{exact:true}).waitFor();
     assert.doesNotMatch(await dialog.innerText(),/비공개 정답|학생 입력 A|draft-skill/);

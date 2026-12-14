@@ -219,6 +219,7 @@
         const taxonomy=taxonomyForProblem(problems.get(originalProblemId)||{},index,catalog||{mergedIds:{}});
         const common={studentId,assignmentId:sub.assignmentId,submissionId:sub.id,classId:assignment.classId||null,
           textbookId:item?.textbookId||assignment.textbookId||problems.get(originalProblemId)?.textbookId||null,
+          attemptedAt:sub.submittedAt,
           problemId:originalProblemId,number:item?.no??position+1,
           chainId:chainId(sub,assignment),typeId:taxonomy?.typeId||null,stage:taxonomy?.stage||'',skillIds:taxonomy?.skillIds||[],source:'answer-submission'};
         const prefix=`answer:${sub.id}:${position}`;
@@ -241,6 +242,23 @@
   }
 
   const evidenceTime = row=>row.recordedAt?.toMillis?.()??(Date.parse(row.recordedAt)||0);
+  function firstAttemptAccuracy(history) {
+    const first=new Map();
+    for(const row of history){
+      if(row.kind!=='first'||!validId(row.problemId))continue;
+      const time=row.attemptedAt?.toMillis?.()??Date.parse(row.attemptedAt);
+      const at=Number.isFinite(time)?time:evidenceTime(row);
+      if(!Number.isFinite(at)||!at)continue;
+      const previous=first.get(row.problemId);
+      if(!previous||at<previous.at) first.set(row.problemId,{at,outcome:row.outcome});
+      else if(at===previous.at&&row.outcome!==previous.outcome) previous.outcome='pending';
+    }
+    const graded=[...first.values()].filter(({outcome})=>outcome==='correct'||outcome==='wrong');
+    const correct=graded.filter(({outcome})=>outcome==='correct').length;
+    const total=graded.length, scaled=100*correct;
+    const status=!history.length?'unlearned':total<5?'insufficient':scaled>=90*total?'stable':scaled>=80*total?'good':scaled>=60*total?'improve':'focus';
+    return {status,correct,total,percent:total?Math.floor(10*scaled/total)/10:null};
+  }
   function evidenceSummary(rows, catalog, manualSignals) {
     const classified=new Map(), latest=new Map(), seen=new Set(), index=byId(catalog?.records || []);
     const manual=new Map(manualSignals.map(signal=>[signal.typeId,signal.color]));
@@ -260,7 +278,7 @@
       state.unresolved++;
       row.skillIds.forEach(id=>state.skills.add(id));
     }
-    return [...classified.values()].map(({type,rows,skills,unresolved})=>({type,unresolved,
+    return [...classified.values()].map(({type,rows,skills,unresolved})=>({type,unresolved,firstAccuracy:firstAttemptAccuracy(rows),
       first:rows.filter(row=>row.kind==='first'&&row.outcome!=='pending').length,
       retest:rows.filter(row=>row.kind==='retest'&&row.outcome!=='pending').length,
       similar:rows.filter(row=>row.kind==='similar'&&row.outcome!=='pending').length,
@@ -349,7 +367,7 @@
   }
 
   const api = {stages, signals, kinds, outcomes, validId, resolveId, digest, readApproved, catalogChunks, signalFor, prerequisites,
-    representative, repositoryProblem, homeworkAttempts, worksheetEvidence, gradingEvidence, evidenceSummary, evidenceTime,
+    representative, repositoryProblem, homeworkAttempts, worksheetEvidence, gradingEvidence, evidenceSummary, evidenceTime, firstAttemptAccuracy,
     monthlyEvidence, makeWorksheet, makeAttempt};
   if (typeof module === 'object') module.exports = api;
   else scope.TypeLearningCore = Object.freeze(api);
