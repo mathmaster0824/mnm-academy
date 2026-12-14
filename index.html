@@ -7352,7 +7352,7 @@ async function submitHomework(stuId,date){
   const key = stuId+'_'+date;
   const existing = db.submissions[key];
 
-  if(session.mode==='student' && (isLegacyHomeworkDate(date) || (date<gridOldestWeekStart() &&
+  if(session?.mode==='student' && (isLegacyHomeworkDate(date) || (date<gridOldestWeekStart() &&
      (olderStudentHomework.get(key)?.generation!==homeworkLoadGen || olderStudentHomework.get(key)?.status!=='ready')))){
     alert('이 날짜의 기존 숙제 기록을 확인한 뒤 제출해 주세요.');
     return;
