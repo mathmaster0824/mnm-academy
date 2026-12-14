@@ -3208,7 +3208,7 @@ function renderClassDetail(cls){
       const text = buildDailyReportText(s, date, r, cls.dayGroup, cls.id);
       return `<div style="padding:10px 0;border-bottom:1px solid var(--line);">
         <div class="row between"><b>${s.name}</b><button class="btn sm outline" onclick="copyText(this)" data-text="${encodeURIComponent(text)}">복사하기</button></div>
-        <pre style="white-space:pre-wrap;font-family:inherit;font-size:12px;line-height:1.6;margin:6px 0 0;color:#4a4636;">${text}</pre>
+        <pre style="white-space:pre-wrap;font-family:inherit;font-size:12px;line-height:1.6;margin:6px 0 0;color:#4a4636;">${escapeHtml(text)}</pre>
       </div>`;
     }).join('') : `<div class="empty">이 반에 배정된 학생이 없어요.</div>`}
   </div>
@@ -3247,6 +3247,7 @@ function buildDailyReportText(s, date, r, dayGroup, clsId){
   const hwQualityTxt = HW_QUALITY_GUIDE[r.homeworkCompletionLevel] ? `${r.homeworkCompletionLevel} — ${HW_QUALITY_GUIDE[r.homeworkCompletionLevel]}` : '미평가';
   const lessonDetailTxt = String(r.lessonDetail||'').replace(/\s*\n+\s*/g,' ').trim();
   const lessonDetailLine = lessonDetailTxt ? `\n· 수업 상세: ${lessonDetailTxt}` : '';
+  const textbookLines = (window.textbookPageProgress?.dailyLines(r.textbookProgress) || []).join('\n');
   const todayKmm = db.kmm.find(k=>k.studentId===s.id && k.date===date);
   const hasScore = r.dailyTestScore!==undefined && r.dailyTestScore!=='' && r.dailyTestScore!==null;
   let examLine;
@@ -3273,7 +3274,7 @@ function buildDailyReportText(s, date, r, dayGroup, clsId){
 ${trafficEmoji} 출석: ${r.attendance||'-'}
 ${examLine}${kmmMakeupTxt}
 · 오늘 ${r.stepType==='유형'?'유형학습':'개념학습'}: ${stepTxt}${extraStepsTxt}${lessonDetailLine}
-${r.practiceBook? `· 문제 적용: ${r.practiceBook}${r.practiceRange? ' '+r.practiceRange : ''}${(r.extraPractice&&r.extraPractice.length)? ', '+r.extraPractice.map(e=>`${e.book}${e.range?' '+e.range:''}`).join(', ') : ''}` : ((r.extraPractice&&r.extraPractice.length)? `· 문제 적용: ${r.extraPractice.map(e=>`${e.book}${e.range?' '+e.range:''}`).join(', ')}` : '')}
+${r.practiceBook? `· 문제 적용: ${r.practiceBook}${r.practiceRange? ' '+r.practiceRange : ''}${(r.extraPractice&&r.extraPractice.length)? ', '+r.extraPractice.map(e=>`${e.book}${e.range?' '+e.range:''}`).join(', ') : ''}` : ((r.extraPractice&&r.extraPractice.length)? `· 문제 적용: ${r.extraPractice.map(e=>`${e.book}${e.range?' '+e.range:''}`).join(', ')}` : '')}${textbookLines?'\n'+textbookLines:''}
 · 숙제 제출 이행: ${hwCompletionText}
 · 숙제 완성도: ${hwQualityTxt}
 ${r.note? `· 특이사항: ${r.note}` : ''}${warnTxt}${bookDoneTxt}`;
@@ -3466,7 +3467,7 @@ function collectAllBookNames(){
   Object.values(db.classRecords).forEach(obj=>{ Object.values(obj).forEach(r=>{ if(r.practiceBook) names.add(r.practiceBook); (r.extraPractice||[]).forEach(e=>{ if(e.book) names.add(e.book); }); }); });
   return names;
 }
-function renderPracticeTracks(stuId, date){
+function renderPracticeTracks(stuId, date, classId=''){
   const rec = db.practiceProgress[stuId] || {tracks:[]};
   const tracks = rec.tracks || [];
   const activeTracks = tracks.filter(t=>!t.done);
@@ -3475,12 +3476,12 @@ function renderPracticeTracks(stuId, date){
   const isAdding = !!currentSubState._addingTrack[stuId];
   return `<div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--line);">
     <div style="font-size:11px;color:#8a8674;margin-bottom:4px;">📖 누적 진도 현황</div>
-    ${activeTracks.map(t=>renderOneTrack(stuId, t, date)).join('')}
+    ${activeTracks.map(t=>renderOneTrack(stuId, t, date, classId)).join('')}
     ${doneTracks.length? `<div style="font-size:10px;color:#8a8674;margin-top:4px;">✅ 완료된 교재: ${doneTracks.map(t=>`${t.book} <span style="color:var(--red);cursor:pointer;" onclick="removeTrack('${stuId}','${t.id}')">✕</span>`).join(', ')}</div>` : ''}
     ${isAdding ? renderAddTrackForm(stuId) : `<button class="btn sm outline" style="font-size:10px;padding:3px 8px;margin-top:4px;" onclick="currentSubState._addingTrack['${stuId}']=true;render();">+ 교재 추가</button>`}
   </div>`;
 }
-function renderOneTrack(stuId, track, date){
+function renderOneTrack(stuId, track, date, classId){
   const units = courseUnitsList(track.courseId);
   const completedSet = new Set(track.completedUnits||[]);
   const doneCount = units.filter(u=>completedSet.has(u)).length;
@@ -3501,7 +3502,7 @@ function renderOneTrack(stuId, track, date){
       <button class="btn sm gold" style="font-size:10px;padding:2px 6px;" onclick="markTrackDone('${stuId}','${track.id}','${date}')">✅ 교재완료</button>
       <button class="btn sm outline" style="font-size:10px;padding:2px 6px;" onclick="BT.printTrack('${stuId}','${track.id}')" aria-label="책갈피 인쇄">바로 인쇄</button>
       ${window.BT?.queueButton?.('인쇄 대기함에 담기',`BT.printTrack(${JSON.stringify(stuId)},${JSON.stringify(track.id)},true)`,{kind:'track',stuId,trackId:track.id})||''}
-      ${session?.mode==='director'?`<button type="button" class="btn sm outline" data-student="${escapeHtml(stuId)}" data-track="${escapeHtml(track.id)}" data-date="${escapeHtml(date)}" onclick="textbookPageProgress.open(this.dataset.student,this.dataset.track,this.dataset.date)">문항 O/X</button>`:''}
+      ${session?.mode==='director'?`<button type="button" class="btn sm outline" data-student="${escapeHtml(stuId)}" data-track="${escapeHtml(track.id)}" data-date="${escapeHtml(date)}" data-class="${escapeHtml(classId||'')}" onclick="textbookPageProgress.open(this.dataset.student,this.dataset.track,this.dataset.date,this.dataset.class)">문항 O/X</button>`:''}
     </div>
     ${isOpen ? `<div style="margin-top:5px;max-height:150px;overflow-y:auto;">
       ${units.length ? units.map(u=>`<label style="display:block;font-size:10.5px;margin-bottom:2px;"><input type="checkbox" ${completedSet.has(u)?'checked':''} onchange="toggleTrackUnit('${stuId}','${track.id}', this.checked, '${u.replace(/'/g,"\\'")}')"> ${u}</label>`).join('') : '<span style="font-size:10px;color:#aaa;">이 학년학기에 등록된 단원이 없어요. 커리큘럼 설정에서 STEP을 먼저 등록해주세요.</span>'}
@@ -3814,7 +3815,7 @@ function renderClassRow(cls, s, date, rec, hwText, bookNames, focusRecommended=f
 
       <div class="class-record-box">
         <h4>문제 적용</h4>
-        ${renderPracticeTracks(s.id, date)}
+        ${renderPracticeTracks(s.id, date, cls.id)}
       </div>
     </div>
 
@@ -3849,13 +3850,14 @@ async function updateClassRec(clsId,date,stuId,field,val){
   const key=clsId+'_'+date;
   db.classRecords[key]=db.classRecords[key]||{};
   const before={...(db.classRecords[key][stuId]||{})};
-  const next={...before,[field]:val};
-  if(field==='stepId') next.stepLabelSnapshot=val?(stepShortLabel(val)||stepLabel(val)||before.stepLabelSnapshot||''):'';
-  if(field==='extraSteps') next.extraStepLabelSnapshots=(Array.isArray(val)?val:[]).map(id=>stepShortLabel(id)||stepLabel(id)||id);
+  const patch={[field]:val};
+  if(field==='stepId') patch.stepLabelSnapshot=val?(stepShortLabel(val)||stepLabel(val)||before.stepLabelSnapshot||''):'';
+  if(field==='extraSteps') patch.extraStepLabelSnapshots=(Array.isArray(val)?val:[]).map(id=>stepShortLabel(id)||stepLabel(id)||id);
+  const next={...before,...patch};
   db.classRecords[key][stuId]=next;
   render(); // 입력 즉시 일일 리포트에 반영
-  const ok=await fsSet('classRecords',key,{[stuId]:next});
-  if(!ok){
+  const ok=await fsSet('classRecords',key,{[stuId]:patch});
+  if(!ok && db.classRecords[key]?.[stuId]===next){
     db.classRecords[key][stuId]=before;
     render();
   }
@@ -9317,7 +9319,7 @@ function renderFeedbackPreview(stuId,type,traffic,comment,dailyDate){
     const ctx=classRecordContextForStudentDate(stuId,date);
     const cls=ctx.cls||classForStudent(stuId);
     const text=buildDailyReportText(s,date,ctx.record||{},cls?.dayGroup||'',cls?.id||'');
-    return `<div style="margin-bottom:8px;font-size:11px;color:#8a8674;">선택한 날짜의 출석·일일TEST·오늘 진도·문제 적용·숙제 현황을 그대로 읽어옵니다.</div><pre style="white-space:pre-wrap;font-family:inherit;font-size:13px;line-height:1.7;margin:0;">${text}</pre><button class="btn sm outline" style="margin-top:10px;" onclick="copyText(this)" data-text="${encodeURIComponent(text)}">텍스트 복사하기</button>`;
+    return `<div style="margin-bottom:8px;font-size:11px;color:#8a8674;">선택한 날짜의 출석·일일TEST·오늘 진도·문제 적용·숙제 현황을 그대로 읽어옵니다.</div><pre style="white-space:pre-wrap;font-family:inherit;font-size:13px;line-height:1.7;margin:0;">${escapeHtml(text)}</pre><button class="btn sm outline" style="margin-top:10px;" onclick="copyText(this)" data-text="${encodeURIComponent(text)}">텍스트 복사하기</button>`;
   }
   const s = studentById(stuId);
   const scores = studentDailyScores(stuId);
@@ -13080,8 +13082,8 @@ initFirebase();
 <script src="book-tracker-print.js?v=20261207-queue"></script>
 <script src="book-tracker.js?v=20261212-archive-readd"></script>
 <script src="textbook-shelf.js?v=20261208-archive"></script>
-<script src="textbook-page-progress.js?v=20261214"></script>
-<script src="lesson-planner.js?v=20261213"></script>
+<script src="textbook-page-progress.js?v=20261214-rounds"></script>
+<script src="lesson-planner.js?v=20261214-rounds"></script>
 </body>
 </html>
 

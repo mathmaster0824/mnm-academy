@@ -75,7 +75,7 @@
     }
     return {completed, dates, ambiguous};
   }
-  function forecast({student, trackId, courses, cls, records, today}) {
+  function forecast({student, trackId, courses, cls, records, today, textbookSteps=[]}) {
     const plan = student?.tracks?.[trackId];
     if (!plan) return null;
     const steps = planSteps(plan,courses);
@@ -84,6 +84,12 @@
     }
     const calendar = lessonCalendar(cls);
     const actual = actualProgress({student,records,courses,trackId,today,steps});
+    const sequence=new Set(steps.map(step=>step.id));
+    for(const {stepId,date,classIds} of textbookSteps){
+      if (!sequence.has(stepId) || !validDate(date) || date<plan.startDate || date>today) continue;
+      actual.completed.add(stepId);
+      if (classIds?.includes(cls?.id) && !records.some(row=>row.date===date&&row.attendance==='결석')) actual.dates.add(date);
+    }
     const pending = new Map(steps.filter(step=>!actual.completed.has(step.id)).map(step=>[step.id,step]));
     const order = new Map(steps.map((step,index)=>[step.id,index]));
     const locks = Object.entries(plan.overrides || {}).filter(([day])=>validDate(day) && day>=today)
@@ -146,6 +152,7 @@
     const prior = student.tracks?.[trackId];
     return {...student, tracks:{...student.tracks,[trackId]:{
       courseId:course.id,startDate:input.startDate,startStepId:input.startStepId,stepsPerLesson,overrides:prior?.overrides || {},
+      ...(prior?.courseId===course.id && prior.textbook ? {textbook:prior.textbook} : {}),
     }}};
   }
   function saveOverride(student, trackId, date, stepIds, courses, today) {
@@ -190,6 +197,7 @@
   function stop() {
     active?.stopPlans?.();
     active?.stopActual?.();
+    active?.books.forEach(entry=>entry.stop?.());
     active = null;
     closeEditor();
   }
@@ -213,7 +221,7 @@
           const date = doc.id.slice(-10);
           if (!validDate(date) || doc.id!==prefix+date) continue;
           for (const [studentId,record] of Object.entries(doc.data())) {
-            if (!record?.stepId && !record?.extraSteps?.length) continue;
+            if (!record?.stepId && !record?.extraSteps?.length && record?.attendance!=='결석') continue;
             const rows = actual.get(studentId) || [];
             rows.push({date,stepId:record.stepId,extraSteps:record.extraSteps,stepType:record.stepType,attendance:record.attendance});
             actual.set(studentId,rows);
@@ -229,11 +237,74 @@
         refresh();
       });
   }
+  const roundFor = key => tracks[key]?.phase==='개념' ? 'concept' : 'practice';
+  const bindingKey = (studentId, planId) => JSON.stringify([studentId,planId]);
+
+  function projectTextbooks(ctx) {
+    const used=new Set();
+    for(const [studentId,student] of Object.entries(ctx.plans)) {
+      for(const [planId,plan] of Object.entries(student.tracks || {})) {
+        const binding=plan.textbook;
+        if(!tracks[planId] || !binding?.trackId || !binding.textbookId || binding.round!==roundFor(planId)) continue;
+        const key=bindingKey(studentId,planId);
+        used.add(key);
+        const signature=JSON.stringify(binding);
+        const old=ctx.books.get(key);
+        if(old?.signature===signature)continue;
+        old?.stop?.();
+        const entry={signature};
+        ctx.books.set(key,entry);
+        entry.stop=window.textbookPageProgress?.watchBinding(studentId,binding,data=>{
+          if(active!==ctx || ctx.books.get(key)!==entry)return;
+          entry.data=data;
+          refresh();
+        });
+      }
+    }
+    for(const [key,entry] of ctx.books)if(!used.has(key)){entry.stop?.();ctx.books.delete(key);}
+  }
+
+  function textbookPlans(classId,studentId,courseId,round) {
+    if(!classId || active?.classId!==classId || !active.loaded)return [];
+    return Object.entries(active.plans[studentId]?.tracks || {}).filter(([id,plan])=>
+      tracks[id] && plan.courseId===courseId && roundFor(id)===round).map(([id,plan])=>({id,label:tracks[id].label,binding:plan.textbook}));
+  }
+
+  async function bindTextbook(classId,studentId,planId,courseId,binding) {
+    if(session?.mode!=='director' || !tracks[planId] || !classId || (binding && roundFor(planId)!==binding.round))return;
+    const target=ref(classId);
+    await fsdb.runTransaction(async tx=>{
+      const current=(await tx.get(target)).data();
+      const student=current?.students?.[studentId];
+      const plan=student?.tracks?.[planId];
+      if(plan?.courseId!==courseId)throw Error('연결할 기존 과정과 예정 진도를 확인해 주세요.');
+      if(binding){
+        if(Object.entries(student.tracks).some(([id,other])=>id!==planId && other.textbook?.trackId===binding.trackId &&
+            other.textbook.textbookId===binding.textbookId && other.textbook.round===binding.round)) {
+          throw Error('같은 교재 회독이 다른 예정 진도에 이미 연결되어 있습니다.');
+        }
+        const [book,progress,cls]=await Promise.all([
+          tx.get(fsdb.collection('textbooks').doc(binding.textbookId)),
+          tx.get(fsdb.collection('practiceProgress').doc(studentId)),
+          tx.get(fsdb.collection('classes').doc(classId)),
+        ]);
+        if(book.data()?.courseId!==courseId || !cls.data()?.studentIds?.includes(studentId) ||
+           !progress.data()?.tracks?.some(track=>track.id===binding.trackId&&track.courseId===courseId&&(!track.textbookId||track.textbookId===binding.textbookId))) {
+          throw Error('교재 판본, 반, 학생의 교재 배정을 확인해 주세요.');
+        }
+      }
+      const {textbook,...rest}=plan;
+      const next=binding?{...rest,textbook:binding}:rest;
+      const students={...current.students,[studentId]:{...student,tracks:{...student.tracks,[planId]:next}}};
+      tx.set(target,{classId,students},{mergeFields:['classId','students']});
+    });
+  }
+
   function useClass(cls) {
     if (session?.mode!=='director') return;
     if (active?.classId===cls.id) return;
     stop();
-    const ctx = active = {classId:cls.id,plans:{},actual:new Map(),from:'',actualReady:true,loaded:false};
+    const ctx = active = {classId:cls.id,plans:{},actual:new Map(),books:new Map(),from:'',actualReady:true,loaded:false};
     ctx.stopPlans = ref(cls.id).onSnapshot({includeMetadataChanges:true},doc=>{
       if (active!==ctx || doc.metadata?.fromCache || doc.metadata?.hasPendingWrites) return;
       ctx.loaded = true;
@@ -242,6 +313,7 @@
       const form = editor?.dialog.querySelector('[data-lesson-settings]');
       if (form && !form.dataset.dirty) renderSettings();
       projectHistory(ctx);
+      projectTextbooks(ctx);
       refresh();
     },()=>{
       if (active!==ctx) return;
@@ -254,8 +326,18 @@
     renderResults();
   }
   function currentForecast(studentId, trackId) {
-    return forecast({student:active.plans[studentId], trackId,courses:db.courses,cls:classById(active.classId),
-      records:active.actual.get(studentId) || [],today:academicTodayISO()});
+    const student=active.plans[studentId];
+    const plan=student?.tracks?.[trackId];
+    const binding=plan?.textbook;
+    const linked=active.books.get(bindingKey(studentId,trackId));
+    const assigned=Boolean(binding && db.practiceProgress[studentId]?.tracks?.some(track=>track.id===binding.trackId && track.courseId===plan.courseId &&
+      (!track.textbookId || track.textbookId===binding.textbookId)));
+    const progress=assigned && linked?.data?.courseId===plan.courseId ? linked.data.progress : null;
+    const result=forecast({student,trackId,courses:db.courses,cls:classById(active.classId),
+      records:active.actual.get(studentId) || [],today:academicTodayISO(),textbookSteps:progress?.steps || []});
+    if(result && binding) result.textbookStatus=progress ? (progress.total ? `교재 ${progress.complete}/${progress.total}쪽 완료` : '교재 학습 범위 확인 필요') :
+      linked?.data?.error || (!linked?.data ? '교재 진도 확인 중…' : '연결된 교재 배정 확인 필요');
+    return result;
   }
   function status() {
     if (active.planError || active.actualError) return '예정 진도 자료를 불러오지 못했습니다.';
@@ -276,7 +358,7 @@
           ? '실제 진도 반영됨' : next && date>=academicTodayISO() ? '다음 '+fmtDate(next.date)+' · '+summarizeSteps(next.steps)
           : plan.remaining ? '선택 날짜에 예정 없음' : '남은 STEP 없음';
         const conflict = plan.ambiguous.length || plan.rows.some(item=>item.issues.length);
-        return '<div>'+h(tracks[id].label+' · '+description+(conflict?' · 확인 필요':''))+'</div>';
+        return '<div>'+h(tracks[id].label+' · '+description+(plan.textbookStatus?' · '+plan.textbookStatus:'')+(conflict?' · 확인 필요':''))+'</div>';
       });
     }
     return '<div data-lesson-plan-summary style="font-size:11px;margin:0 0 6px"><b>예정 진도</b> '+
@@ -380,8 +462,10 @@
     if (!plan || plan.error) { host.textContent=plan?.error || '설정을 저장하면 기존 STEP 순서대로 예정 진도가 생성됩니다.'; return; }
     const rows=plan.rows.slice(0,ctx.limit);
     const conflicts=plan.rows.filter(row=>row.issues.length);
+    const savedTrack=active.plans[ctx.studentId]?.tracks?.[ctx.trackId];
     host.innerHTML='<p>실제 기록 '+plan.completed+' STEP · 남은 '+plan.remaining+' STEP'+
       (plan.unplaced?' · 일정 또는 수동 계획 확인 필요 '+plan.unplaced+' STEP':'')+'</p>'+
+      (plan.textbookStatus?'<p>'+h(plan.textbookStatus)+' <button type="button" class="btn sm outline" data-unlink>교재 연결 해제</button></p>':'')+
       (plan.actualDates.includes(academicTodayISO())?'<p>오늘 실제 진도는 기존 수업 기록에서 반영했습니다.</p>':'')+
       (conflicts.length?'<p data-plan-conflicts>수동 계획 확인 필요 '+conflicts.length+'건 · '+h(conflicts.map(row=>fmtDate(row.date)).join(', '))+'</p>':'')+
       '<div>'+rows.map(row=>'<div class="row" data-plan-date="'+h(row.date)+'" style="margin:4px 0;gap:6px"><b>'+
@@ -394,6 +478,16 @@
       plan.ambiguous.map(item=>'<label>실제 진도 '+h(fmtDate(item.date))+' <select data-actual="'+h(item.date)+'">'+
         options([['','구분 선택'],...item.tracks.map(id=>[id,tracks[id].label])])+'</select></label>').join('');
     host.querySelector('[data-custom]').onclick=()=>editOverride(ctx.date>=academicTodayISO()?ctx.date:academicTodayISO());
+    const unlink=host.querySelector('[data-unlink]');
+    if(unlink)unlink.onclick=async()=>{
+      unlink.disabled=true;
+      const message=ctx.dialog.querySelector('[data-message]');
+      try {
+        await bindTextbook(ctx.classId,ctx.studentId,ctx.trackId,savedTrack.courseId,null);
+        message.textContent='교재 연결을 해제했습니다.';
+      } catch(error){message.textContent=error.message;}
+      finally{unlink.disabled=false;}
+    };
     const more=host.querySelector('[data-more]');
     if (more) more.onclick=()=>{ctx.limit+=8;renderResults();};
     host.querySelectorAll('[data-edit]').forEach(button=>button.onclick=()=>editOverride(button.dataset.edit));
@@ -431,5 +525,5 @@
     form.querySelector('[data-reset]').onclick=()=>commit(form.elements.date.value,null);
     form.elements.date.focus();
   }
-  window.lessonPlanner={useClass,stop,summary,open};
+  window.lessonPlanner={useClass,stop,summary,open,textbookPlans,bindTextbook};
 })();

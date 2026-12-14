@@ -15,19 +15,24 @@ const studentId = 'qa-student';
 const date = '2026-12-14';
 const originalTrack = { id: 'track-1', book: '등록된 익힘책', courseId: 'course-1', completedUnits: ['기존 단원'], done: false };
 const originalClass = { [studentId]: { attendance: '출석', stepId: 'kept-step', note: '기존 기록' } };
+const fixed = { '2026-12-16': [{id:'step-fixed',name:'수동 고정 STEP'}] };
 
 async function seed(admin) {
   const norm = { title: '같은 제목 교재', courseId: 'course-1', grade: '중1', semester: '1학기' };
   const docs = {
     ['students/' + studentId]: { name: '검증 학생', classId: 'class-1', status: 'active', grade: '중1' },
-    'classes/class-1': { name: '검증반', studentIds: [studentId] },
-    'courses/course-1': { name: '중1-1', steps: [] },
+    'classes/class-1': { name: '검증반', studentIds: [studentId], dayGroup:'mon-wed' },
+    'courses/course-1': { name: '중1-1', steps: [{id:'step-a',name:'첫 STEP'},{id:'step-b',name:'다음 STEP'},{id:'step-fixed',name:'수동 고정 STEP'}] },
+    'meta/lessonPlans_class-1': {classId:'class-1',students:{[studentId]:{tracks:{
+      currentConcept:{courseId:'course-1',startDate:date,startStepId:'step-a',stepsPerLesson:1,overrides:fixed},
+      currentPractice:{courseId:'course-1',startDate:date,startStepId:'step-a',stepsPerLesson:1,overrides:{}},
+    }}}},
     ['practiceProgress/' + studentId]: { tracks: [originalTrack] },
     ['classRecords/class-1_' + date]: originalClass,
     'textbooks/edition-a': { ...norm, edition: '2025 판' },
     'textbooks/edition-b': { ...norm, edition: '2026 판' },
     'textbooks/other-course': { ...norm, courseId: 'other', title: '다른 과정 교재' },
-    'problemSources/student-b': { textbookId: 'edition-b', assetKind: 'problems', fileName: '2026 학생용.pdf' },
+    'problemSources/student-b': { textbookId: 'edition-b', assetKind: 'problems', fileName: '2026 학생용.pdf', pageCount:6 },
     'problemSources/teacher-b': { textbookId: 'edition-b', assetKind: 'teacher', fileName: '2026 교사용.pdf' },
     'problemSources/student-a': { textbookId: 'edition-a', assetKind: 'problems', fileName: '2025 학생용.pdf' },
     'problemDrafts/occurrence-2': { sourceId: 'student-b', page: 3, problemNo: '2', canonicalProblemId: 'p2', status: 'saved', middleUnit: '정수와 유리수' },
@@ -84,12 +89,15 @@ async function main() {
         db[coll] = rows.docs.map(doc => ({ id: doc.id, ...doc.data() }));
       }
       db.practiceProgress[studentId] = (await fsdb.collection('practiceProgress').doc(studentId).get()).data();
+      window.todayISO = () => date;
+      window.academicTodayISO = () => date;
+      lessonPlanner.useClass(db.classes[0]);
       document.getElementById('loginScreen').style.display = 'none';
       document.getElementById('appShell').style.display = 'block';
-      document.getElementById('mainArea').innerHTML = renderPracticeTracks(studentId, date);
+      document.getElementById('mainArea').innerHTML = renderPracticeTracks(studentId, date, 'class-1');
     }, { studentId, date });
     await page.getByRole('button', { name: '문항 O/X', exact: true }).click();
-    const dialog = page.getByRole('dialog');
+    const dialog = page.getByRole('dialog',{name:/문항 O\/X/});
     const pageNumber = dialog.getByLabel('PDF 쪽', { exact: true });
     const load = dialog.getByRole('button', { name: '문항 불러오기', exact: true });
     const save = dialog.getByRole('button', { name: 'O/X 저장', exact: true });
@@ -97,6 +105,19 @@ async function main() {
     assert.equal(await dialog.getByRole('option', { name: '다른 과정 교재', exact: false }).count(), 0);
     await dialog.getByRole('option', { name: '2026 학생용.pdf', exact: true }).waitFor({ state: 'attached' });
     assert.equal(await dialog.getByRole('option', { name: '2026 교사용.pdf', exact: true }).count(), 0);
+    await dialog.getByRole('button',{name:'범위·STEP 설정'}).click();
+    const range = page.getByRole('dialog',{name:/개념회독 학습 범위/});
+    await range.getByLabel('시작 PDF 쪽').fill('3');
+    await range.getByLabel('끝 PDF 쪽').fill('3');
+    await range.getByLabel('기존 STEP').selectOption('step-a');
+    await range.getByRole('button',{name:'범위 추가'}).click();
+    await range.getByLabel('시작 PDF 쪽').nth(1).fill('4');
+    await range.getByLabel('끝 PDF 쪽').nth(1).fill('4');
+    await range.getByLabel('기존 STEP').nth(1).selectOption('step-b');
+    await range.getByRole('button',{name:'범위 저장'}).click();
+    await dialog.getByText(/완료 0\/2쪽/).waitFor();
+    await dialog.getByRole('button',{name:'이 교재 연결'}).click();
+    await dialog.getByText('예정 진도에 교재를 연결했습니다.',{exact:true}).waitFor();
     await pageNumber.fill('3');
     await load.click();
     await dialog.getByText('0/2문항 풀이 · 다음 미풀이 2번', { exact: true }).waitFor();
@@ -120,6 +141,8 @@ async function main() {
     await dialog.getByLabel('원본에서 이 쪽의 문항 번호를 모두 확인함').check();
     await save.click();
     await dialog.getByText(/새 풀이 1문항 · 정정 1문항.*쪽 완료/).waitFor();
+    await dialog.getByText(/완료 1\/2쪽/).waitFor();
+    await dialog.getByText(/PDF 4쪽.*문항표 확인 필요/).waitFor();
     const revised = (await row.get()).data();
     assert.equal(revised.printedPage, 9);
     assert.equal(revised.marks['occurrence-2'].firstMark, 'X');
@@ -142,12 +165,30 @@ async function main() {
     await dialog.getByText('이 PDF 쪽에서 번호가 확인된 검수 문항을 찾지 못했습니다.', { exact: true }).waitFor();
     await assertFails(env.authenticatedContext('another-pupil').firestore().doc(row.path).get());
     assert.deepEqual((await admin.doc('practiceProgress/' + studentId).get()).data(), { tracks: [originalTrack] });
-    assert.deepEqual((await admin.doc('classRecords/class-1_' + date).get()).data(), originalClass);
+    const savedClass=(await admin.doc('classRecords/class-1_' + date).get()).data()[studentId];
+    const {textbookProgress,...priorFields}=savedClass;
+    assert.deepEqual(priorFields,originalClass[studentId]);
+    assert.deepEqual(Object.values(textbookProgress).map(result=>[result.round,result.firstCount,result.correctedCount]).sort(),[['concept',2,1],['practice',1,0]]);
+    const report=await page.evaluate(async ({studentId,date})=>{
+      const snap=await fsdb.collection('classRecords').doc('class-1_'+date).get();
+      return buildDailyReportText(studentById(studentId),date,snap.data()[studentId],'mon-wed','class-1');
+    },{studentId,date});
+    assert.match(report,/개념회독: 같은 제목 교재 · 중1 · 1학기 · 2026 판 · 정수와 유리수 · 9쪽 · 새 풀이 2문항 · 정정 1문항/);
+    assert.match(report,/유형회독: 같은 제목 교재 .* PDF 3쪽 · 새 풀이 1문항/);
+    assert.match(report,/특이사항: 기존 기록/);
+    await dialog.getByRole('button',{name:'닫기'}).click();
+    await page.evaluate(({studentId,date})=>lessonPlanner.open('class-1',studentId,date),{studentId,date});
+    const planner=page.getByRole('dialog');
+    await planner.getByText(/실제 기록 1 STEP · 남은 2 STEP/).waitFor();
+    assert.match(await planner.locator('[data-plan-date="2026-12-16"]').innerText(),/수동 고정\s+수동 고정 STEP/);
+    const planned=(await admin.doc('meta/lessonPlans_class-1').get()).data().students[studentId].tracks;
+    assert.deepEqual(planned.currentConcept.overrides,fixed);
+    assert.equal(planned.currentPractice.textbook,undefined);
     const backup = await page.evaluate(() => buildFullBackupSnapshot());
     assert.deepEqual(backup._backupMeta.failed, []);
     assert.equal(Object.keys(backup.textbookPageResults).length, 2);
     assert.deepEqual(errors, []);
-    console.log('PASS 390px 반별 교재 카드 → 판본과 PDF 분리 → 검수 문항 O/X → 다음 미풀이 → 정정·회독 분리 → 원본과 JSON 백업 보존');
+    console.log('PASS 판본과 PDF 식별 · 전체 범위 부분 진도 · 미풀이 이동 · 회독별 STEP 재계산 · 수동 고정 · 일일 리포트 · 원본과 JSON 백업');
   } finally {
     await browser?.close();
     await env.cleanup();
