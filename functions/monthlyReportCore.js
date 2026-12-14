@@ -63,6 +63,36 @@ function mrSubmissionKind(sub) {
  *  kmm [{date,score,range}]
  *  stepLabelOf(stepId, rec) → 표시용 STEP 이름 (없으면 스냅샷 사용)
  */
+function mrVideoKey(item) {
+  return item.assignmentId ? JSON.stringify(['id',item.assignmentId]) : JSON.stringify(['legacy',item.title,item.url,item.assignedAt]);
+}
+function mrVideoReview(reviews,item) {
+  var key=mrVideoKey(item);
+  return (reviews || []).find(function (row) { return row.key===key; });
+}
+function mrVideoState(item,reviews) {
+  var evidence=mrVideoReview(reviews,item);
+  var last=evidence?.events?.at(-1);
+  return {done:Boolean(item.done || last?.confirmed), direct:Boolean(last?.confirmed), photo:Boolean(item.done && item.photos?.length), at:last?.at || ''};
+}
+function mrVideoSummary(records) {
+  var counts={total:0,completed:0,direct:0,photo:0};
+  records.forEach(function (rec) {
+    (rec.videoAssignments || []).forEach(function (item) {
+      var state=mrVideoState(item,rec.videoAssignmentReviews);
+      counts.total++;
+      if(state.done) counts.completed++;
+      if(state.direct) counts.direct++;
+      if(state.photo) counts.photo++;
+    });
+  });
+  return counts;
+}
+function mrVideoLine(stats) {
+  if(!stats?.total) return '';
+  return '· 동영상 숙제: '+stats.completed+'/'+stats.total+' 완료 · 원장 직접 확인 '+stats.direct+'건 · 필기사진 인증 '+stats.photo+'건';
+}
+
 function mrBuildMonthlyReport(input) {
   var range = mrMonthRange(input.month);
   var today = input.today || range.end;
@@ -174,6 +204,8 @@ function mrBuildMonthlyReport(input) {
     scores: { dailyTests: tests, average: avg, kmm: kmm }, notes: notes, nextDirection: dir,
     perClass: multi ? perClass : []
   };
+  var videos=mrVideoSummary(records.map(function (r) { return r.rec || {}; }));
+  if(videos.total) data.videoHomework=videos;
   return { data: data, text: mrRenderText(input.student, data, clsName, multi), sig: mrHash(JSON.stringify(data)) };
 }
 
@@ -207,6 +239,8 @@ function mrRenderText(student, d, clsName, multi) {
   } else if (d.homework.submittedDays) {
     L.push('· 제출 완료 ' + d.homework.submittedDays + '일 (주간 숙제 계획 기록 없음)');
   } else L.push('· ' + MR_NONE);
+  var videoLine=mrVideoLine(d.videoHomework);
+  if(videoLine) L.push(videoLine);
   L.push('');
   L.push('4. 숙제 완성도 (수업 시간 확인)');
   var c = d.completeness, ratedN = c['상'] + c['중'] + c['하'];
