@@ -6,6 +6,7 @@
   let current=null;
   const h=value=>escapeHtml(value ?? '');
   const dateFormat=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',dateStyle:'short'});
+  const firstAccuracyLabels={unlearned:['미학습','gray'],insufficient:['판단 보류','gray'],stable:['안정','green'],good:['양호','blue'],improve:['보완','yellow'],focus:['집중','red']};
 
   function close() {
     const previous=current;
@@ -28,7 +29,7 @@
     dialog.innerHTML='<div class="row between"><h3 id="evidenceTitle">'+h(studentById(studentId).name)+
       (month?' '+h(month)+' 유형별 학습 기록':' 문항별 학습 이력')+'</h3>'+
       '<button type="button" data-close class="btn sm outline">닫기</button></div><p data-status role="status"></p><div data-evidence></div>';
-    const state=current={dialog,studentId,month,store:window.openTypeLearningStore(fsdb,firebase),limit:25,filter:''};
+    const state=current={dialog,studentId,month,store:window.openTypeLearningStore(fsdb,firebase),limit:25,filter:'',course:''};
     dialog.querySelector('[data-close]').onclick=close;
     dialog.addEventListener('close',()=>{if(current===state)close();});
     document.body.append(dialog);
@@ -70,15 +71,30 @@
   }
   function paint(state) {
     const {history,types}=state.evidence;
-    const names=new Map((state.catalog?.data.records||[]).map(row=>[row.id,row.name]));
-    const shown=state.filter?history.filter(row=>row.typeId===state.filter):history;
+    const catalog=state.catalog?.data;
+    const names=new Map((catalog?.records||[]).map(row=>[row.id,row.name]));
+    const scope=state.course?catalog.records.filter(row=>row.kind==='type'&&row.courseId===state.course):[];
+    const byType=new Map(types.map(row=>[row.type.id,row]));
+    const typeList=state.course?scope.map(type=>byType.get(type.id)||{type,firstAccuracy:core.firstAttemptAccuracy([]),
+      unresolved:0,retest:0,similar:0,relatedSkills:[]}):[...types];
+    typeList.sort((a,b)=>b.unresolved-a.unresolved||a.type.name.localeCompare(b.type.name,'ko'));
+    const typeIds=new Set(typeList.map(row=>row.type.id));
+    const shown=history.filter(row=>(!state.course||typeIds.has(row.typeId))&&(!state.filter||row.typeId===state.filter));
     const host=state.dialog.querySelector('[data-evidence]');
-    const typeList=[...types].sort((a,b)=>b.unresolved-a.unresolved||a.type.name.localeCompare(b.type.name,'ko'));
     host.innerHTML='<p>'+ (state.catalog?'승인 분류 '+names.size+'개':'연결된 승인 분류 없음')+' · 이력 '+history.length+'건</p>'+
-      (typeList.length?'<h4>유형별 학습 근거</h4>'+typeList.map(row=>'<div class="row" style="margin:5px 0">'+
+      (catalog?.courses.length?'<label for="evidenceCourse">과정</label> <select id="evidenceCourse" data-course><option value="">기록이 있는 유형</option>'+
+        catalog.courses.map(course=>'<option value="'+h(course.id)+'" '+(course.id===state.course?'selected':'')+'>'+h(course.name)+'</option>').join('')+'</select>':'')+
+      (typeList.length?'<h4>유형별 학습 근거</h4>'+typeList.map(row=>{
+        const score=row.firstAccuracy;
+        const [label,color]=firstAccuracyLabels[score.status];
+        const badge='<span class="badge '+color+'" '+(color==='blue'?'style="background:#eaf2ff;color:#30567d;"':'')+'>'+label+'</span>';
+        return '<div class="row" style="margin:5px 0">'+
         '<b>'+h(row.type.name)+'</b> <span class="badge gray">'+h(row.type.stage||'단계 미지정')+'</span> '+
-        '<span>'+h(core.signals[row.signal.status])+' · 미해결 '+row.unresolved+' · 최초 '+row.first+' · 재시험 '+row.retest+' · 유사 '+row.similar+'</span>'+
-        (row.relatedSkills.length?'<small>점검 후보 SKILL '+h(row.relatedSkills.map(skill=>skill.name).join(', '))+'</small>':'')+'</div>').join(''):'')+
+        '<span>최초 정답률 '+(score.total?score.correct+'/'+score.total+'문항 ('+score.percent+'%)':'채점 기록 없음')+' '+badge+'</span> '+
+        '<span>미해결 '+row.unresolved+' · 재시험 '+row.retest+' · 유사 '+row.similar+'</span>'+
+        (row.signal?.source==='manual-preview'?'<small>기존 수동 판정 '+h(core.signals[row.signal.status])+'</small>':'')+
+        (row.relatedSkills.length?'<small>점검 후보 SKILL '+h(row.relatedSkills.map(skill=>skill.name).join(', '))+'</small>':'')+'</div>';
+      }).join(''):'')+
       '<div class="row between"><h4>풀이 및 채점 기록</h4><label for="evidenceType">유형</label> <select id="evidenceType" data-type><option value="">전체</option>'+
       typeList.map(({type})=>'<option value="'+h(type.id)+'" '+(type.id===state.filter?'selected':'')+'>'+h(type.name)+'</option>').join('')+'</select></div>'+
       (shown.length?shown.slice(0,state.limit).map(row=>{
@@ -90,6 +106,8 @@
       }).join(''):'<p>저장된 학습 이력이 없습니다.</p>')+
       (shown.length>state.limit?'<button type="button" class="btn sm outline" data-more>더 보기</button>':'');
     host.querySelector('[data-type]').onchange=event=>{state.filter=event.target.value;state.limit=25;paint(state);};
+    const course=host.querySelector('[data-course]');
+    if(course) course.onchange=event=>{state.course=event.target.value;state.filter='';state.limit=25;paint(state);};
     host.querySelector('[data-more]')?.addEventListener('click',()=>{state.limit+=25;paint(state);});
   }
   window.studentLearningEvidence={open,button,close};
