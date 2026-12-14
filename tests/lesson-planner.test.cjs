@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const {test} = require('node:test');
-const {forecast, saveSettings, saveOverride} = require('../lesson-planner');
+const {forecast, saveSettings, saveOverride, batchStudentPlan} = require('../lesson-planner');
 
 const steps = ['a','b','c','d','e','f'].map(id=>({id,name:'Unit 1 > STEP '+id}));
 const courses = [{id:'original-course',steps}];
@@ -106,4 +106,40 @@ test('schedules beyond one year and respects a make-up within a long closure',()
   assert.deepEqual(slots(result).slice(0,2),[['2027-02-05','step-0'],['2028-01-03','step-1']]);
   assert.equal(result.rows.length,120);
   assert.equal(result.unplaced,0);
+});
+
+test('registers only one verified edition and preserves prior plans, completed textbooks and overlapping rounds',()=>{
+  const book={id:'edition',title:'교재 A'};
+  const assigned={id:'assigned',courseId:settings.courseId,book:'교재 A',textbookId:book.id};
+  const draft=saveSettings({},trackId,{...settings,endStepId:'c'},courses).tracks[trackId];
+  const check=extra=>batchStudentPlan({student:{},trackId,book,uniqueTitle:true,courses,plan:draft,assigned:[assigned],...extra});
+  const proposed=check({uniqueTitle:false});
+  assert.equal(proposed.type,'ready');
+  assert.deepEqual(proposed.plan.textbook,{textbookId:'edition',trackId:'assigned',round:'concept'});
+  assert.equal(check({assigned:[{...assigned,textbookId:'different'}]}).type,'mismatch');
+  assert.equal(check({assigned:[{...assigned,textbookId:'',book:' 교재  A '}]}).type,'ready');
+  assert.equal(check({assigned:[{...assigned,textbookId:''}],uniqueTitle:false}).type,'mismatch');
+  assert.equal(check({assigned:[assigned,{...assigned,id:'other-assignment'}]}).type,'mismatch');
+  assert.equal(check({assigned:[{...assigned,done:true}]}).type,'completed');
+  const locked=saveOverride(student,trackId,today,['b'],courses,today);
+  assert.match(check({student:locked}).label,/수동 고정 1일/);
+  assert.equal(check({student:{tracks:{[trackId]:proposed.plan}}}).type,'duplicate');
+  assert.equal(check({student:saveSettings({},'advanceConcept',settings,courses)}).type,'conflict');
+  assert.equal(check({student:saveSettings({},'currentPractice',settings,courses)}).type,'ready');
+  assert.deepEqual(locked.tracks[trackId].overrides[today],[steps[1]]);
+});
+
+test('limits forecasts to the selected STEP range and skips earlier verified textbook progress for a batch plan',()=>{
+  const input={...settings,startDate:today,startStepId:'b',endStepId:'d'};
+  const base=saveSettings({},trackId,input,courses);
+  const textbookSteps=[{stepId:'b',date:'2026-12-10',classIds:[cls.id]},{stepId:'e',date:today,classIds:[cls.id]}];
+  assert.deepEqual(slots(plan({student:base,textbookSteps})),[[today,'b'],['2026-12-16','c'],['2026-12-21','d']]);
+  const batch={tracks:{[trackId]:{...base.tracks[trackId],countEarlierTextbookProgress:true}}};
+  const result=plan({student:batch,textbookSteps});
+  assert.deepEqual(slots(result),[[today,'c'],['2026-12-16','d']]);
+  assert.deepEqual(result.actualDates,[]);
+  assert.equal(result.completed,1);
+  assert.throws(()=>saveSettings({},trackId,{...input,endStepId:'a'},courses),/STEP 범위/);
+  assert.throws(()=>saveOverride(batch,trackId,today,['e'],courses,today),/현재 과정/);
+  assert.equal(saveSettings(batch,trackId,{...settings,startDate:today},courses).tracks[trackId].endStepId,'d');
 });

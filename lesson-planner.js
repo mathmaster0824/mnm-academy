@@ -9,6 +9,7 @@
   };
   const regularDays = {'mon-wed':[1,3], 'tue-thu':[2,4]};
   const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+  const roundFor = key => tracks[key]?.phase==='개념' ? 'concept' : 'practice';
   function validDate(date) {
     if (!datePattern.test(date)) return false;
     const value = new Date(date + 'T00:00:00Z');
@@ -45,7 +46,8 @@
   function planSteps(plan, courses) {
     const steps = courses.find(course=>course.id===plan?.courseId)?.steps || [];
     const origin = steps.findIndex(step=>step.id===plan?.startStepId);
-    return origin<0 ? [] : steps.slice(origin);
+    const end = plan?.endStepId ? steps.findIndex(step=>step.id===plan.endStepId) : steps.length-1;
+    return origin<0 || end<origin ? [] : steps.slice(origin,end+1);
   }
   function actualProgress({student, records, courses, trackId, today, steps}) {
     const byTrack = new Map(Object.entries(student.tracks || {}).filter(([id])=>Object.hasOwn(tracks,id)).map(([id,plan])=>[
@@ -86,9 +88,9 @@
     const actual = actualProgress({student,records,courses,trackId,today,steps});
     const sequence=new Set(steps.map(step=>step.id));
     for(const {stepId,date,classIds} of textbookSteps){
-      if (!sequence.has(stepId) || !validDate(date) || date<plan.startDate || date>today) continue;
+      if (!sequence.has(stepId) || !validDate(date) || date>today || (date<plan.startDate && !plan.countEarlierTextbookProgress)) continue;
       actual.completed.add(stepId);
-      if (classIds?.includes(cls?.id) && !records.some(row=>row.date===date&&row.attendance==='결석')) actual.dates.add(date);
+      if (date>=plan.startDate && classIds?.includes(cls?.id) && !records.some(row=>row.date===date&&row.attendance==='결석')) actual.dates.add(date);
     }
     const pending = new Map(steps.filter(step=>!actual.completed.has(step.id)).map(step=>[step.id,step]));
     const order = new Map(steps.map((step,index)=>[step.id,index]));
@@ -145,15 +147,50 @@
   function saveSettings(student, trackId, input, courses) {
     const course = courses.find(row=>row.id===input.courseId);
     const stepsPerLesson = Number(input.stepsPerLesson);
-    if (!Object.hasOwn(tracks,trackId) || !validDate(input.startDate) || !course?.steps?.some(step=>step.id===input.startStepId) ||
-      !Number.isInteger(stepsPerLesson) || stepsPerLesson<1 || stepsPerLesson>course.steps.length) {
-      throw new Error('과정, 시작일, 시작 STEP, 회차당 STEP 수를 확인해 주세요.');
-    }
     const prior = student.tracks?.[trackId];
+    const sameCourse=prior?.courseId===input.courseId;
+    const endStepId=input.endStepId ?? (sameCourse?prior?.endStepId:'');
+    const plan={courseId:input.courseId,startDate:input.startDate,startStepId:input.startStepId,...(endStepId&&{endStepId})};
+    if (!Object.hasOwn(tracks,trackId) || !validDate(input.startDate) || !planSteps(plan,courses).length ||
+      !Number.isInteger(stepsPerLesson) || stepsPerLesson<1 || stepsPerLesson>course.steps.length) {
+      throw new Error('과정, 시작일, STEP 범위, 회차당 STEP 수를 확인해 주세요.');
+    }
     return {...student, tracks:{...student.tracks,[trackId]:{
-      courseId:course.id,startDate:input.startDate,startStepId:input.startStepId,stepsPerLesson,overrides:prior?.overrides || {},
-      ...(prior?.courseId===course.id && prior.textbook ? {textbook:prior.textbook} : {}),
+      ...plan,stepsPerLesson,overrides:prior?.overrides || {},
+      ...(sameCourse && prior.textbook ? {textbook:prior.textbook} : {}),
+      ...(sameCourse && prior.countEarlierTextbookProgress ? {countEarlierTextbookProgress:true} : {}),
     }}};
+  }
+
+  const bookTitle = value=>String(value ?? '').normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
+  function batchStudentPlan({student, assigned, plan, trackId, book, uniqueTitle, courses}) {
+    const title=bookTitle(book.title);
+    const candidates=assigned.filter(row=>row.id && row.courseId===plan.courseId);
+    const exact=candidates.filter(row=>row.textbookId===book.id);
+    const legacy=candidates.filter(row=>!row.textbookId && bookTitle(row.book)===title);
+    const matches=exact.length?exact:uniqueTitle&&title?legacy:[];
+    const prior=student?.tracks?.[trackId];
+    const steps=planSteps(plan,courses);
+    if(prior){
+      const binding=prior.textbook;
+      const same=prior.courseId===plan.courseId && prior.startDate===plan.startDate && prior.startStepId===plan.startStepId &&
+        planSteps(prior,courses).at(-1)?.id===steps.at(-1)?.id && prior.stepsPerLesson===plan.stepsPerLesson &&
+        binding?.textbookId===book.id && binding.round===roundFor(trackId) && matches.length===1 && matches[0].id===binding.trackId;
+      if(same) return {label:'이미 같은 계획이 등록됨',type:'duplicate'};
+      const fixed=Object.keys(prior.overrides || {}).length;
+      return {label:'기존 '+tracks[trackId].label+' 계획'+(fixed?' · 수동 고정 '+fixed+'일':''),type:'conflict'};
+    }
+    if(matches.length!==1) return {label:matches.length>1 || (legacy.length && !uniqueTitle)
+      ? '배정 교재의 판본을 한 권으로 확인할 수 없음' : '선택한 판본의 교재 배정 없음',type:'mismatch'};
+    const track=matches[0];
+    if(track.done) return {label:'이미 완료한 교재 배정',type:'completed'};
+    const round=roundFor(trackId);
+    const range=new Set(steps.map(step=>step.id));
+    const overlap=Object.entries(student?.tracks || {}).some(([id,other])=>tracks[id] && roundFor(id)===round && (
+      (other.textbook?.textbookId===book.id && other.textbook.trackId===track.id) ||
+      (other.courseId===plan.courseId && planSteps(other,courses).some(step=>range.has(step.id)))));
+    if(overlap) return {label:'같은 회독에 연결된 교재 또는 겹치는 STEP 계획이 있음',type:'conflict'};
+    return {type:'ready',matchedByTitle:!exact.length,plan:{...plan,textbook:{textbookId:book.id,trackId:track.id,round},countEarlierTextbookProgress:true}};
   }
   function saveOverride(student, trackId, date, stepIds, courses, today) {
     const plan = student.tracks?.[trackId];
@@ -171,7 +208,7 @@
   }
 
   if (typeof module==='object' && module.exports) {
-    module.exports = {tracks, forecast, saveSettings, saveOverride};
+    module.exports = {tracks, forecast, saveSettings, saveOverride, batchStudentPlan};
     return;
   }
 
@@ -237,7 +274,6 @@
         refresh();
       });
   }
-  const roundFor = key => tracks[key]?.phase==='개념' ? 'concept' : 'practice';
   const bindingKey = (studentId, planId) => JSON.stringify([studentId,planId]);
 
   function projectTextbooks(ctx) {
@@ -311,7 +347,7 @@
       ctx.planError = false;
       ctx.plans = doc.data()?.students || {};
       const form = editor?.dialog.querySelector('[data-lesson-settings]');
-      if (form && !form.dataset.dirty) renderSettings();
+      if (form && !editor.bulk && !form.dataset.dirty) renderSettings();
       projectHistory(ctx);
       projectTextbooks(ctx);
       refresh();
@@ -368,21 +404,35 @@
   function options(values, selected) {
     return values.map(([value,label])=>'<option value="'+h(value)+'" '+(value===selected?'selected':'')+'>'+h(label)+'</option>').join('');
   }
+  function bulkButton(cls,date) {
+    if(session?.mode!=='director' || !cls.studentIds?.some(id=>studentById(id) && studentById(id).status!=='withdrawn')) return '';
+    const click=h('lessonPlanner.openBulk('+JSON.stringify(cls.id)+','+JSON.stringify(date)+')');
+    return '<button type="button" class="btn sm outline" onclick="'+click+'">예정 진도 일괄 등록</button>';
+  }
   function open(classId, studentId, date) {
     if (session?.mode!=='director' || active?.classId!==classId || !classById(classId)?.studentIds?.includes(studentId)) return;
+    openEditor(classId,studentId,date);
+  }
+  function openBulk(classId,date) {
+    if(session?.mode!=='director' || active?.classId!==classId || !classById(classId)?.studentIds?.length) return;
+    openEditor(classId,null,date);
+  }
+  function openEditor(classId,studentId,date) {
     closeEditor();
+    const bulk=studentId===null;
     const dialog = document.createElement('dialog');
     dialog.id = 'lessonPlanningDialog';
     dialog.className = 'card';
     dialog.style.cssText = 'width:min(680px,calc(100% - 24px));max-height:86vh;overflow:auto;color:inherit;border:1px solid var(--line);padding:16px;';
     dialog.setAttribute('aria-labelledby','lessonPlannerTitle');
     dialog.addEventListener('close',()=>{if (editor?.dialog===dialog) closeEditor();});
-    dialog.innerHTML = '<div class="row between"><h3 id="lessonPlannerTitle" style="margin:0">'+h(studentById(studentId)?.name)+' 예정 진도</h3>'+
+    const title=bulk?classById(classId).name+' 예정 진도 일괄 등록':studentById(studentId)?.name+' 예정 진도';
+    dialog.innerHTML = '<div class="row between"><h3 id="lessonPlannerTitle" style="margin:0">'+h(title)+'</h3>'+
       '<button type="button" class="btn sm outline" data-close>닫기</button></div>'+
       '<label for="lessonPlannerTrack">학습 구분</label> <select id="lessonPlannerTrack" data-track>'+options(Object.entries(tracks).map(([id,value])=>[id,value.label]))+'</select>'+
       '<div data-settings></div><p role="status" data-message></p><div data-results></div><div data-override></div>';
     document.body.append(dialog);
-    const ctx = editor = {dialog, classId, studentId, trackId:'currentConcept', date, limit:8};
+    const ctx = editor = {dialog, classId, studentId, bulk, trackId:'currentConcept', date, limit:8};
     const savedTrack = Object.keys(active.plans[studentId]?.tracks || {}).find(id=>Object.hasOwn(tracks,id));
     if (savedTrack) ctx.trackId = savedTrack;
     dialog.querySelector('[data-close]').onclick = closeEditor;
@@ -393,7 +443,8 @@
       ctx.limit = 8;
       ctx.dialog.querySelector('[data-override]').replaceChildren();
       ctx.dialog.querySelector('[data-message]').textContent = '';
-      renderSettings();
+      if(bulk) clearBulkPreview(ctx);
+      else renderSettings();
       renderResults();
     };
     renderSettings();
@@ -405,27 +456,169 @@
     const ctx=editor, plan=active.plans[ctx.studentId]?.tracks?.[ctx.trackId];
     const host=ctx.dialog.querySelector('[data-settings]');
     const courses=sortedCourses().filter(course=>course.steps?.length);
+    const now=academicTodayISO();
+    const start=plan?.startDate || (ctx.bulk && ctx.date>=now?ctx.date:now);
     host.innerHTML='<form data-lesson-settings class="class-field" style="margin-top:8px">'+
+      (ctx.bulk?bulkRoster(ctx):'')+
       '<div><label for="lessonPlanCourse">과정</label> <select id="lessonPlanCourse" name="courseId" required>'+options([['','과정 선택'],...courses.map(course=>[course.id,course.name])],plan?.courseId)+'</select></div>'+
-      '<div><label for="lessonPlanStart">시작일</label> <input id="lessonPlanStart" type="date" name="startDate" required value="'+h(plan?.startDate || academicTodayISO())+'"></div>'+
+      (ctx.bulk?'<div><label for="lessonPlanBook">교재 판본</label> <select id="lessonPlanBook" name="textbookId" required style="max-width:100%" disabled><option value="">과정 선택 후 교재 판본 선택</option></select></div>':'')+
+      '<div><label for="lessonPlanStart">시작일</label> <input id="lessonPlanStart" type="date" name="startDate" required '+(ctx.bulk?'min="'+h(now)+'" ':'')+'value="'+h(start)+'"></div>'+
       '<div><label for="lessonPlanStep">시작 STEP</label> <select id="lessonPlanStep" name="startStepId" required></select></div>'+
+      (ctx.bulk||plan?.endStepId?'<div><label for="lessonPlanEnd">마지막 STEP</label> <select id="lessonPlanEnd" name="endStepId"></select></div>':'')+
       '<div><label for="lessonPlanPace">회차당 STEP 수</label> <input id="lessonPlanPace" type="number" name="stepsPerLesson" required min="1" value="'+h(plan?.stepsPerLesson || '')+'"></div>'+
-      '<div><button class="btn gold sm" type="submit">'+(plan?'설정 저장 및 재계산':'예정 진도 자동 생성')+'</button></div></form>';
+      '<div><button class="btn gold sm" type="submit">'+(ctx.bulk?'등록 대상 확인':plan?'설정 저장 및 재계산':'예정 진도 자동 생성')+'</button></div></form>';
     const form=host.querySelector('form');
-    function showSteps(selected) {
+    function showSteps(selected,last) {
       const steps=courses.find(course=>course.id===form.elements.courseId.value)?.steps || [];
-      form.elements.startStepId.innerHTML=options(steps.map(step=>[step.id,step.name]),selected);
+      const choices=steps.map(step=>[step.id,step.name]);
+      form.elements.startStepId.innerHTML=options(choices,selected);
+      if(form.elements.endStepId) form.elements.endStepId.innerHTML=options([['','과정 마지막 STEP'],...choices],last);
       form.elements.stepsPerLesson.max=steps.length || '';
     }
-    showSteps(plan?.startStepId);
-    form.elements.courseId.onchange=()=>showSteps();
-    form.oninput=()=>{form.dataset.dirty='1';};
+    showSteps(plan?.startStepId,plan?.endStepId);
+    form.elements.courseId.onchange=()=>{
+      showSteps();
+      if(ctx.bulk) loadBulkBooks(ctx,form);
+    };
+    form.oninput=()=>{
+      form.dataset.dirty='1';
+      if(ctx.bulk) clearBulkPreview(ctx);
+    };
     form.onsubmit=event=>{
       event.preventDefault();
+      if(ctx.bulk) {
+        const data=new FormData(form);
+        batchPreview(ctx,form,Object.fromEntries(data),data.getAll('student'));
+        return;
+      }
       const input=Object.fromEntries(new FormData(form));
       const trackId=ctx.trackId;
       persist(ctx, student=>saveSettings(student,trackId,input,db.courses),'설정을 저장하고 이후 예정 진도를 계산했습니다.',renderSettings);
     };
+    if(ctx.bulk){
+      const all=form.querySelector('[data-all-students]');
+      const students=[...form.querySelectorAll('[name=student]')];
+      all.onchange=()=>{
+        students.forEach(box=>{box.checked=all.checked;});
+        clearBulkPreview(ctx);
+      };
+      students.forEach(box=>{box.onchange=()=>{
+        all.checked=students.every(item=>item.checked);
+        all.indeterminate=!all.checked && students.some(item=>item.checked);
+      };});
+    }
+  }
+  function bulkRoster(ctx) {
+    ctx.roster=[...new Set(classById(ctx.classId).studentIds||[])].map(studentById).filter(row=>row && row.status!=='withdrawn');
+    return '<fieldset style="margin:0 0 8px;padding:6px 8px;border:1px solid var(--line)"><legend>등록 학생</legend>'+
+      '<label><input type="checkbox" data-all-students checked> 전체 선택</label><div class="row" style="max-height:160px;overflow:auto;flex-wrap:wrap;gap:6px 12px">'+
+      ctx.roster.map(({id,name})=>'<label><input type="checkbox" name="student" value="'+h(id)+'" checked> '+h(name)+'</label>').join('')+'</div></fieldset>';
+  }
+  const bookLabel=book=>[book.title,book.grade,book.semester,book.publisher,book.edition].filter(Boolean).join(' · ');
+  async function courseBooks(courseId) {
+    const snap=await fsdb.collection('textbooks').where('courseId','==',courseId).get({source:'server'});
+    return snap.docs.map(doc=>({...doc.data(),id:doc.id})).sort((a,b)=>bookLabel(a).localeCompare(bookLabel(b),'ko'));
+  }
+  async function loadBulkBooks(ctx,form) {
+    const field=form.elements.textbookId;
+    const courseId=form.elements.courseId.value;
+    const request=ctx.bookRequest=(ctx.bookRequest||0)+1;
+    field.disabled=true;
+    field.innerHTML=options([['',courseId?'교재 판본 확인 중…':'과정 선택 후 교재 판본 선택']]);
+    if(!courseId)return;
+    try {
+      const books=await courseBooks(courseId);
+      if(editor!==ctx || ctx.bookRequest!==request)return;
+      field.innerHTML=options([['',books.length?'교재 판본 선택':'등록된 교재 판본 없음'],...books.map(book=>[book.id,bookLabel(book)])]);
+      field.disabled=!books.length;
+    } catch{
+      if(editor===ctx && ctx.bookRequest===request) field.innerHTML=options([['','교재 판본 조회 실패 · 과정 다시 선택']]);
+    }
+  }
+  function clearBulkPreview(ctx) {
+    ctx.preview=null;
+    ctx.dialog.querySelector('[data-results]').replaceChildren();
+    ctx.dialog.querySelector('[data-message]').textContent='';
+  }
+  async function readBatch(ctx,input,ids,confirmed) {
+    const trackId=ctx.trackId;
+    const today=academicTodayISO();
+    if(!validDate(input.startDate) || input.startDate<today) throw Error('오늘 이후의 시작일을 선택하세요.');
+    if(!input.courseId || !input.textbookId) throw Error('과정과 교재 판본을 선택하세요.');
+    const books=await courseBooks(input.courseId);
+    const target=ref(ctx.classId);
+    const doc=(collection,id)=>fsdb.collection(collection).doc(id);
+    return fsdb.runTransaction(async tx=>{
+      const [raw,classSnap,courseSnap,bookSnap]=await Promise.all([
+        tx.get(target),tx.get(doc('classes',ctx.classId)),tx.get(doc('courses',input.courseId)),tx.get(doc('textbooks',input.textbookId)),
+      ]);
+      if(!classSnap.exists || !courseSnap.exists || bookSnap.data()?.courseId!==input.courseId) throw Error('반, 과정, 교재 판본을 다시 확인하세요.');
+      const cls={...classSnap.data(),id:classSnap.id};
+      const book={...bookSnap.data(),id:bookSnap.id};
+      const uniqueTitle=books.filter(row=>bookTitle(row.title)===bookTitle(book.title)).length===1;
+      const courses=[{...courseSnap.data(),id:courseSnap.id}];
+      const plan=saveSettings({},trackId,input,courses).tracks[trackId];
+      const steps=planSteps(plan,courses);
+      const mapped=new Set((book.progressPlans?.[roundFor(trackId)]?.ranges||[]).map(range=>range.stepId));
+      const unmapped=steps.filter(step=>!mapped.has(step.id)).length;
+      const firstLesson=lessonCalendar(cls).next(plan.startDate);
+      if(!firstLesson) throw Error('시작일 이후 이 반의 수업 일정을 확인해 주세요.');
+      const students=raw.data()?.students || {};
+      const items=await Promise.all(ids.map(async id=>{
+        const item={id,name:ctx.roster.find(row=>row.id===id).name};
+        if(!cls.studentIds?.includes(id)) return {...item,type:'mismatch',label:'현재 이 반의 배정 학생이 아님'};
+        const [profile,progress]=await Promise.all([tx.get(doc('students',id)),tx.get(doc('practiceProgress',id))]);
+        if(!profile.exists || profile.data().status==='withdrawn') return {...item,type:'mismatch',label:'재원 상태 또는 학생 정보 확인 필요'};
+        return {...item,...batchStudentPlan({student:students[id],assigned:progress.data()?.tracks||[],plan,trackId,book,uniqueTitle,courses})};
+      }));
+      const preview={items,firstLesson,book:bookLabel(book),steps:steps.map(({id,name})=>({id,name})),unmapped};
+      if(!confirmed) return {preview};
+      if(JSON.stringify(preview)!==JSON.stringify(confirmed)) return {preview,stale:true};
+      const ready=items.filter(item=>item.type==='ready');
+      if(editor!==ctx || session?.mode!=='director') throw Error('예정 진도 등록 창을 다시 열어 주세요.');
+      const next={...students};
+      for(const item of ready){
+        const original=students[item.id];
+        next[item.id]={...original,tracks:{...original?.tracks,[trackId]:item.plan}};
+      }
+      if(ready.length) tx.set(target,{classId:ctx.classId,students:next},{mergeFields:['classId','students']});
+      return {preview,saved:ready.length};
+    });
+  }
+  async function batchPreview(ctx,form,input,selected,confirmed) {
+    if(editor!==ctx || session?.mode!=='director' || ctx.busy)return;
+    const ids=ctx.roster.filter(row=>selected.includes(row.id)).map(row=>row.id);
+    const message=ctx.dialog.querySelector('[data-message]');
+    if(!ids.length){message.textContent='등록할 학생을 선택하세요.';return;}
+    const selector=ctx.dialog.querySelector('[data-track]');
+    const host=ctx.dialog.querySelector('[data-results]');
+    ctx.busy=true;
+    form.inert=selector.disabled=host.inert=true;
+    message.textContent=confirmed?'저장 중…':'등록 대상 확인 중…';
+    try {
+      const result=await readBatch(ctx,input,ids,confirmed);
+      if(editor!==ctx)return;
+      ctx.preview=result.preview;
+      const {items,firstLesson,book,steps,unmapped}=result.preview;
+      const ready=items.filter(item=>item.type==='ready').length;
+      const duplicates=items.filter(item=>item.type==='duplicate').length;
+      const excluded=items.length-ready-duplicates;
+      const saved=result.saved!==undefined;
+      const counts=(saved?result.saved+'명 등록 완료':'등록 가능 '+ready+'명')+' · 이미 등록 '+duplicates+'명 · 제외 '+excluded+'명';
+      message.textContent=result.stale?'교재 배정 또는 기존 계획이 바뀌었습니다. 새 결과를 확인해 주세요. '+counts:counts;
+      host.innerHTML='<p>'+h(book)+' · '+h(steps[0].name+' ~ '+steps.at(-1).name)+' · 첫 수업 '+h(fmtDate(firstLesson))+'</p>'+
+        (unmapped?'<p>PDF 범위와 연결되지 않은 '+unmapped+'개 STEP은 수업 기록을 기준으로 계산합니다.</p>':'')+
+        '<ul>'+items.map(item=>'<li>'+h(item.name)+' · '+h(item.label||(saved?'등록 완료':item.matchedByTitle?'등록 가능 · 교재명 일치':'등록 가능'))+'</li>').join('')+'</ul>'+
+        (saved?'<p>기존 계획과 완료 기록은 보존했습니다. 연결된 O/X에 따라 학생별로 예정 진도가 계산됩니다.</p>':
+          (ready?'<button type="button" class="btn gold sm" data-confirm-bulk>가능한 '+ready+'명에게 등록</button>':''));
+      const confirm=host.querySelector('[data-confirm-bulk]');
+      if(confirm) confirm.onclick=()=>batchPreview(ctx,form,input,ids,result.preview);
+    }catch(error){
+      if(editor===ctx)message.textContent='등록을 처리하지 못했습니다. '+error.message;
+    }finally{
+      ctx.busy=false;
+      form.inert=selector.disabled=host.inert=false;
+    }
   }
   async function persist(ctx, change, label, after) {
     if (editor!==ctx || session?.mode!=='director' || ctx.busy) return;
@@ -457,6 +650,11 @@
     if (!editor || active?.classId!==editor.classId) return;
     const ctx=editor, host=ctx.dialog.querySelector('[data-results]');
     if (active.loaded && !ctx.dialog.querySelector('[data-lesson-settings]')) renderSettings();
+    if(ctx.bulk){
+      if(!ctx.dialog.querySelector('[data-lesson-settings]')) host.textContent=active.planError?'예정 진도 자료를 불러오지 못했습니다.':'예정 진도 확인 중…';
+      else if(!ctx.preview && !ctx.busy) host.replaceChildren();
+      return;
+    }
     if (status()) { host.textContent=status(); return; }
     const plan=currentForecast(ctx.studentId,ctx.trackId);
     if (!plan || plan.error) { host.textContent=plan?.error || '설정을 저장하면 기존 STEP 순서대로 예정 진도가 생성됩니다.'; return; }
@@ -525,5 +723,5 @@
     form.querySelector('[data-reset]').onclick=()=>commit(form.elements.date.value,null);
     form.elements.date.focus();
   }
-  window.lessonPlanner={useClass,stop,summary,open,textbookPlans,bindTextbook};
+  window.lessonPlanner={useClass,stop,summary,open,bulkButton,openBulk,textbookPlans,bindTextbook};
 })();
