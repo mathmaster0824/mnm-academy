@@ -156,6 +156,9 @@
 .class-field label{display:block;font-size:10px;color:#8a8674;margin-bottom:4px;}
 .class-field input,.class-field select,.class-field textarea{width:100%;min-width:0;box-sizing:border-box;}
 .class-field textarea{resize:vertical;}
+.class-attendance-actions{display:flex;align-items:center;gap:4px 7px;flex-wrap:wrap;margin-bottom:4px;}
+.class-attendance-actions label{margin:0;}
+.class-attendance-actions .btn{min-height:32px;white-space:nowrap;}
 .class-wide{grid-column:span 2;}
 .class-bottom-grid{display:grid;grid-template-columns:minmax(260px,1.2fr) minmax(220px,.8fr) minmax(220px,.8fr);gap:12px;margin-top:12px;}
 .class-note textarea{width:100%;min-height:64px;box-sizing:border-box;}
@@ -3801,7 +3804,7 @@ function renderClassRow(cls, s, date, rec, hwText, bookNames, focusRecommended=f
       <div class="class-record-box">
         <h4>기본 기록</h4>
         <div class="class-mini-grid">
-          <div class="class-field"><label>출석</label><select onchange="updateClassRec('${cls.id}','${date}','${s.id}','attendance',this.value)">${['출석','지각','결석'].map(o=>`<option ${r.attendance===o?'selected':''}>${o}</option>`).join('')}</select></div>
+          <div class="class-field"><div class="class-attendance-actions"><label for="attendance-${cls.id}-${s.id}">출석</label>${canVerify?renderClassCoinDeduction(cls.id,s.id,date):''}</div><select id="attendance-${cls.id}-${s.id}" onchange="updateClassRec('${cls.id}','${date}','${s.id}','attendance',this.value)">${['출석','지각','결석'].map(o=>`<option ${r.attendance===o?'selected':''}>${o}</option>`).join('')}</select></div>
           <div class="class-field"><label>일일테스트</label><input type="number" value="${r.dailyTestScore}" onchange="updateClassRec('${cls.id}','${date}','${s.id}','dailyTestScore',this.value)">${window.dailyTest?.button(cls,s,date)||''}</div>
           <div class="class-field"><label>KMM</label><input type="number" value="${kmm?.score ?? ''}" placeholder="점수" onchange="updateKmmScore('${s.id}','${date}',this.value)">${kmm? `<div style="font-size:10px;margin-top:3px;">${kmmAwardText(kmm.score)}</div>`:''}</div>
         </div>
@@ -6333,6 +6336,66 @@ function yjRewardBoughtThisMonth(stuId,itemId){
   return ((studentById(stuId)||{}).yeopjeonLog||[]).filter(x=>x.item===itemId && String(x.date||'').slice(0,7)===m).length;
 }
 const yjPool={subs:{},stad:{},state:'idle'};   // 원장용: YEOPJEON_START 이후 기록을 서버에서 읽어 둔 곳
+const yjDeductionUi=new Map();
+
+// 모든 엽전 변경은 최신 장부 한 필드에 반영한다. 다른 기기에서 기록한 항목을 덮어쓰지 않는다.
+async function editYeopjeonLog(stuId,edit){
+  if(session?.mode!=='director') throw new Error('원장만 엽전 기록을 수정할 수 있어요.');
+  const ref=fsdb.collection('students').doc(stuId);
+  const log=await fsdb.runTransaction(async tx=>{
+    const snapshot=await tx.get(ref);
+    if(!snapshot.exists) throw new Error('학생 기록을 찾을 수 없어요.');
+    const previous=snapshot.data().yeopjeonLog??[];
+    if(!Array.isArray(previous)) throw new Error('엽전 기록 형식을 확인해 주세요.');
+    const next=edit(previous);
+    if(next!==previous) tx.set(ref,{yeopjeonLog:next},{merge:true});
+    return next;
+  });
+  const student=studentById(stuId);
+  if(student) student.yeopjeonLog=log;
+  return log;
+}
+function yjDeductionLabel(entry){
+  if(entry.kind==='class-deduction') return '수업 엽전 차감';
+  if(entry.kind==='class-deduction-undo') return '수업 엽전 차감 취소';
+  return '';
+}
+function lastClassDeduction(log,clsId,date){
+  return log.slice().reverse().find(entry=>entry.clsId===clsId && entry.date===date && yjDeductionLabel(entry));
+}
+function renderClassCoinDeduction(clsId,stuId,date){
+  const key=JSON.stringify([clsId,stuId,date]);
+  const ui=yjDeductionUi.get(key);
+  const last=lastClassDeduction(studentById(stuId)?.yeopjeonLog||[],clsId,date);
+  const deducted=last?.kind==='class-deduction';
+  const action=`data-yj-revision="${escapeHtml(last?.id||'')}" onclick="recordClassCoinDeduction('${clsId}','${stuId}','${date}',this.dataset.yjRevision)"`;
+  return `<button type="button" class="btn sm outline" data-yj-deduction="${stuId}" ${action} ${deducted||ui==='saving'?'disabled':''}>엽전 −1</button>
+    ${deducted?`<button type="button" class="btn sm outline" data-yj-undo-deduction="${stuId}" ${action} ${ui==='saving'?'disabled':''}>차감 취소</button>`:''}
+    ${ui==='saving'?'<small class="muted" role="status">저장 중…</small>':ui==='error'?'<small class="muted" role="status">저장 실패 · 다시 눌러 주세요</small>':''}`;
+}
+async function recordClassCoinDeduction(clsId,stuId,date,expectedId){
+  if(session?.mode!=='director' || !classById(clsId)?.studentIds?.includes(stuId) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
+  const key=JSON.stringify([clsId,stuId,date]);
+  if(yjDeductionUi.get(key)==='saving') return;
+  yjDeductionUi.set(key,'saving');
+  render();
+  try{
+    const id='yj'+crypto.randomUUID(), at=new Date().toISOString();
+    await editYeopjeonLog(stuId,log=>{
+      const last=lastClassDeduction(log,clsId,date);
+      if((last?.id||'')!==expectedId) return log;
+      const entry={id,at,clsId,date};
+      return [...log,last?.kind==='class-deduction'
+        ? {...entry,kind:'class-deduction-undo',delta:1,reverses:last.id}
+        : {...entry,kind:'class-deduction',delta:-1}];
+    });
+    yjDeductionUi.delete(key);
+  }catch(error){
+    console.error('[수업 엽전 차감]',error);
+    yjDeductionUi.set(key,'error');
+  }
+  render();
+}
 function yjDocDate(key,d){ return (d&&d.date)||submissionDocKeyDate(key); }
 function yeopjeonFor(stuId){
   const today=todayISO(), cut=addDaysISO(today,-6);
@@ -6370,9 +6433,13 @@ async function settleStadYeopjeon(month){
   let fail=0;
   for(const {s,m} of plan){
     const entry={id:'yj'+Date.now().toString(36)+m.month.replace('-',''),date:todayISO(),at:new Date().toISOString(),kind:'stad',month:m.month,delta:m.pending,reason:`STAD ${m.month} 정산 (출석 ${m.morning} · 정산 ${m.evening})`};
-    const log=[...(s.yeopjeonLog||[]),entry];
-    const ok=await fsUpdate('students',s.id,{yeopjeonLog:log});
-    if(ok) s.yeopjeonLog=log; else fail++;
+    try{
+      await editYeopjeonLog(s.id,log=>{
+        const settled=log.filter(x=>x.kind==='stad'&&x.month===month).reduce((sum,x)=>sum+(Number(x.delta)||0),0);
+        const delta=m.total-settled;
+        return delta>0?[...log,{...entry,delta}]:log;
+      });
+    }catch(error){ fail++; }
   }
   if(fail) alert(`${fail}명은 저장하지 못했어요. 다시 눌러 주세요.`);
   render();
@@ -6420,9 +6487,10 @@ async function addYeopjeonLog(stuId,kind){
       Object.assign(entry,{delta:-n,reason:reason||'온라인 엽전을 실물 엽전으로 바꿔줌'});
     }else return;
   }
-  const log=[...(s.yeopjeonLog||[]),entry];
-  const ok=await fsUpdate('students',stuId,{yeopjeonLog:log});
-  if(ok){ s.yeopjeonLog=log; render(); }
+  try{
+    await editYeopjeonLog(stuId,log=>[...log,entry]);
+    render();
+  }catch(error){ alert('저장에 실패했어요.'); }
 }
 // 반 페이지: 그 수업 때 숙제를 다 해 온 학생에게 엽전 1개. 같은 반·같은 수업일에 한 번만 기록되고, 다시 누르면 취소.
 function yjClassEntry(stuId,clsId,date){
@@ -6432,23 +6500,25 @@ async function toggleClassYeopjeon(clsId,stuId,date){
   if(!session||session.mode!=='director') return;
   const s=studentById(stuId), cls=classById(clsId); if(!s||!cls) return;
   const cur=yjClassEntry(stuId,clsId,date);
-  let log;
-  if(cur){
-    if(!confirm(`${s.name} · ${fmtDate(date)} 수업 엽전 지급을 취소할까요?`)) return;
-    log=(s.yeopjeonLog||[]).filter(x=>x.id!==cur.id);
-  }else{
-    log=[...(s.yeopjeonLog||[]),{id:'yj'+Date.now().toString(36),date,at:new Date().toISOString(),kind:'class',clsId,delta:1,reason:`${cls.name} ${fmtDate(date)} 숙제 완료`}];
-  }
-  const ok=await fsUpdate('students',stuId,{yeopjeonLog:log});
-  if(ok){ s.yeopjeonLog=log; render(); }
+  if(cur && !confirm(`${s.name} · ${fmtDate(date)} 수업 엽전 지급을 취소할까요?`)) return;
+  const entry={id:'yj'+Date.now().toString(36),date,at:new Date().toISOString(),kind:'class',clsId,delta:1,reason:`${cls.name} ${fmtDate(date)} 숙제 완료`};
+  try{
+    await editYeopjeonLog(stuId,log=>{
+      const saved=log.find(x=>x.kind==='class'&&x.clsId===clsId&&x.date===date);
+      if(cur) return saved && saved.id===cur.id?log.filter(x=>x!==saved):log;
+      return saved?log:[...log,entry];
+    });
+    render();
+  }catch(error){ alert('저장에 실패했어요.'); }
 }
 async function removeYeopjeonLog(stuId,logId){
   const s=studentById(stuId); if(!s) return;
-  const x=(s.yeopjeonLog||[]).find(y=>y.id===logId); if(!x) return;
+  const x=(s.yeopjeonLog||[]).find(y=>y.id===logId); if(!x||yjDeductionLabel(x)) return;
   if(!confirm(`${s.name} · 온라인 ${x.delta||0}${x.offlineUsed?' / 실물 '+x.offlineUsed+'개 사용':''}${x.reason?' ('+x.reason+')':''} 기록을 삭제할까요?`)) return;
-  const log=(s.yeopjeonLog||[]).filter(y=>y.id!==logId);
-  const ok=await fsUpdate('students',stuId,{yeopjeonLog:log});
-  if(ok){ s.yeopjeonLog=log; render(); }
+  try{
+    await editYeopjeonLog(stuId,log=>log.filter(y=>y.id!==logId||yjDeductionLabel(y)));
+    render();
+  }catch(error){ alert('삭제에 실패했어요.'); }
 }
 function renderYeopjeonAdmin(){
   if(yjPool.state==='idle') setTimeout(()=>loadYeopjeonPool(),0);
@@ -6495,7 +6565,7 @@ function renderYeopjeonAdmin(){
       </div></td></tr>`).join('')}
   </table></div></div>
   <div class="card"><h3 style="margin-top:0;">수기 기록 내역</h3>
-    ${logs.length?logs.slice(0,60).map(({s,x})=>`<div class="row between" style="padding:5px 0;border-bottom:1px solid var(--line);font-size:12px;" data-yj-log="${x.id}"><div>${fmtDate(x.date)} · <b>${escapeHtml(s.name||'')}</b> <span style="color:${(x.delta||0)>=0?'#2c7a3d':'#c44'};">온라인 ${(x.delta||0)>0?'+':''}${x.delta||0}${x.offlineUsed?` · 실물 ${x.offlineUsed}개 사용`:''}</span> ${escapeHtml(x.reason||'')}</div><button class="btn sm outline" style="font-size:10px;padding:2px 6px;" onclick="removeYeopjeonLog('${s.id}','${x.id}')">삭제</button></div>`).join(''):`<div class="empty">아직 수기 기록이 없어요.</div>`}
+    ${logs.length?logs.slice(0,60).map(({s,x})=>`<div class="row between" style="padding:5px 0;border-bottom:1px solid var(--line);font-size:12px;" data-yj-log="${x.id}"><div>${fmtDate(x.date)} · <b>${escapeHtml(s.name||'')}</b> <span style="color:${(x.delta||0)>=0?'#2c7a3d':'#c44'};">온라인 ${(x.delta||0)>0?'+':''}${x.delta||0}${x.offlineUsed?` · 실물 ${x.offlineUsed}개 사용`:''}</span> ${escapeHtml(yjDeductionLabel(x)||x.reason||'')}</div>${yjDeductionLabel(x)?'':`<button class="btn sm outline" style="font-size:10px;padding:2px 6px;" onclick="removeYeopjeonLog('${s.id}','${x.id}')">삭제</button>`}</div>`).join(''):`<div class="empty">아직 수기 기록이 없어요.</div>`}
   </div>`;
 }
 function yeopjeonRewardList(stuId){
@@ -6512,7 +6582,7 @@ function renderMyYeopjeon(stuId){
   return `<div class="card" data-my-yj="1">
     <div class="row between"><h3 style="margin:0;">🪙 내 엽전</h3><b style="font-size:22px;" data-my-yj-total="1">${y.total}개</b></div>
     <div style="font-size:12px;color:#6b6858;margin-top:6px;line-height:1.7;">수업 숙제 ${y.hw}개 · STAD ${y.stad}개${y.stadPending?` <span style="color:#b07d00;" data-my-yj-stadpending="1">(STAD ${y.stadPending}개는 월말에 한꺼번에 정산돼요)</span>`:''}${y.manual?` · 선생님 기록 ${y.manual>0?'+':''}${y.manual}개`:''}${y.recent?` · 최근 7일 <b style="color:#2c7a3d;">+${y.recent}</b>`:''}</div>
-    ${recentLog.length?`<div style="font-size:11px;color:#8a8674;margin-top:6px;">${recentLog.map(x=>`${fmtDate(x.date)} ${x.delta>0?'+':''}${x.delta}${x.reason?' ('+escapeHtml(x.reason)+')':''}`).join(' · ')}</div>`:''}
+    ${recentLog.length?`<div style="font-size:11px;color:#8a8674;margin-top:6px;">${recentLog.map(x=>`${fmtDate(x.date)} ${x.delta>0?'+':''}${x.delta}${yjDeductionLabel(x)||x.reason?' ('+escapeHtml(yjDeductionLabel(x)||x.reason)+')':''}`).join(' · ')}</div>`:''}
     <div style="font-size:11px;color:#9c9880;margin-top:6px;">수업 때 숙제를 다 해 오면 선생님이 엽전을 1개 드려요. STAD 엽전은 한 달치를 모아서 한 번에 드려요.</div>
     <div style="font-weight:700;font-size:13px;margin:12px 0 4px;">🎁 엽전으로 바꿀 수 있는 선물</div>
     ${yeopjeonRewardList(stuId)}
