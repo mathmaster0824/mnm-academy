@@ -1352,6 +1352,7 @@ function clearViewListeners(){
   viewUnsubscribers.forEach(u=>{ try{ u(); }catch(e){} });
   viewUnsubscribers=[];
   window.lessonPlanner?.stop();
+  window.studentLearningEvidence?.close();
   window.answerWorkReview?.close();
 }
 function attachDirectorViewListeners(v){
@@ -5982,6 +5983,7 @@ function renderStudentDetail(stuId, directorView){
         ${directorView ? renderStudentPinStatus(s) : ''}
       </div>
       ${directorView? `<div class="row">
+        ${currentSubState.previewAsStudent?'':window.studentLearningEvidence?.button(stuId)||''}
         <button class="btn sm ${currentSubState.previewAsStudent?'gold':'outline'}" onclick="currentSubState.previewAsStudent=!currentSubState.previewAsStudent;render();">${currentSubState.previewAsStudent?'✓ 학생 화면 미리보기 중':'🔍 학생 화면 그대로 보기'}</button>
         ${s.status==='withdrawn'
           ? `<button class="btn sm outline" onclick="reinstateStudent('${stuId}')">복귀 처리</button>`
@@ -13169,6 +13171,7 @@ function renderMonthlyReports(){
         <div><b>${escapeHtml(s.name)}</b> <span style="color:#9c9880;font-size:11px;">${escapeHtml(classNamesForStudent(s.id))}</span></div>${mrStatusBadge(d)}</div>`; }).join('') || '<div class="empty">학생이 없어요.</div>'}
     </div>
     <div class="card">
+      ${openStu?window.studentLearningEvidence?.button(st.open,st.month)||'':''}
       ${!st.open?'<div class="empty">왼쪽에서 학생을 선택하세요.</div>':!open?`<div class="empty">${openStu?escapeHtml(openStu.name):''} 학생의 ${escapeHtml(st.month)} 초안이 아직 없어요.<br><button class="btn sm gold" style="margin-top:10px;" ${st.busy?'disabled':''} onclick="mrGenerate('${st.open}')">이 학생 초안 만들기</button></div>`:`
         <div class="row between" style="gap:8px;flex-wrap:wrap;"><h3 style="margin:0;">${escapeHtml(openStu?openStu.name:'')} · ${escapeHtml(st.month)} ${mrStatusBadge(open)}</h3>
           <div style="font-size:11px;color:#8a8674;">자동 초안 v${(open.generated&&open.generated.version)||1} · ${escapeHtml(((open.generated&&open.generated.generatedAt)||'').slice(0,16).replace('T',' '))}${open.edited?` · 수정 ${escapeHtml((open.edited.editedAt||'').slice(0,16).replace('T',' '))}`:''}</div></div>
@@ -13200,6 +13203,9 @@ initFirebase();
 <script src="textbook-shelf.js?v=20261208-archive"></script>
 <script src="lesson-planner.js?v=20261213"></script>
 <script src="answer-work-review.js?v=20261213"></script>
+<script src="preview/type-learning-core.js?v=20261213-evidence"></script>
+<script src="preview/type-learning-store.js?v=20261213-evidence"></script>
+<script src="student-learning-evidence.js?v=20261213"></script>
 </body>
 </html>
 
