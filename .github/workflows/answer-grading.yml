@@ -2,7 +2,7 @@ name: Answer grading and written work regression
 
 on:
   pull_request:
-    branches: [main, codex/issue78-answer-grading, codex/issue78-student-evidence]
+    branches: [main, codex/issue78-answer-grading, codex/issue78-student-evidence, codex/issue78-daily-test]
     paths:
       - index.html
       - answer-work-review.js

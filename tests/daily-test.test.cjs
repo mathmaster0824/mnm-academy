@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict');
 const {test}=require('node:test');
-const {chooseDaily,recentTypes,defaults}=require('../daily-test.js');
+const {chooseDaily,recentTypes,defaults,scorePaper}=require('../daily-test.js');
 const {isVerifiedAnswer}=require('../preview/type-learning-core.js');
 const catalog={records:['previous','recent','weak'].map(id=>({id,kind:'type',status:'approved'})).concat({id:'unapproved',kind:'type',status:'draft'})};
 const eligible={previous:['previous','unapproved'],recent:['recent'],weak:['weak']};
@@ -51,4 +51,12 @@ test('a verification flag alone does not establish an answer',()=>{
   assert.equal(isVerifiedAnswer({...key,answer:' '}),false);
   assert.equal(isVerifiedAnswer({...key,acceptedAnswers:['0']}),true);
   assert.equal(isVerifiedAnswer({answer:'5'}),false);
+});
+
+test('paper scoring uses item weights on the existing 100-point scale and distinguishes blank from zero',()=>{
+  const items=[{points:3},{points:1}];
+  assert.equal(scorePaper(items,['O','X']),75);
+  assert.equal(scorePaper(items,['X','X']),0);
+  assert.equal(scorePaper(items,['O','O']),100);
+  assert.equal(scorePaper(items,['O','']),null);
 });

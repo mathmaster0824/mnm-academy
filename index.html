@@ -3852,12 +3852,13 @@ async function updateClassRec(clsId,date,stuId,field,val){
   const key=clsId+'_'+date;
   db.classRecords[key]=db.classRecords[key]||{};
   const before={...(db.classRecords[key][stuId]||{})};
-  const next={...before,[field]:val};
-  if(field==='stepId') next.stepLabelSnapshot=val?(stepShortLabel(val)||stepLabel(val)||before.stepLabelSnapshot||''):'';
-  if(field==='extraSteps') next.extraStepLabelSnapshots=(Array.isArray(val)?val:[]).map(id=>stepShortLabel(id)||stepLabel(id)||id);
+  const patch={[field]:val};
+  if(field==='stepId') patch.stepLabelSnapshot=val?(stepShortLabel(val)||stepLabel(val)||before.stepLabelSnapshot||''):'';
+  if(field==='extraSteps') patch.extraStepLabelSnapshots=(Array.isArray(val)?val:[]).map(id=>stepShortLabel(id)||stepLabel(id)||id);
+  const next={...before,...patch};
   db.classRecords[key][stuId]=next;
   render(); // 입력 즉시 일일 리포트에 반영
-  const ok=await fsSet('classRecords',key,{[stuId]:next});
+  const ok=await fsSet('classRecords',key,{[stuId]:patch});
   if(!ok){
     db.classRecords[key][stuId]=before;
     render();
@@ -12352,13 +12353,13 @@ async function openSavedExam(id){
     examMakerStore.selectedExamId=id;render();
   }catch(e){console.error('exam item load',e);alert('시험지 문항을 불러오지 못했어요.');}
 }
-function printExamPaper(teacher=false){
-  const items=examMakerStore.items;
+function printExamPaper(teacher=false,draft=null){
+  const items=draft?.items??examMakerStore.items;
   if(!items.length){alert('출력할 시험지 문항이 없어요.');return;}
   const win=window.open('','_blank');
   if(!win){alert('새 창이 차단됐어요. 브라우저에서 팝업을 허용한 뒤 다시 눌러주세요.');return;}
-  if(!examMakerStore.selectedExamId) examMakerStore.examDate=todayISO();
-  const exam={title:examMakerStore.title||'M&m 수학 모의고사',grade:examMakerStore.grade||'',range:examMakerStore.range||'',examDate:examMakerStore.examDate||todayISO(),duration:examMakerStore.duration||'',instructions:examMakerStore.instructions||''};
+  if(!draft&&!examMakerStore.selectedExamId) examMakerStore.examDate=todayISO();
+  const exam=draft?.exam??{title:examMakerStore.title||'M&m 수학 모의고사',grade:examMakerStore.grade||'',range:examMakerStore.range||'',examDate:examMakerStore.examDate||todayISO(),duration:examMakerStore.duration||'',instructions:examMakerStore.instructions||''};
   const renderDoc=(keys={})=>{
     const total=items.reduce((n,x)=>n+Number(x.points||0),0);
     const questionHtml=items.map((x,i)=>{const p=x.problemSnapshot||{};return `<article class="question"><div class="qhead"><b>${i+1}.</b><span class="qpoints">${Number(x.points||0)}점</span></div>${p.imageUrl?`<img class="problem-image" src="${escapeHtml(p.imageUrl)}">`:''}${p.problemText?`<div class="problem-text">${escapeHtml(p.problemText).replace(/\n/g,'<br>')}</div>`:''}<div class="work-space"></div></article>`;}).join('');
@@ -13208,7 +13209,7 @@ initFirebase();
 <script src="preview/type-learning-core.js?v=20261213-evidence"></script>
 <script src="preview/type-learning-store.js?v=20261213-evidence"></script>
 <script src="student-learning-evidence.js?v=20261213"></script>
-<script src="daily-test.js?v=20261213"></script>
+<script src="daily-test.js?v=20261214"></script>
 </body>
 </html>
 
