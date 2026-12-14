@@ -17,7 +17,17 @@ const { gradeInitialAnswerSubmission } = require('./answerGradingCore.js');
 admin.initializeApp();
 const fs = admin.firestore();
 
-exports.gradeAnswerSubmission = onDocumentCreated({ document: 'answerSubmissions/{id}', region: 'asia-northeast3', retry: true }, async event => {
+exports.gradeAnswerSubmission = onDocumentCreated({
+  document: 'answerSubmissions/{id}',
+  region: 'asia-northeast3',
+  minInstances: 0,
+  maxInstances: 2,
+  concurrency: 4,
+  cpu: 1,
+  memory: '256MiB',
+  timeoutSeconds: 30,
+  retry: true,
+}, async event => {
   if (event.data) await gradeInitialAnswerSubmission(fs, event.data.ref);
 });
 
