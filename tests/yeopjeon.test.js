@@ -2,11 +2,18 @@
 const { chromium } = require('playwright'); const path = require('path'); const STUB = require('./helpers/firestore-stub.js');
 const results = []; const check = (n, ok, d) => { results.push(ok); console.log(`YEOPJEON ${ok ? '✔' : '✖'} ${n}${ok ? '' : '  ← ' + (d || '')}`); };
 (async () => {
-  const browser = await chromium.launch({ args: ['--no-sandbox'] }); const page = await browser.newPage();
+  const browser = await chromium.launch({ executablePath: process.env.MNM_CHROMIUM, args: ['--no-sandbox'] }); const page = await browser.newPage();
   const errs = []; const dialogs = []; page.on('pageerror', (e) => errs.push(e.message)); page.on('dialog', (d) => { dialogs.push(d.message()); d.accept(); });
   await page.route(/gstatic\.com\/firebasejs/, (r) => r.fulfill({ contentType: 'application/javascript', body: STUB }));
   await page.route(/^https?:\/\/(?!file)/, (r) => { if (/gstatic\.com\/firebasejs/.test(r.request().url())) return r.fallback(); r.abort(); });
-  await page.goto('file://' + path.join(__dirname, '..', 'index.html')); await page.waitForTimeout(800);
+  const origin = 'http://127.0.0.1:4173';
+  await page.route(origin + '/**', async (route) => {
+    const asset = path.basename(new URL(route.request().url()).pathname);
+    if (!/^[\w.-]+\.(?:html|js)$/.test(asset)) return route.abort();
+    try { return await route.fulfill({ path: path.join(__dirname, '..', asset) }); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; return route.abort(); }
+  });
+  await page.goto(origin + '/index.html'); await page.waitForTimeout(800);
   await page.evaluate(() => {
     document.getElementById('loginScreen').style.display = 'none'; document.getElementById('appShell').style.display = 'block';
     session = { mode: 'director' }; window.todayISO = () => '2026-11-09'; window.academicTodayISO = () => '2026-11-09';
@@ -103,6 +110,59 @@ const results = []; const check = (n, ok, d) => { results.push(ok); console.log(
   check('같은 달 두 번째 경고삭제권은 거절(알림) + 기록 안 늘어남', (await logs()).filter((x) => x.item === 'warnDel').length === 1 && dialogs.some((d) => d.includes('한 달에 1번만')));
   check('다른 학생은 같은 달에도 경고삭제권 교환 가능', await page.evaluate(async () => { document.getElementById('yjItem_stu_S').value = 'warnDel'; await addYeopjeonLog('stu_S', 'exchange'); return (window.__store.students.stu_S.yeopjeonLog || []).some((x) => x.item === 'warnDel'); }));
   check('다음 달이 되면 경고삭제권을 다시 구입 가능', await page.evaluate(() => { window.todayISO = () => '2026-12-02'; return yjRewardBoughtThisMonth('stu_M', 'warnDel') === 0; }));
+
+  await page.setViewportSize({ width: 390, height: 840 });
+  await page.evaluate(() => {
+    window.todayISO = () => '2026-11-09';
+    window.__store.students.stu_M.yeopjeonLog = [{id:'keep',kind:'add',delta:2}];
+    db.students[0].yeopjeonLog = [...window.__store.students.stu_M.yeopjeonLog];
+    window.__page = 'row'; window.render();
+  });
+  dialogs.length = 0;
+  const deduction = page.locator('[data-yj-deduction="stu_M"]');
+  const undoDeduction = page.locator('[data-yj-undo-deduction="stu_M"]');
+  check('390px: 출석 선택과 같은 항목에 차감 버튼 표시', await deduction.locator('xpath=../..').locator('select').count() === 1 && await deduction.isVisible());
+  await deduction.click();
+  await undoDeduction.waitFor();
+  const first = (await logs()).at(-1);
+  check('팝업·사유 없이 즉시 1개 차감, 기존 지급 기록과 학생 정보 보존', first.kind === 'class-deduction' && first.delta === -1 && !('reason' in first) && (await logs())[0].id === 'keep' && (await stuM()).name === '가짜복수' && dialogs.length === 0);
+  await page.evaluate(async () => {
+    await Promise.all(Array.from({length:4},()=>recordClassCoinDeduction('cls_x','stu_M','2026-11-09','')));
+  });
+  check('이미 열린 화면에서 같은 요청을 연속 실행해도 중복 차감 없음', (await logs()).filter(x => x.kind === 'class-deduction').length === 1 && await deduction.isDisabled());
+  await undoDeduction.click();
+  await undoDeduction.waitFor({state:'detached'});
+  const reversal = (await logs()).at(-1);
+  check('취소도 팝업 없이 별도 이력으로 남고 잔액 복구', reversal.kind === 'class-deduction-undo' && reversal.reverses === first.id && reversal.delta === 1 && (await logs()).some(x => x.id === first.id) && dialogs.length === 0);
+  await page.evaluate(async (oldIds) => {
+    for (const id of oldIds) await recordClassCoinDeduction('cls_x','stu_M','2026-11-09',id);
+  }, ['', first.id]);
+  check('취소 후에도 처음 차감과 중복 취소 요청을 거절', (await logs()).length === 3);
+  await page.evaluate(async () => {
+    db.students[0].yeopjeonLog = [];
+    await toggleClassYeopjeon('cls_y','stu_M','2026-11-09');
+    window.__page = 'admin'; window.render();
+  });
+  check('다른 화면의 지급이 최신 장부를 보존하고 차감·취소 이력을 표시', (await logs()).length === 4 && (await page.locator(`[data-yj-log="${first.id}"]`).innerText()).includes('수업 엽전 차감') && (await page.locator(`[data-yj-log="${reversal.id}"]`).innerText()).includes('수업 엽전 차감 취소') && await page.locator(`[data-yj-log="${first.id}"] button`).count() === 0);
+  await page.evaluate(() => {
+    session = { mode: 'student', studentId: 'stu_M' };
+    window.__page = 'row'; window.render();
+  });
+  await page.evaluate(id => recordClassCoinDeduction('cls_x','stu_M','2026-11-09',id), reversal.id);
+  check('학생 화면과 학생 세션에서 차감 버튼과 쓰기 차단', await deduction.count() === 0 && (await logs()).length === 4);
+  await page.evaluate(() => {
+    session = { mode: 'director' };
+    window.__transaction = fsdb.runTransaction;
+    fsdb.runTransaction = async () => { throw new Error('test offline'); };
+    window.render();
+  });
+  await deduction.click();
+  await page.getByRole('status').filter({hasText:'저장 실패'}).waitFor();
+  check('저장 실패는 화면에 표시하고 잔액을 차감하지 않음', (await logs()).length === 4 && dialogs.length === 0);
+  await page.evaluate(() => { fsdb.runTransaction = window.__transaction; });
+  await deduction.click();
+  await undoDeduction.waitFor();
+  check('실패 후 재시도 성공, 취소한 수업에 다시 차감 가능', (await logs()).filter(x => x.kind === 'class-deduction').length === 2 && await page.getByRole('status').filter({hasText:'저장 실패'}).count() === 0);
   check('페이지 오류 없음', errs.length === 0, errs.join('|'));
   await browser.close(); const f = results.filter((x) => !x).length;
   console.log(f ? `YEOPJEON FAIL ${f}/${results.length}` : `YEOPJEON OK ${results.length}/${results.length}`); process.exit(f ? 1 : 0);
