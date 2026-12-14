@@ -6,6 +6,7 @@ on:
     paths:
       - index.html
       - tests/homework-verify.test.js
+      - tests/yeopjeon.test.js
       - tests/helpers/firestore-stub.js
       - .github/workflows/homework-verify.yml
   workflow_dispatch:
@@ -30,3 +31,5 @@ jobs:
         run: node --check tests/homework-verify.test.js
       - name: Run homework verification regression tests
         run: node tests/homework-verify.test.js
+      - name: Run class coin deduction and rewards regression tests
+        run: node tests/yeopjeon.test.js
