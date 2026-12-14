@@ -1350,6 +1350,7 @@ function clearViewListeners(){
   viewUnsubscribers.forEach(u=>{ try{ u(); }catch(e){} });
   viewUnsubscribers=[];
   window.lessonPlanner?.stop();
+  window.textbookPageProgress?.close();
 }
 function attachDirectorViewListeners(v){
   clearViewListeners();
@@ -3495,11 +3496,12 @@ function renderOneTrack(stuId, track, date){
         <button style="background:none;border:none;color:var(--red);font-size:12px;cursor:pointer;padding:0 2px;" onclick="removeTrack('${stuId}','${track.id}')">✕</button>
       </div>
     </div>
-    <div class="row" style="margin-top:3px;gap:4px;">
+    <div class="row" style="margin-top:3px;gap:4px;flex-wrap:wrap;">
       <button class="btn sm outline" style="font-size:10px;padding:2px 6px;" onclick="currentSubState._trackOpen['${rowKey}']=${!isOpen};render();">${isOpen?'단원 숨기기':'단원 체크'}</button>
       <button class="btn sm gold" style="font-size:10px;padding:2px 6px;" onclick="markTrackDone('${stuId}','${track.id}','${date}')">✅ 교재완료</button>
       <button class="btn sm outline" style="font-size:10px;padding:2px 6px;" onclick="BT.printTrack('${stuId}','${track.id}')" aria-label="책갈피 인쇄">바로 인쇄</button>
       ${window.BT?.queueButton?.('인쇄 대기함에 담기',`BT.printTrack(${JSON.stringify(stuId)},${JSON.stringify(track.id)},true)`,{kind:'track',stuId,trackId:track.id})||''}
+      ${session?.mode==='director'?`<button type="button" class="btn sm outline" data-student="${escapeHtml(stuId)}" data-track="${escapeHtml(track.id)}" data-date="${escapeHtml(date)}" onclick="textbookPageProgress.open(this.dataset.student,this.dataset.track,this.dataset.date)">문항 O/X</button>`:''}
     </div>
     ${isOpen ? `<div style="margin-top:5px;max-height:150px;overflow-y:auto;">
       ${units.length ? units.map(u=>`<label style="display:block;font-size:10.5px;margin-bottom:2px;"><input type="checkbox" ${completedSet.has(u)?'checked':''} onchange="toggleTrackUnit('${stuId}','${track.id}', this.checked, '${u.replace(/'/g,"\\'")}')"> ${u}</label>`).join('') : '<span style="font-size:10px;color:#aaa;">이 학년학기에 등록된 단원이 없어요. 커리큘럼 설정에서 STEP을 먼저 등록해주세요.</span>'}
@@ -9532,7 +9534,7 @@ async function migrateWeekStartBug(){
 // (2) 저장 = 사용자가 다시 누른 순간 바로 다운로드. 태블릿 브라우저는 오래 기다린 뒤의
 // 자동 다운로드를 조용히 막기 때문에, 저장은 반드시 새 버튼 클릭에서 시작한다.
 const BACKUP_ARRAY_COLS=['classes','students','courses','videos','questions','feedbacks','kmm','schoolExams','weekendClasses','solutionPhotos'];
-const BACKUP_MAP_COLS=['classRecords','weeklyPlans','fridaySupp','submissions','practiceProgress','schoolScores','timerState','weekendSubmissions','stadApplications','stadDaily','focusHistory','assignments','answerSubmissions','problems','problemDrafts','problemSources','problemKeys','textbooks','monthlyReports','weekendSettings','stadSettings','dashHwHidden','meta'];
+const BACKUP_MAP_COLS=['classRecords','weeklyPlans','fridaySupp','submissions','practiceProgress','textbookPageResults','schoolScores','timerState','weekendSubmissions','stadApplications','stadDaily','focusHistory','assignments','answerSubmissions','problems','problemDrafts','problemSources','problemKeys','textbooks','monthlyReports','weekendSettings','stadSettings','dashHwHidden','meta'];
 const BACKUP_TEXT_PREVIEW_LIMIT=64000;
 let backupExport={};
 function paintBackupExport(){
@@ -13078,6 +13080,7 @@ initFirebase();
 <script src="book-tracker-print.js?v=20261207-queue"></script>
 <script src="book-tracker.js?v=20261212-archive-readd"></script>
 <script src="textbook-shelf.js?v=20261208-archive"></script>
+<script src="textbook-page-progress.js?v=20261214"></script>
 <script src="lesson-planner.js?v=20261213"></script>
 </body>
 </html>

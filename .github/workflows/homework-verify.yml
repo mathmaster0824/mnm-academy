@@ -7,6 +7,8 @@ on:
       - index.html
       - tests/homework-verify.test.js
       - tests/yeopjeon.test.js
+      - textbook-page-progress.js
+      - tests/textbook-page-progress.test.cjs
       - tests/helpers/firestore-stub.js
       - .github/workflows/homework-verify.yml
   workflow_dispatch:
@@ -33,3 +35,5 @@ jobs:
         run: node tests/homework-verify.test.js
       - name: Run class coin deduction and rewards regression tests
         run: node tests/yeopjeon.test.js
+      - name: Verify textbook page records and progress
+        run: node --test tests/textbook-page-progress.test.cjs
