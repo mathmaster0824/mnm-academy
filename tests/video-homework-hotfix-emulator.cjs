@@ -303,8 +303,71 @@ async function main(){
     assert.equal((await store.doc('videos/historical').get()).data().url,pending.url);
     assert.deepEqual((await store.doc('videos/clip').get()).data(),current);
     assert.deepEqual((await rows())[id].videoAssignments.slice(0,3),after.videoAssignments);
-    assert.deepEqual(errorLog,[]);
     console.log('PASS 삭제 취소와 개별 삭제·학생 즉시 반영·새로고침 및 사본 동기화 후 보존');
+
+    await openReview();
+    await okay.click();
+    const newest=assigned.locator(`[data-assigned-video="${key}|4"]`);
+    await newest.waitFor();
+    const direct=newest.getByRole('button',{name:'원장 직접 확인',exact:true});
+    const undo=newest.getByRole('button',{name:'직접 확인 취소',exact:true});
+    const original=(await rows())[id].videoAssignments;
+    const schedule=(await store.doc('classes/'+classId).get()).data().videoLessonSchedule;
+    await direct.click();
+    await undo.waitFor();
+    await studentPage.getByText('원장 직접 확인',{exact:true}).waitFor();
+    assert.equal(await studentPage.getByRole('button',{name:'원장 직접 확인',exact:true}).count(),0);
+    assert.deepEqual((await rows())[id].videoAssignments,original);
+    assert.equal((await rows())[id].videoAssignmentReviews[0].events[0].by,director);
+    assert.equal((await rows())[id].videoAssignmentReviews[0].events[0].at,'2026-12-11T08:00:00.000Z');
+    const projected=(await studentStore.doc(copyPath).get()).data().rec.videoAssignmentReviews;
+    assert.deepEqual(projected[0].events,[{confirmed:true,at:'2026-12-11T08:00:00.000Z'}]);
+    await assertFails(studentStore.doc(copyPath).update({'rec.videoAssignmentReviews':[]}));
+    await assertFails(studentStore.doc('classRecords/'+key).update({[id+'.videoAssignmentReviews']:[]}));
+    const reports=await page.evaluate(async ({key,id,date,classId})=>{
+      const row=(await fsdb.doc('classRecords/'+key).get()).data()[id];
+      const student=studentById(id);
+      return {daily:buildDailyReportText(student,date,row,'mon-wed',classId),
+        monthly:mrBuildMonthlyReport({month:date.slice(0,7),student,records:[{clsId:classId,date,rec:row}]})};
+    },{key,id,date,classId});
+    assert.match(reports.daily,/동영상 숙제: 5\/5 완료 · 원장 직접 확인 1건 · 필기사진 인증 4건/);
+    assert.match(reports.monthly.text,/동영상 숙제: 5\/5 완료 · 원장 직접 확인 1건 · 필기사진 인증 4건/);
+    assert.deepEqual(reports.monthly.data.videoHomework,{total:5,completed:5,direct:1,photo:4});
+    await studentPage.reload();
+    await show(studentPage,true);
+    await studentPage.getByText('원장 직접 확인',{exact:true}).waitFor();
+    await undo.click();
+    await direct.waitFor();
+    await studentPage.getByText('원장 직접 확인',{exact:true}).waitFor({state:'detached'});
+    assert.equal(await newest.getByText('미인증',{exact:true}).count(),1);
+    assert.deepEqual((await rows())[id].videoAssignments,original);
+    assert.equal(await newest.getByRole('button',{name:current.title+' 과제 삭제',exact:true}).count(),0);
+
+    await direct.click();
+    await studentPage.getByText('원장 직접 확인',{exact:true}).waitFor();
+    await studentPage.locator('input[type=file][onchange*="stageVideoPhotos"][onchange*=",4)"]').setInputFiles({name:'verified-notes.png',mimeType:'image/png',buffer:fixturePhoto});
+    await studentPage.getByRole('button',{name:'사진 인증 제출',exact:true}).click();
+    await studentPage.waitForFunction(({key,id})=>db.classRecords[key]?.[id]?.videoAssignments?.[4]?.done,{key,id});
+    const certified=(await rows())[id].videoAssignments;
+    await undo.click();
+    await direct.waitFor();
+    await newest.getByText('필기사진 인증',{exact:true}).waitFor();
+    const final=(await rows())[id];
+    assert.deepEqual(final.videoAssignments,certified);
+    assert.deepEqual(final.videoAssignmentReviews[0].events.map(e=>e.confirmed),[true,false,true,false]);
+    await page.evaluate(key=>syncStudentRecordsForClassKey(key),key);
+    assert.deepEqual((await studentStore.doc(copyPath).get()).data().rec.videoAssignmentReviews[0].events,[]);
+    const backedUp=await page.evaluate(async ({key,id})=>{
+      const backup=await buildFullBackupSnapshot();
+      return backup.classRecords[key][id].videoAssignmentReviews;
+    },{key,id});
+    assert.deepEqual(backedUp,final.videoAssignmentReviews);
+    assert.deepEqual((await rows())[other],retained);
+    assert.deepEqual((await store.doc('classes/'+classId).get()).data().videoLessonSchedule,schedule);
+    assert.deepEqual((await store.doc('students/'+id).get()).data(),existingStudent);
+    assert.equal((await store.collection('submissions').get()).size,0);
+    assert.deepEqual(errorLog,[]);
+    console.log('PASS 사진 없는 직접 확인·취소·재확인, 원장 전용 이력, 학생 재접속, 일일·월말 집계와 필기사진 보존');
   }finally{
     await browser?.close();
     await env.cleanup();

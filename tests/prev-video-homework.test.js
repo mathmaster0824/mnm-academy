@@ -78,7 +78,7 @@ const results = []; const check = (n, ok, d) => { results.push(ok); console.log(
   await page.evaluate(() => { window.__classDate = '2026-11-05'; window.render(); });
   check('전날로 날짜를 바꿔도 동일한 11건이 같은 목록에 표시', (await items.count()) === 11 && (await earlier.count()) === 0 && (await total.innerText()) === '0/11 완료');
   await page.evaluate(() => {
-    videoHomeworkArchive.set('cls_x_2026-10-20', {stu_J:[{title:'오래된 미인증 과제',url:'old',done:false}]});
+    cacheVideoRecord('cls_x_2026-10-20','stu_J',{videoAssignments:[{title:'오래된 미인증 과제',url:'old',done:false}]});
     window.render();
   });
   check('7일이 지난 미완료 영상도 미인증과 함께 총계에 표시', (await box.innerText()).includes('오래된 미인증 과제') && (await total.innerText()) === '0/12 완료');

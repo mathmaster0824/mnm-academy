@@ -2157,7 +2157,7 @@ async function syncStudentRecordsForClassKey(classKey, classData, mirrors){
     if(!rec || typeof rec!=='object' || Array.isArray(rec) || !/^[A-Za-z0-9_-]{1,120}$/.test(stuId)) return;
     const id=srDocId(classKey,stuId);
     want[id]=true;
-    const next={studentId:stuId, classId, date, classKey, rec};
+    const next={studentId:stuId, classId, date, classKey, rec:studentRecordProjection(rec)};
     if(!mirrors[id] || !srSame(mirrors[id],next)) ops.push(['set',id,next]);
   });
   Object.keys(mirrors).forEach(id=>{ if(!want[id]) ops.push(['delete',id]); });
@@ -2174,7 +2174,7 @@ async function syncStudentRecordsForClassKey(classKey, classData, mirrors){
         const copied=copies[index].data()?.rec?.videoAssignments||[];
         if(id===srDocId(classKey,stuId) && current && typeof current==='object' && !Array.isArray(current)){
           const rec=copied.length?{...current,videoAssignments:preserveVideoEvidence(current.videoAssignments||[],copied)}:current;
-          tx.set(refs[index],{studentId:stuId,classId,date,classKey,rec});
+          tx.set(refs[index],{studentId:stuId,classId,date,classKey,rec:studentRecordProjection(rec)});
         }else if(!copied.length) tx.delete(refs[index]);
       });
     });
@@ -2232,7 +2232,7 @@ function applyOwnClassRecords(stuId,startDate,snap){
     const x=d.data()||{};
     if(!x.classKey) return;
     if(String(x.date||'')>=startDate || db.classRecords[x.classKey]?.[stuId]) db.classRecords[x.classKey]={[stuId]:x.rec||{}};
-    if(x.rec?.videoAssignments?.length) videoHomeworkArchive.set(x.classKey,{[stuId]:x.rec.videoAssignments});
+    if(x.rec?.videoAssignments?.length) cacheVideoRecord(x.classKey,stuId,x.rec);
   });
 }
 async function loadOwnClassRecords(stuId, classIds, startDate){
@@ -3250,6 +3250,11 @@ function buildDailyReportText(s, date, r, dayGroup, clsId){
   const lessonDetailTxt = String(r.lessonDetail||'').replace(/\s*\n+\s*/g,' ').trim();
   const lessonDetailLine = lessonDetailTxt ? `\n· 수업 상세: ${lessonDetailTxt}` : '';
   const textbookLines = (window.textbookPageProgress?.dailyLines(r.textbookProgress) || []).join('\n');
+  const videos=mrVideoLine(mrVideoSummary([r]));
+  const earlierVideoChecks=clsId?storedVideoAssignments(s.id).filter(({key,date:assignedDate,status})=>{
+    const time=Date.parse(status.at);
+    return key.slice(0,-11)===clsId && assignedDate<date && status.direct && Number.isFinite(time) && videoKoreaDate(time)===date;
+  }).length:0;
   const todayKmm = db.kmm.find(k=>k.studentId===s.id && k.date===date);
   const hasScore = r.dailyTestScore!==undefined && r.dailyTestScore!=='' && r.dailyTestScore!==null;
   let examLine;
@@ -3276,7 +3281,7 @@ ${examLine}${kmmMakeupTxt}
 · 오늘 ${r.stepType==='유형'?'유형학습':'개념학습'}: ${stepTxt}${extraStepsTxt}${lessonDetailLine}
 ${r.practiceBook? `· 문제 적용: ${r.practiceBook}${r.practiceRange? ' '+r.practiceRange : ''}${(r.extraPractice&&r.extraPractice.length)? ', '+r.extraPractice.map(e=>`${e.book}${e.range?' '+e.range:''}`).join(', ') : ''}` : ((r.extraPractice&&r.extraPractice.length)? `· 문제 적용: ${r.extraPractice.map(e=>`${e.book}${e.range?' '+e.range:''}`).join(', ')}` : '')}${textbookLines?'\n'+textbookLines:''}
 · 숙제 제출 이행: ${hwCompletionText}
-· 숙제 완성도: ${hwQualityTxt}
+· 숙제 완성도: ${hwQualityTxt}${videos?'\n'+videos:''}${earlierVideoChecks?'\n· 이전에 부여한 동영상 숙제 직접 확인 '+earlierVideoChecks+'건':''}
 ${r.note? `· 특이사항: ${r.note}` : ''}${warnTxt}${bookDoneTxt}`;
 }
 function allStepOptions(){
@@ -3735,11 +3740,9 @@ async function toggleTeacherFocus(clsId,date,stuId){
 
 function renderClassRow(cls, s, date, rec, hwText, bookNames, focusRecommended=false){
   const r = rec[s.id] || {attendance:'출석', dailyTestScore:'', stepId:'', videoAssignments:[], homeworkCompletionLevel:'', studyCompletionLevel:'', note:''};
-  const assigned = [
-    ...(rec[s.id]?.videoAssignments||videoAssignmentsAt(cls.id+'_'+date,s.id)).map((v,idx)=>({date,key:cls.id+'_'+date,idx,v})),
-    ...previousVideoAssignments(s.id,date)
-  ];
-  const doneCount = assigned.filter(({v})=>v.done).length;
+  const key=cls.id+'_'+date;
+  const assigned = [...videoRecordsAt(key,s.id,rec[s.id]?.videoAssignments?rec[s.id]:undefined),...previousVideoAssignments(s.id,date)];
+  const doneCount = assigned.filter(({status})=>status.done).length;
   const hwDateRange = homeworkDateRangeDates(cls.dayGroup, date);
   const canVerify = !!session && session.mode==='director';
   const dayChecklist = hwDateRange.map(d=>{
@@ -4027,11 +4030,11 @@ async function checkClassVideoRecords(clsId,date,repair=false){
     }
     if(currentSubState!==state) return;
     db.classRecords[key]=saved.rows;
-    const assignments=Object.values(saved.rows).flatMap(row=>row?.videoAssignments||[]);
+    const assignments=mrVideoSummary(Object.values(saved.rows).filter(Boolean));
     const studentCopies=Object.values(saved.copies).flat();
     const assignedStudents=Object.values(saved.rows).filter(row=>row?.videoAssignments?.length).length;
-    Object.assign(check,{assigned:assignments.length,assignedStudents,studentCount:studentCopies.length,
-      completed:assignments.filter(item=>item.done).length,different:saved.mismatch.length});
+    Object.assign(check,{assigned:assignments.total,assignedStudents,studentCount:studentCopies.length,
+      completed:assignments.completed,different:saved.mismatch.length});
   }catch(e){
     console.warn('[영상 과제 기록 확인]',e?.code||e);
     check.error=true;
@@ -5962,12 +5965,7 @@ function renderStudentDetail(stuId, directorView){
     (sub.errorTypes||[]).forEach(et=>{ errorAgg[et.type] = (errorAgg[et.type]||0) + Number(et.percent||0); });
   });
 
-  const videoAssignFlat = [];
-  Object.entries(db.classRecords).forEach(([key,obj])=>{
-    if(!obj[stuId]) return;
-    const date = key.slice(-10);
-    (obj[stuId].videoAssignments||[]).forEach((v,i)=> videoAssignFlat.push({...v, date, key, idx:i}));
-  });
+  const videoAssignFlat = storedVideoAssignments(stuId);
 
   const wk = weekStartISO(todayISO());
 
@@ -6045,10 +6043,7 @@ function renderStudentDetail(stuId, directorView){
 
   <div class="card">
     <h3 style="margin-top:0;">🎬 동영상 개념학습 과제</h3>
-    ${videoAssignFlat.length? videoAssignFlat.map(v=>`<div class="row" style="padding:5px 0;border-bottom:1px solid var(--line);">
-      <input type="checkbox" ${v.done?'checked':''} onchange="toggleVideoDoneByKey('${v.key}','${stuId}',${v.idx})">
-      <a class="link" href="${v.url}" target="_blank">${v.title}</a><span style="color:#9c9880;font-size:11px;">(${fmtDate(v.date)})</span>
-    </div>${videoPhotoBlock(v,v.key,stuId,v.idx,false)}`).join('') : `<div class="empty">부여된 영상 과제가 없어요.</div>`}
+    ${videoAssignFlat.length? renderAssignedVideoAssignments(stuId,'',directorView,videoAssignFlat,true) : `<div class="empty">부여된 영상 과제가 없어요.</div>`}
   </div>
 
     ${renderWeekPlanGrids(stuId,'이번 주 숙제 계획')}
@@ -6077,6 +6072,13 @@ function sameStoredVideo(a,b){
 }
 function videoHasLearningEvidence(item){
   return Boolean(item.done || item.photos?.length || item.certifiedAt);
+}
+function studentRecordProjection(rec){
+  if(!rec.videoAssignmentReviews) return rec;
+  return {...rec,videoAssignmentReviews:rec.videoAssignmentReviews.map(({key,events})=>{
+    const last=events.at(-1);
+    return {key,events:last?.confirmed?[{confirmed:true,at:last.at}]:[]};
+  })};
 }
 function preserveVideoEvidence(original,copy){
   const items=[...original], matched=new Set();
@@ -6109,19 +6111,20 @@ async function saveVideoAssignments(key,stuId,edit){
     if(student && !row) throw new Error('학생 과제 기록을 찾지 못했어요. 새로고침 후 다시 시도해주세요.');
     const before=row?.videoAssignments||[];
     const items=student?[...before]:preserveVideoEvidence(before,copied);
-    const result=edit(items);
+    const result=edit(items,row);
     const patch={videoAssignments:items};
     if(student && items.some((item,idx)=>item.done && !before[idx]?.done && !item.photos?.length)){
       throw new Error('필기 사진을 제출해야 완료할 수 있어요.');
     }
     if(!srSame(before,items)) tx.set(parent,{[stuId]:patch},{merge:true});
-    if(!copy.exists || !srSame(copied,items)){
-      const data=copy.exists?{rec:patch}:{studentId:stuId,classId:key.slice(0,-11),date:key.slice(-10),classKey:key,rec:{...row,...patch}};
+    const projected=student?patch:{...patch,...(row?.videoAssignmentReviews?{videoAssignmentReviews:studentRecordProjection(row).videoAssignmentReviews}:{})};
+    if(!copy.exists || !srSame(copied,items) || (projected.videoAssignmentReviews && !srSame(projected.videoAssignmentReviews,copy.data()?.rec?.videoAssignmentReviews))){
+      const data=copy.exists?{rec:projected}:{studentId:stuId,classId:key.slice(0,-11),date:key.slice(-10),classKey:key,rec:studentRecordProjection({...row,...patch})};
       tx.set(mirror,data,{merge:true});
     }
-    return {items,result};
+    return {items,result,videoAssignmentReviews:row?.videoAssignmentReviews};
   });
-  videoHomeworkArchive.set(key,{...videoHomeworkArchive.get(key),[stuId]:saved.items});
+  cacheVideoRecord(key,stuId,{videoAssignments:saved.items,videoAssignmentReviews:saved.videoAssignmentReviews});
   const row=db.classRecords[key]?.[stuId];
   if(row) row.videoAssignments=saved.items;
   return saved.result;
@@ -6141,16 +6144,16 @@ function editStoredVideo(key,stuId,idx,target,edit){
 function confirmRemoveVideoAssignment(key,stuId,idx){
   if(session?.mode!=='director') return;
   const target=videoAssignmentsAt(key,stuId)[idx];
-  if(!target || videoHasLearningEvidence(target)) return;
+  if(!target || videoHasLearningEvidence(target) || mrVideoReview(videoRecordAt(key,stuId).videoAssignmentReviews,target)) return;
   const state=currentSubState;
   openConfirm('동영상 과제를 삭제할까요?',`${target.title||'선택한 영상'} 과제를 ${studentById(stuId)?.name||'해당 학생'}의 과제 목록에서 삭제합니다.`,async ()=>{
     let message;
     try{
-      message=await saveVideoAssignments(key,stuId,items=>{
+      message=await saveVideoAssignments(key,stuId,(items,row)=>{
         const matches=items.flatMap((item,index)=>sameStoredVideo(item,target)?[index]:[]);
         if(matches.length!==1) return '영상 과제가 변경됐어요. 목록을 확인한 뒤 다시 시도해주세요.';
         const at=matches[0];
-        if(videoHasLearningEvidence(items[at])) return '인증 또는 학습 기록이 있어 이 과제를 보존했습니다.';
+        if(videoHasLearningEvidence(items[at]) || mrVideoReview(row?.videoAssignmentReviews,items[at])) return '인증 또는 학습 기록이 있어 이 과제를 보존했습니다.';
         items.splice(at,1);
         return '동영상 과제 1건을 삭제했습니다.';
       });
@@ -6180,17 +6183,67 @@ async function toggleVideoDoneByKey(key,stuId,idx,checked){
   render();
 }
 
+async function setVideoDirectConfirmation(button,key,stuId,confirmed){
+  const role=session;
+  const by=firebase.auth().currentUser?.uid;
+  if(role?.mode!=='director' || !by || button.disabled) return;
+  const reference=button.dataset.videoReference;
+  const expected=Number(button.dataset.reviewVersion);
+  if(!reference || !Number.isInteger(expected)) return;
+  const parent=fsdb.collection('classRecords').doc(key);
+  const mirror=fsdb.collection(SR_COL).doc(srDocId(key,stuId));
+  const at=new Date().toISOString();
+  button.disabled=true;
+  try{
+    const saved=await fsdb.runTransaction(async tx=>{
+      const [original,copy]=await Promise.all([tx.get(parent),tx.get(mirror)]);
+      const row=original.data()?.[stuId]||{};
+      const items=preserveVideoEvidence(row.videoAssignments||[],copy.data()?.rec?.videoAssignments||[]);
+      const matches=items.filter(item=>mrVideoKey(item)===reference);
+      if(matches.length!==1) throw new Error('과제를 한 건으로 확인하지 못했어요. 목록을 다시 불러와 주세요.');
+      const review=mrVideoReview(row.videoAssignmentReviews,matches[0]);
+      const events=review?.events||[];
+      if(Boolean(events.at(-1)?.confirmed)===confirmed) return {videoAssignments:items,videoAssignmentReviews:row.videoAssignmentReviews};
+      if(events.length!==expected) throw new Error('다른 화면에서 확인 상태를 바꿨어요. 목록을 다시 불러와 주세요.');
+      const entry={key:reference,events:[...events,{confirmed,by,at}]};
+      const updated=[...(row.videoAssignmentReviews||[]).filter(item=>item.key!==entry.key),entry];
+      const patch={videoAssignmentReviews:updated,...(!srSame(items,row.videoAssignments||[])?{videoAssignments:items}:{})};
+      tx.set(parent,{[stuId]:patch},{merge:true});
+      const rec=studentRecordProjection({...(copy.exists?{}:row),...patch,videoAssignments:items});
+      tx.set(mirror,{studentId:stuId,classId:key.slice(0,-11),date:key.slice(-10),classKey:key,rec},{merge:true});
+      return {videoAssignments:items,videoAssignmentReviews:updated};
+    });
+    if(session!==role) return;
+    cacheVideoRecord(key,stuId,saved);
+    const row=db.classRecords[key]?.[stuId];
+    if(row) Object.assign(row,saved);
+    showActionToast(confirmed?'원장 직접 확인을 저장했어요.':'직접 확인을 취소했어요.');
+  }catch(error){
+    const message=error?.code || !error?.message?'확인 상태를 저장하지 못했어요. 다시 시도해 주세요.':error.message;
+    if(session===role) showActionToast(message,{error:true});
+  }finally{button.disabled=false;if(session===role) render();}
+}
+
 // ===== 영상 숙제 필기 사진 인증 (여러 장) =====
 const VIDEO_PHOTO_MAX=10;
+function cacheVideoRecord(key,stuId,rec){
+  const {videoAssignments,videoAssignmentReviews}=rec;
+  videoHomeworkArchive.set(key,{...videoHomeworkArchive.get(key),[stuId]:{videoAssignments,videoAssignmentReviews}});
+}
+function videoRecordAt(key,stuId){
+  const row=db.classRecords[key]?.[stuId];
+  return row?.videoAssignments ? row : videoHomeworkArchive.get(key)?.[stuId] || row || {};
+}
 function videoAssignmentsAt(key,stuId){
-  return db.classRecords[key]?.[stuId]?.videoAssignments ?? videoHomeworkArchive.get(key)?.[stuId] ?? [];
+  return videoRecordAt(key,stuId).videoAssignments || [];
+}
+function videoRecordsAt(key,stuId,row=videoRecordAt(key,stuId)){
+  const date=key.slice(-10);
+  return validVideoLessonDate(date)?(row.videoAssignments||[]).map((v,idx)=>({key,date,idx,v,status:mrVideoState(v,row.videoAssignmentReviews)})):[];
 }
 function storedVideoAssignments(stuId){
   const keys=new Set([...Object.keys(db.classRecords),...videoHomeworkArchive.keys()]);
-  return [...keys].flatMap(key=>{
-    const date=key.slice(-10);
-    return validVideoLessonDate(date)?videoAssignmentsAt(key,stuId).map((v,idx)=>({key,date,idx,v})):[];
-  }).sort((a,b)=>b.date.localeCompare(a.date)||a.idx-b.idx);
+  return [...keys].flatMap(key=>videoRecordsAt(key,stuId)).sort((a,b)=>b.date.localeCompare(a.date)||a.idx-b.idx);
 }
 // 반을 열 때만 원본의 지난 동영상 필드를 읽는다. 일반 숙제와 출석 기록은 적재하지 않는다.
 function ensureVideoHomeworkArchive(clsId){
@@ -6204,8 +6257,9 @@ function ensureVideoHomeworkArchive(clsId){
     if(session!==role || currentSubState!==state) return;
     snap.docs.forEach(doc=>{
       if(doc.id.slice(0,-11)!==clsId) return;
-      const videos=Object.entries(doc.data()).filter(([,row])=>row?.videoAssignments?.length).map(([stuId,row])=>[stuId,row.videoAssignments]);
-      if(videos.length) videoHomeworkArchive.set(doc.id,Object.fromEntries(videos));
+      Object.entries(doc.data()).forEach(([stuId,row])=>{
+        if(row?.videoAssignments?.length) cacheVideoRecord(doc.id,stuId,row);
+      });
     });
   }).catch(e=>{
     loading.error=true;
@@ -6218,21 +6272,30 @@ function ensureVideoHomeworkArchive(clsId){
 }
 function previousVideoAssignments(stuId,date,days=7){
   const from=addDaysISO(date,-days);
-  return storedVideoAssignments(stuId).filter(item=>item.date<date && (item.date>=from || !item.v.done));
+  return storedVideoAssignments(stuId).filter(item=>{
+    const checked=Date.parse(item.status.at);
+    return item.date<date && (item.date>=from || !item.status.done || (Number.isFinite(checked) && videoKoreaDate(checked)>=from));
+  });
 }
-function renderAssignedVideoAssignments(stuId,selectedDate,canToggle,items){
+function renderAssignedVideoAssignments(stuId,selectedDate,canToggle,items,links=false){
   const removal=currentSubState.videoRemoval;
   return `<div data-assigned-videos style="margin-top:8px;">
     <div style="font-size:11px;font-weight:800;">부여한 과제</div>
     ${removal?.stuId===stuId?`<div role="status">${escapeHtml(removal.message)}</div>`:''}
-    ${items.length ? items.map(({v,key,idx,date})=>`<div data-assigned-video="${key}|${idx}" style="font-size:11px;margin-top:4px;">
-      <label${v.done?'':' style="color:#c94236;"'}>${canToggle?`<input type="checkbox" ${v.done?'checked':''} onchange="toggleVideoDoneByKey('${key}','${stuId}',${idx},this.checked)"> `:(v.done?'✓ ':'○ ')}<span>${escapeHtml(v.title||'')}</span>${date!==selectedDate?` <time datetime="${date}" style="color:#6b6858;">${fmtDate(date)}</time>`:''}${v.done?'':' <strong>미인증</strong>'}</label>
-      ${v.done?'':` <span style="color:#6b6858;">${videoHomeworkDeadline(v,key)}</span>`}
+    ${items.length ? items.map(({v,key,idx,date,status})=>{
+      const review=canToggle?mrVideoReview(videoRecordAt(key,stuId).videoAssignmentReviews,v):null;
+      return `<div data-assigned-video="${key}|${idx}" style="font-size:11px;margin-top:4px;">
+      <label${status.done?'':' style="color:#c94236;"'}>${canToggle?`<input type="checkbox" ${status.done?'checked':''} ${status.direct&&!v.done?'disabled':''} onchange="toggleVideoDoneByKey('${key}','${stuId}',${idx},this.checked)"> `:(status.done?'✓ ':'○ ')}${links?`<a class="link" href="${escapeHtml(v.url||'')}" target="_blank" rel="noopener">${escapeHtml(v.title||'')}</a>`:`<span>${escapeHtml(v.title||'')}</span>`}${date!==selectedDate?` <time datetime="${date}" style="color:#6b6858;">${fmtDate(date)}</time>`:''}${status.done?'':' <strong>미인증</strong>'}</label>
+      ${status.done?'':` <span style="color:#6b6858;">${videoHomeworkDeadline(v,key)}</span>`}
+      ${status.photo?' <span class="badge green">필기사진 인증</span>':''}
+      ${status.direct?' <span class="badge green">원장 직접 확인</span>':''}
       ${v.photos?.length?` <span style="color:#4a7fd6;">📷${v.photos.length}</span>`:''}
       ${v.review?' <span class="badge gray">복습 재배정</span>':''}
-      ${canToggle&&!videoHasLearningEvidence(v)?` <button type="button" class="btn sm outline" aria-label="${escapeHtml(v.title||'영상')} 과제 삭제" title="과제 삭제" onclick="confirmRemoveVideoAssignment('${key}','${stuId}',${idx})">×</button>`:''}
+      ${canToggle?` <button type="button" class="btn sm outline" data-video-reference="${escapeHtml(mrVideoKey(v))}" data-review-version="${review?.events.length||0}" onclick="setVideoDirectConfirmation(this,'${key}','${stuId}',${!status.direct})">${status.direct?'직접 확인 취소':'원장 직접 확인'}</button>`:''}
+      ${review?.events.length?`<details><summary>직접 확인 이력</summary>${review.events.map(event=>`<div>${event.confirmed?'확인':'취소'} · ${escapeHtml(new Date(event.at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}))}${event.by?' · '+escapeHtml(event.by):''}</div>`).join('')}</details>`:''}
+      ${canToggle&&!videoHasLearningEvidence(v)&&!review?` <button type="button" class="btn sm outline" aria-label="${escapeHtml(v.title||'영상')} 과제 삭제" title="과제 삭제" onclick="confirmRemoveVideoAssignment('${key}','${stuId}',${idx})">×</button>`:''}
       ${videoPhotoBlock(v,key,stuId,idx,false)}
-    </div>`).join('') : '<div style="font-size:11px;color:#8a8674;">표시할 동영상 과제가 없어요.</div>'}
+    </div>`;}).join('') : '<div style="font-size:11px;color:#8a8674;">표시할 동영상 과제가 없어요.</div>'}
   </div>`;
 }
 function videoPhotoDraftKey(key,stuId,item){
@@ -7289,7 +7352,7 @@ async function submitHomework(stuId,date){
   const key = stuId+'_'+date;
   const existing = db.submissions[key];
 
-  if(session.mode==='student' && (isLegacyHomeworkDate(date) || (date<gridOldestWeekStart() &&
+  if(session?.mode==='student' && (isLegacyHomeworkDate(date) || (date<gridOldestWeekStart() &&
      (olderStudentHomework.get(key)?.generation!==homeworkLoadGen || olderStudentHomework.get(key)?.status!=='ready')))){
     alert('이 날짜의 기존 숙제 기록을 확인한 뒤 제출해 주세요.');
     return;
@@ -9264,6 +9327,7 @@ function buildMonthlyReportText(stuId, traffic, comment){
   const attendanceCount = records.filter(r=>r.attendance && r.attendance!=='결석').length;
   const absenceCount = records.filter(r=>r.attendance==='결석').length;
   const latestProgress = records.slice().reverse().find(r=>r.stepId || r.practiceBook);
+  const videos=mrVideoLine(mrVideoSummary(records));
 
   // 일일테스트: 평균만 내지 않고 이번 달 전체 점수를 날짜별로 그대로 나열한다.
   const dailyScores = studentDailyScores(stuId)
@@ -9323,7 +9387,7 @@ ${topErrors.length ? topErrors.map(([name,c])=>`· ${name}: ${c}회`).join('\n')
 
 5. 숙제 현황
 · 판정 대상 ${totalAssess}회 / 인정 ${submittedCount}회 / 검토대기 ${pendingCount}회 / 미인증·불합격 ${missedCount}회${submitRate!==null ? ` / 확정분 이행률 ${submitRate}%` : ''}
-· 이번 달 경고 ${monthWarnings.length}회 / 누적 경고 ${verified.length}회
+· 이번 달 경고 ${monthWarnings.length}회 / 누적 경고 ${verified.length}회${videos?'\n'+videos+' (이 화면에 불러온 기록)':''}
 
 6. 다음 달 학습 방향
 ${comment || '-'}`;
@@ -12648,9 +12712,10 @@ function renderStudentHomeworkPage(){
   const s = studentById(stuId);
   if(!s) return `<div class="empty">학생 정보를 찾을 수 없어요.</div>`;
   const recentStart=addDaysISO(academicTodayISO(),-7);
-  const videoAssignFlat=storedVideoAssignments(stuId).filter(({v,date})=>{
+  const videoAssignFlat=storedVideoAssignments(stuId).filter(({v,date,status})=>{
     const certifiedAt=Date.parse(v.certifiedAt);
-    return !v.done || date>=recentStart || (Number.isFinite(certifiedAt) && videoKoreaDate(certifiedAt)>=recentStart);
+    const checkedAt=Date.parse(status.at);
+    return !status.done || date>=recentStart || [certifiedAt,checkedAt].some(at=>Number.isFinite(at) && videoKoreaDate(at)>=recentStart);
   });
 
   return `
@@ -12665,9 +12730,9 @@ function renderStudentHomeworkPage(){
 
     <div class="card">
       <h3 style="margin-top:0;">개념동영상학습</h3>
-      ${videoAssignFlat.length ? videoAssignFlat.map(({v,key,date,idx})=>`<div class="row" style="padding:7px 0;border-bottom:1px solid var(--line);">
-        <input type="checkbox" ${v.done?'checked':''} disabled aria-label="${v.done?'인증 완료':'미인증'}">
-        <a class="link" href="${escapeHtml(v.url||'')}" target="_blank" rel="noopener">${escapeHtml(v.title||'')}</a><span style="color:#9c9880;font-size:11px;">(${fmtDate(date)})</span>${v.review?' <span class="badge gray">복습</span>':''}${v.done?'':`<span style="color:#D65A4A;font-size:11px;">필기 사진 첨부 후 인증 제출 · ${videoHomeworkDeadline(v,key)}</span>`}
+      ${videoAssignFlat.length ? videoAssignFlat.map(({v,key,date,idx,status})=>`<div class="row" style="padding:7px 0;border-bottom:1px solid var(--line);">
+        <input type="checkbox" ${status.done?'checked':''} disabled aria-label="${status.done?'인증 완료':'미인증'}">
+        <a class="link" href="${escapeHtml(v.url||'')}" target="_blank" rel="noopener">${escapeHtml(v.title||'')}</a><span style="color:#9c9880;font-size:11px;">(${fmtDate(date)})</span>${v.review?' <span class="badge gray">복습</span>':''}${status.direct?' <span class="badge green">원장 직접 확인</span>':''}${status.photo?' <span class="badge green">필기사진 인증</span>':''}${status.done?'':`<span style="color:#D65A4A;font-size:11px;">필기 사진 첨부 후 인증 제출 · ${videoHomeworkDeadline(v,key)}</span>`}
       </div>${videoPhotoBlock(v,key,stuId,idx,true)}`).join('') : `<div class="empty">부여된 영상 과제가 없어요.</div>`}
     </div>
 
@@ -12775,6 +12840,36 @@ function mrSubmissionKind(sub) {
  *  kmm [{date,score,range}]
  *  stepLabelOf(stepId, rec) → 표시용 STEP 이름 (없으면 스냅샷 사용)
  */
+function mrVideoKey(item) {
+  return item.assignmentId ? JSON.stringify(['id',item.assignmentId]) : JSON.stringify(['legacy',item.title,item.url,item.assignedAt]);
+}
+function mrVideoReview(reviews,item) {
+  var key=mrVideoKey(item);
+  return (reviews || []).find(function (row) { return row.key===key; });
+}
+function mrVideoState(item,reviews) {
+  var evidence=mrVideoReview(reviews,item);
+  var last=evidence?.events?.at(-1);
+  return {done:Boolean(item.done || last?.confirmed), direct:Boolean(last?.confirmed), photo:Boolean(item.done && item.photos?.length), at:last?.at || ''};
+}
+function mrVideoSummary(records) {
+  var counts={total:0,completed:0,direct:0,photo:0};
+  records.forEach(function (rec) {
+    (rec.videoAssignments || []).forEach(function (item) {
+      var state=mrVideoState(item,rec.videoAssignmentReviews);
+      counts.total++;
+      if(state.done) counts.completed++;
+      if(state.direct) counts.direct++;
+      if(state.photo) counts.photo++;
+    });
+  });
+  return counts;
+}
+function mrVideoLine(stats) {
+  if(!stats?.total) return '';
+  return '· 동영상 숙제: '+stats.completed+'/'+stats.total+' 완료 · 원장 직접 확인 '+stats.direct+'건 · 필기사진 인증 '+stats.photo+'건';
+}
+
 function mrBuildMonthlyReport(input) {
   var range = mrMonthRange(input.month);
   var today = input.today || range.end;
@@ -12886,6 +12981,8 @@ function mrBuildMonthlyReport(input) {
     scores: { dailyTests: tests, average: avg, kmm: kmm }, notes: notes, nextDirection: dir,
     perClass: multi ? perClass : []
   };
+  var videos=mrVideoSummary(records.map(function (r) { return r.rec || {}; }));
+  if(videos.total) data.videoHomework=videos;
   return { data: data, text: mrRenderText(input.student, data, clsName, multi), sig: mrHash(JSON.stringify(data)) };
 }
 
@@ -12919,6 +13016,8 @@ function mrRenderText(student, d, clsName, multi) {
   } else if (d.homework.submittedDays) {
     L.push('· 제출 완료 ' + d.homework.submittedDays + '일 (주간 숙제 계획 기록 없음)');
   } else L.push('· ' + MR_NONE);
+  var videoLine=mrVideoLine(d.videoHomework);
+  if(videoLine) L.push(videoLine);
   L.push('');
   L.push('4. 숙제 완성도 (수업 시간 확인)');
   var c = d.completeness, ratedN = c['상'] + c['중'] + c['하'];

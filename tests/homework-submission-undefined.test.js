@@ -28,6 +28,7 @@ const check = (name, ok, detail='') => {
     const result = await page.evaluate(async () => {
       const sid='fake-homework-student', date='2026-10-28', key=`${sid}_${date}`;
       session={mode:'student',studentId:sid};
+      window.todayISO=()=>date;
       currentSubState={_draftSubKey:key,_draftSub:null};
       db.students=[{id:sid,status:'active',classId:'fake-class'}];
       db.classes=[{id:'fake-class',studentIds:[sid],dayGroup:'mon-wed'}];
