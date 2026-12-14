@@ -3134,6 +3134,7 @@ function renderClassDetail(cls){
     <div class="row" style="margin-top:10px;">
       <label style="font-size:12px;color:#8a8674;">수업 날짜</label>
       <input type="date" value="${date}" onchange="setClassDate('${cls.id}',this.value)">
+      ${window.lessonPlanner?.bulkButton(cls,date)||''}
       <button type="button" class="btn sm outline" onclick="checkClassVideoRecords('${cls.id}','${date}')">동영상 저장 확인</button>
       <span style="flex:1;"></span>
       <select id="addStuSel"><option value="">학생 배정...</option>${unassigned.map(s=>`<option value="${s.id}">${s.name} (${s.grade})</option>`).join('')}</select>
@@ -13248,7 +13249,7 @@ initFirebase();
 <script src="book-tracker.js?v=20261212-archive-readd"></script>
 <script src="textbook-shelf.js?v=20261208-archive"></script>
 <script src="textbook-page-progress.js?v=20261214-rounds"></script>
-<script src="lesson-planner.js?v=20261214-rounds"></script>
+<script src="lesson-planner.js?v=20261215-bulk"></script>
 </body>
 </html>
 
