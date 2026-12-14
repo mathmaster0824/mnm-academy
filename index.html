@@ -706,6 +706,7 @@ function attachRoleListeners(){
 
   const isDirector=session.mode==='director';
   const hwGen=++homeworkLoadGen;
+  olderStudentHomework.clear();
   homeworkRecentLoadState=isDirector?'loading':'idle';
   homeworkKnownDates.clear(); homeworkKnownStudents.clear();
   const stuId=session.studentId||null;
@@ -1115,6 +1116,7 @@ function studentLessonRecords(stuId){
 }
 
 const HOMEWORK_REVIEW_CUTOVER_DATE = '2026-09-07'; // 2026-09-07: 시스템 장애(서버 연결 지연) 사건으로 원장님 요청에 따라 리셋 기준일을 9/7로 이동
+const olderStudentHomework = new Map();
 function isLegacyHomeworkDate(date){
   return !!date && String(date) < HOMEWORK_REVIEW_CUTOVER_DATE;
 }
@@ -3207,7 +3209,7 @@ function renderClassDetail(cls){
       const r = rec[s.id] || {};
       const text = buildDailyReportText(s, date, r, cls.dayGroup, cls.id);
       return `<div style="padding:10px 0;border-bottom:1px solid var(--line);">
-        <div class="row between"><b>${s.name}</b><button class="btn sm outline" onclick="copyText(this)" data-text="${encodeURIComponent(text)}">복사하기</button></div>
+        <div class="row between"><b>${s.name}</b>${renderDailyReportActions(s.id,date,cls.id,text,'복사하기',Boolean(rec[s.id]))}</div>
         <pre style="white-space:pre-wrap;font-family:inherit;font-size:12px;line-height:1.6;margin:6px 0 0;color:#4a4636;">${escapeHtml(text)}</pre>
       </div>`;
     }).join('') : `<div class="empty">이 반에 배정된 학생이 없어요.</div>`}
@@ -3263,11 +3265,9 @@ function buildDailyReportText(s, date, r, dayGroup, clsId){
   }else{
     examLine = `· 일일테스트: 오늘은 시험이 없었어요`;
   }
-  const homeworkWarningCount = verifiedWarnings(s).length;
-  const warnTxt = homeworkWarningCount > 0
-    ? `
-⚠️ 숙제 미인증이 3회 연속 확인되어 경고가 부과되었습니다. 현재 누적 경고는 ${homeworkWarningCount}회입니다.`
-    : '';
+  const datedWarnings = verifiedWarnings(s).filter(w => /^\d{4}-\d{2}-\d{2}$/.test(w.date) && w.date<=date);
+  const todayWarnings = datedWarnings.filter(w=>w.date===date).map(w=>w.reason).filter(Boolean);
+  const warnTxt = datedWarnings.length ? `\n· 누적 수동 경고: ${datedWarnings.length}회${todayWarnings.length?' · 당일 사유 '+todayWarnings.join(' / '):''}` : '';
   const doneToday = (db.practiceProgress[s.id]?.tracks||[]).filter(t=>t.done && t.doneDate===date);
   const bookDoneTxt = doneToday.length ? '\n' + doneToday.map(t=>`🎉 ${t.book} 교재를 완료했습니다!`).join('\n') : '';
   return `[M&m 수학훈련소] ${s.name} 학생 오늘의 학습 리포트 · ${fmtDate(date)}
@@ -6686,6 +6686,22 @@ function renderHomeworkReview(){
   `;
 }
 
+function loadOlderStudentHomework(key){
+  const request={generation:homeworkLoadGen,status:'loading'};
+  olderStudentHomework.set(key,request);
+  fsdb.collection('submissions').doc(key).get({source:'server'}).then(doc=>{
+    if(request.generation!==homeworkLoadGen || olderStudentHomework.get(key)!==request) return;
+    if(doc.exists) db.submissions[key]=doc.data();
+    else delete db.submissions[key];
+    request.status='ready';
+    scheduleRender();
+  },()=>{
+    if(request.generation!==homeworkLoadGen || olderStudentHomework.get(key)!==request) return;
+    request.status='error';
+    scheduleRender();
+  });
+}
+
 function renderSubmissionCard(stuId, directorView, previewAsStudent){
   const asStudent = session.mode==='student' || previewAsStudent;
   const date = currentSubState.subDate || (asStudent ? academicTodayISO() : todayISO());
@@ -6707,6 +6723,12 @@ function renderSubmissionCard(stuId, directorView, previewAsStudent){
     }
   }
   const key = stuId+'_'+date;
+  let oldState='ready';
+  if(session.mode==='student' && date<gridOldestWeekStart()){
+    const request=olderStudentHomework.get(key);
+    if(request?.generation!==homeworkLoadGen) loadOlderStudentHomework(key);
+    oldState=olderStudentHomework.get(key).status;
+  }
   const sub = db.submissions[key];
   // 학생/학생 미리보기에서는 선생님 코멘트를 숙제 화면의 최상단에 먼저 노출한다.
   const teacherCommentBanner = (asStudent && sub && sub.teacherComment) ? `<div style="background:#fff8e8;border:1px solid #e8cf95;border-radius:10px;padding:12px 14px;margin-bottom:10px;">
@@ -6739,7 +6761,10 @@ function renderSubmissionCard(stuId, directorView, previewAsStudent){
     ${classPicker}
     ${teacherCommentBanner}
     ${statusBanner}
-    ${asStudent ? renderSubmissionForm(stuId,date,sub) : (sub? renderSubmissionReadonly(sub,stuId,date) : `<div class="empty">이 날짜에 제출된 인증이 없어요.</div>`)}
+    ${oldState==='loading' ? '<p role="status">기존 숙제 인증을 확인하는 중이에요…</p>' : oldState==='error'
+      ? `<p role="status">기존 기록을 확인할 수 없어요. <button class="btn sm outline" data-key="${escapeHtml(key)}" onclick="loadOlderStudentHomework(this.dataset.key);render();">다시 확인</button></p>`
+      : asStudent && isLegacyHomeworkDate(date) ? `<p>2026년 9월 6일까지의 숙제는 조회 전용이에요.</p><div class="thumbs">${['hwPhotos','practicePhotos','timerPhotos'].flatMap(field=>sub?.[field]||[]).map(photo=>`<img src="${escapeHtml(photoSrc(photo,true))}" alt="기존 숙제 인증 사진">`).join('')}</div>`
+      : asStudent ? renderSubmissionForm(stuId,date,sub) : (sub? renderSubmissionReadonly(sub,stuId,date) : `<div class="empty">이 날짜에 제출된 인증이 없어요.</div>`)}
   </div>`;
 }
 function renderSubmissionReadonly(sub,stuId,date){
@@ -7263,6 +7288,12 @@ async function submitHomework(stuId,date){
   const preservedFirstSubmittedAt = existingSubmission ? (existingSubmission.firstSubmittedAt || existingSubmission.submittedAt || null) : null;
   const key = stuId+'_'+date;
   const existing = db.submissions[key];
+
+  if(session.mode==='student' && (isLegacyHomeworkDate(date) || (date<gridOldestWeekStart() &&
+     (olderStudentHomework.get(key)?.generation!==homeworkLoadGen || olderStudentHomework.get(key)?.status!=='ready')))){
+    alert('이 날짜의 기존 숙제 기록을 확인한 뒤 제출해 주세요.');
+    return;
+  }
 
   if(submissionIsFinalRejected(existing)){
     alert('이 숙제는 3회 검사가 끝나 최종 불합격 처리되었습니다. 추가 제출할 수 없습니다.');
@@ -8239,7 +8270,7 @@ function classRecordContextForStudentDate(stuId,date){
     if(!key.endsWith('_'+date) || !obj || !obj[stuId]) continue;
     const clsId = key.slice(0, -(date.length+1));
     const cls = classById(clsId);
-    return {cls, record:obj[stuId]||{}};
+    return {cls, record:obj[stuId]||{}, hasRecord:true};
   }
   const fallbackClass=classForStudent(stuId);
   return {cls:fallbackClass||null, record:{}};
@@ -9319,7 +9350,7 @@ function renderFeedbackPreview(stuId,type,traffic,comment,dailyDate){
     const ctx=classRecordContextForStudentDate(stuId,date);
     const cls=ctx.cls||classForStudent(stuId);
     const text=buildDailyReportText(s,date,ctx.record||{},cls?.dayGroup||'',cls?.id||'');
-    return `<div style="margin-bottom:8px;font-size:11px;color:#8a8674;">선택한 날짜의 출석·일일TEST·오늘 진도·문제 적용·숙제 현황을 그대로 읽어옵니다.</div><pre style="white-space:pre-wrap;font-family:inherit;font-size:13px;line-height:1.7;margin:0;">${escapeHtml(text)}</pre><button class="btn sm outline" style="margin-top:10px;" onclick="copyText(this)" data-text="${encodeURIComponent(text)}">텍스트 복사하기</button>`;
+    return `<div style="margin-bottom:8px;font-size:11px;color:#8a8674;">선택한 날짜의 출석·일일TEST·오늘 진도·문제 적용·숙제 현황을 그대로 읽어옵니다.</div><pre style="white-space:pre-wrap;font-family:inherit;font-size:13px;line-height:1.7;margin:0;">${escapeHtml(text)}</pre>${renderDailyReportActions(stuId,date,cls?.id||'',text,'텍스트 복사하기',ctx.hasRecord)}`;
   }
   const s = studentById(stuId);
   const scores = studentDailyScores(stuId);
@@ -9353,6 +9384,35 @@ ${(()=>{const notes=Object.values(db.classRecords).filter(v=>v[stuId]&&v[stuId].
 ${comment}`;
   return `<pre style="white-space:pre-wrap;font-family:inherit;font-size:13px;line-height:1.7;margin:0;">${text}</pre>
   <button class="btn sm outline" style="margin-top:10px;" onclick="copyText(this)" data-text="${encodeURIComponent(text)}">텍스트 복사하기</button>`;
+}
+function renderDailyReportActions(studentId,date,classId,text,copyLabel,hasRecord){
+  const encoded=encodeURIComponent(text);
+  return `<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px;">
+    <button class="btn sm outline" onclick="copyText(this)" data-text="${encoded}">${copyLabel}</button>
+    ${hasRecord ? `<button class="btn sm outline" data-student="${escapeHtml(studentId)}" data-date="${escapeHtml(date)}" data-class="${escapeHtml(classId)}" data-text="${encoded}" onclick="recordDailyReportSent(this)">발송 기록 저장</button>` : ''}
+  </div>`;
+}
+async function recordDailyReportSent(button){
+  if(session?.mode!=='director' || !button || button.disabled) return;
+  const {student:studentId,date,class:classId,text:encoded}=button.dataset;
+  if(!classId || !studentById(studentId) || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !encoded) return;
+  const text=decodeURIComponent(encoded);
+  if(!confirm('이미 보낸 일일 학습 안내의 문구가 아래 내용과 같은가요? 확인하면 발송 이력에 보관합니다.\n\n'+text)) return;
+  button.disabled=true;
+  try{
+    const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([studentId,date,classId,text])));
+    const id='daily-sent-'+Array.from(new Uint8Array(bytes),byte=>byte.toString(16).padStart(2,'0')).join('');
+    const ref=fsdb.collection('feedbacks').doc(id);
+    const added=await fsdb.runTransaction(async tx=>{
+      if((await tx.get(ref)).exists) return false;
+      tx.set(ref,{studentId,date,classId,type:'daily',status:'manualSent',reportText:text,recordedAt:new Date().toISOString()});
+      return true;
+    });
+    showActionToast(added?'발송 문구를 이력에 저장했어요.':'같은 발송 문구가 이미 저장되어 있어요.');
+  }catch(error){
+    console.warn('[일일 학습 안내 발송 이력 저장]',error?.code||error?.name);
+    alert('발송 이력을 저장하지 못했어요. 다시 시도해 주세요.');
+  }finally{button.disabled=false;}
 }
 function copyText(btn){
   if(!btn || !btn.getAttribute) return;
@@ -9393,7 +9453,10 @@ async function generateFeedback(stuId,type,btn){
   const traffic = currentSubState.fbTraffic;
   const comment = currentSubState.fbComment;
   const reportDate=type==='daily'?(currentSubState.fbDate||todayISO()):todayISO();
-  const ok = await fsAdd('feedbacks', {studentId:stuId,type,date:reportDate,traffic,comment});
+  const data={studentId:stuId,type,date:reportDate,traffic,comment};
+  const dailyPreview=type==='daily' ? document.querySelector('#fbPreview [data-text]') : null;
+  if(dailyPreview?.dataset.text) data.reportText=decodeURIComponent(dailyPreview.dataset.text);
+  const ok = await fsAdd('feedbacks', data);
   if(btn){
     const original = btn.textContent;
     btn.textContent = ok ? '✅ 이력에 저장됐어요!' : '❌ 저장 실패, 다시 눌러주세요';
@@ -9451,9 +9514,12 @@ async function generateBulkFeedback(clsId){
   }catch(e){ alert('일괄 생성 중 문제가 발생했어요.'); }
 }
 function renderFbHistory(){
-  const rows = [...db.feedbacks].sort((a,b)=>b.date.localeCompare(a.date));
+  const rows = [...db.feedbacks].sort((a,b)=>b.date.localeCompare(a.date)||(b.recordedAt||'').localeCompare(a.recordedAt||''));
   return `<div class="card">${rows.length? `<table><tr><th>날짜</th><th>학생</th><th>유형</th><th>신호등</th><th>코멘트</th></tr>
-    ${rows.map(f=>{const s=studentById(f.studentId);return `<tr><td>${fmtDate(f.date)}</td><td>${s?s.name:'-'}</td><td>${f.type==='weekly'?'주간':'월말'}</td><td>${({green:'🟢',yellow:'🟡',red:'🔴'})[f.traffic]}</td><td style="max-width:280px;font-size:12px;">${f.comment}</td></tr>`;}).join('')}
+    ${rows.map(f=>{const s=studentById(f.studentId);
+      const type=f.type==='daily' ? (f.status==='manualSent'?'일일 · 발송 기록':'일일 · 작성 이력') : f.type==='weekly'?'주간':'월말';
+      const saved=f.reportText ? `<details><summary>저장 문구 보기</summary><pre style="white-space:pre-wrap;font-family:inherit;">${escapeHtml(f.reportText)}</pre><button class="btn sm outline" data-text="${encodeURIComponent(f.reportText)}" onclick="copyText(this)">복사하기</button></details>` : '';
+      return `<tr><td>${fmtDate(f.date)}</td><td>${escapeHtml(s?.name||'-')}</td><td>${type}</td><td>${({green:'🟢',yellow:'🟡',red:'🔴'})[f.traffic]||''}</td><td style="max-width:280px;font-size:12px;">${escapeHtml(f.comment||'')}${saved}</td></tr>`;}).join('')}
     </table>` : `<div class="empty">작성된 피드백 이력이 없어요.</div>`}</div>`;
 }
 

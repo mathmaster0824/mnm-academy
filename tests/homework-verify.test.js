@@ -285,6 +285,59 @@ const LESSON = '2026-10-14', MON = '2026-10-12', TUE = '2026-10-13';
     secondarySummary?.submitted === true && secondarySummary.effectiveState === 'approved' && secondarySummary.clsId === 'cls_mon',
     JSON.stringify(secondarySummary));
 
+  const older = await page.evaluate(async () => {
+    const date='2026-09-30', key='stu_old_'+date, firstAt='2026-10-01T15:23:00.000Z';
+    const stored={studentId:'stu_old',classId:'cls_old',date,status:'미인증',reviewCount:1,
+      hwPhotos:['earlier-photo.jpg'],firstSubmittedAt:firstAt,submittedAt:firstAt};
+    window.__store.submissions[key]=stored;
+    session={mode:'student',studentId:'stu_old'};
+    db.students=[{id:'stu_old',classId:'cls_old',name:'과거 숙제 학생',status:'active'}];
+    db.classes=[{id:'cls_old',studentIds:['stu_old'],dayGroup:'mon-wed'}];
+    db.submissions={};
+    todayISO=()=> '2026-12-14';
+    currentSubState={subDate:date};
+    window.render=()=>{document.getElementById('mainArea').innerHTML=renderSubmissionCard('stu_old',false);};
+    const loading=renderSubmissionCard('stu_old',false).includes('기존 숙제 인증을 확인하는 중');
+    for(let i=0;i<50 && olderStudentHomework.get(key)?.status==='loading';i++) await new Promise(r=>setTimeout(r,10));
+    const kept=renderSubmissionCard('stu_old',false).includes('earlier-photo.jpg');
+    await submitHomework('stu_old',date);
+    const saved=(await fsdb.collection('submissions').doc(key).get()).data();
+    return {loading,kept,date:saved.date,status:saved.status,firstAt:saved.firstSubmittedAt,actual:Date.parse(saved.submittedAt),photo:saved.hwPhotos[0]};
+  });
+  check('4주 이전 날짜 숙제 조회와 재제출에서 기존 사진·최초 시각 보존, 새 제출 시각 별도 저장',
+    older.loading && older.kept && older.date==='2026-09-30' && older.status==='제출완료' &&
+    older.firstAt==='2026-10-01T15:23:00.000Z' && older.actual>Date.parse(older.firstAt) && older.photo==='earlier-photo.jpg',JSON.stringify(older));
+
+  const snapshots=await page.evaluate(async () => {
+    session={mode:'director'};
+    const student=db.students[0], date='2026-12-12', classId='cls_old';
+    student.warnings=[{date,reason:'직접 기록한 사유'}, {date,auto:true,reason:'자동 집계'}, {date:'2026-12-13',reason:'다음 날 경고'}];
+    const original=buildDailyReportText(student,date,{note:'기존 기록 <미확인>'},'mon-wed',classId);
+    const updated=buildDailyReportText(student,date,{note:'나중에 수정한 기록'},'mon-wed',classId);
+    const wrap=document.createElement('div');
+    wrap.innerHTML=renderDailyReportActions(student.id,date,classId,original,'복사하기',true);
+    const button=wrap.querySelector('[data-student]');
+    const nativeConfirm=window.confirm;
+    try{
+      window.confirm=()=>false;
+      await recordDailyReportSent(button);
+      const canceled=Object.values(window.__store.feedbacks||{}).length===0;
+      window.confirm=()=>true;
+      await recordDailyReportSent(button);
+      await recordDailyReportSent(button);
+      const {docs}=await fsdb.collection('feedbacks').get();
+      db.feedbacks=docs.map(d=>d.data());
+      const history=renderFbHistory();
+      return {original,canceled,rows:db.feedbacks.length,unchanged:db.feedbacks[0]?.reportText===original,
+        separate:!history.includes(updated),shown:history.includes('일일 · 발송 기록') && history.includes('&lt;미확인&gt;')};
+    }finally{window.confirm=nativeConfirm;}
+  });
+  check('리포트가 해당 날짜까지 수동 경고만 반영하고 자동·미래 경고를 제외',
+    snapshots.original.includes('누적 수동 경고: 1회 · 당일 사유 직접 기록한 사유') &&
+    !/3회 연속|자동 집계|다음 날 경고/.test(snapshots.original),JSON.stringify(snapshots));
+  check('발송 확인 취소, 동일 문구 중복 방지, 저장 이후 수업 수정에도 원본 문구 유지',
+    snapshots.canceled && snapshots.rows===1 && snapshots.unchanged && snapshots.separate && snapshots.shown,JSON.stringify(snapshots));
+
   check('페이지 오류 없음', errs.length === 0, errs.join('|'));
   await browser.close();
   const fail = results.filter((x) => !x).length;

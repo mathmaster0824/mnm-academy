@@ -21,6 +21,11 @@ async function seed(admin) {
   const norm = { title: '같은 제목 교재', courseId: 'course-1', grade: '중1', semester: '1학기' };
   const docs = {
     ['students/' + studentId]: { name: '검증 학생', classId: 'class-1', status: 'active', grade: '중1' },
+    'studentSessions/qa-learner': {studentId,code:'qa-code',pin:'1234'},
+    'studentCodes/qa-code': {studentId,status:'active'},
+    'studentPins/qa-code': {pin:'1234'},
+    ['submissions/'+studentId+'_2026-09-30']: {studentId,date:'2026-09-30',status:'제출완료',hwPhotos:['kept.jpg']},
+    'submissions/other_2026-09-30': {studentId:'other',date:'2026-09-30',status:'제출완료'},
     'classes/class-1': { name: '검증반', studentIds: [studentId], dayGroup:'mon-wed' },
     'courses/course-1': { name: '중1-1', steps: [{id:'step-a',name:'첫 STEP'},{id:'step-b',name:'다음 STEP'},{id:'step-fixed',name:'수동 고정 STEP'}] },
     'meta/lessonPlans_class-1': {classId:'class-1',students:{[studentId]:{tracks:{
@@ -184,9 +189,27 @@ async function main() {
     const planned=(await admin.doc('meta/lessonPlans_class-1').get()).data().students[studentId].tracks;
     assert.deepEqual(planned.currentConcept.overrides,fixed);
     assert.equal(planned.currentPractice.textbook,undefined);
+    await page.evaluate(async ({studentId,date,report})=>{
+      const wrap=document.createElement('div');
+      wrap.innerHTML=renderDailyReportActions(studentId,date,'class-1',report,'복사하기',true);
+      const first=wrap.querySelector('[data-student]');
+      const second=first.cloneNode();
+      const confirm=window.confirm;
+      window.confirm=()=>true;
+      try{await Promise.all([recordDailyReportSent(first),recordDailyReportSent(second)]);}
+      finally{window.confirm=confirm;}
+    },{studentId,date,report});
+    const sent=(await admin.collection('feedbacks').get()).docs;
+    assert.equal(sent.length,1);
+    assert.equal(sent[0].data().reportText,report);
+    const student=env.authenticatedContext('qa-learner').firestore();
+    assert.equal((await student.doc('submissions/'+studentId+'_2026-09-30').get()).data().hwPhotos[0],'kept.jpg');
+    await assertFails(student.doc('submissions/other_2026-09-30').get());
+    await assertFails(student.doc(sent[0].ref.path).get());
     const backup = await page.evaluate(() => buildFullBackupSnapshot());
     assert.deepEqual(backup._backupMeta.failed, []);
     assert.equal(Object.keys(backup.textbookPageResults).length, 2);
+    assert.equal(backup.feedbacks.find(entry=>entry.id===sent[0].id).reportText,report);
     assert.deepEqual(errors, []);
     console.log('PASS 판본과 PDF 식별 · 전체 범위 부분 진도 · 미풀이 이동 · 회독별 STEP 재계산 · 수동 고정 · 일일 리포트 · 원본과 JSON 백업');
   } finally {
