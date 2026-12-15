@@ -79,7 +79,7 @@ function suggestTextbookPdf(name,courses,catalogs){
 function textbookPdfBatchMarkup(){
   return `<section class="card" data-textbook-pdf-batch>
     <h3>교재 등록 수신함</h3><label>학생용 PDF 여러 파일 선택 <input type="file" multiple accept="application/pdf,.pdf"></label>
-    <p>파일명으로 교재와 명시된 개정·판본을 찾아 입력합니다. 불확실한 항목은 직접 확인해 주세요. 동일 시리즈 공통 정보는 신규 판본의 빈칸에만 적용됩니다. 정답해설지는 등록한 판본에 나중에 추가할 수 있습니다.</p>
+    <p>PDF를 선택하고 등록 가능 항목을 한꺼번에 등록하세요. 출판사와 교육과정은 선택 사항입니다. 정답해설지는 등록한 판본에 나중에 추가할 수 있습니다.</p>
     <label><input type="checkbox" data-confirm-student> 확인 대상 파일은 모두 학생용 문제 원본입니다</label><label><input type="checkbox" data-exceptions-only checked> 확인이 필요한 항목만 상세 표시</label><div data-pdf-rows></div><p data-pdf-summary></p><p role="status" data-pdf-feedback></p>
     <div class="row" style="flex-wrap:wrap;gap:6px;">
       <button type="button" class="btn gold" data-pdf-submit hidden>확인한 PDF 원본 등록</button>
@@ -168,7 +168,7 @@ function mountTextbookPdfBatch(section){
     const knownCourse=courseById(row.courseId);
     el.disabled=Boolean(blocked);
     el.querySelector('legend').textContent=row.name;
-    el.querySelector('[data-pickers]').hidden=Boolean(row.done||row.invalid||(section.querySelector('[data-exceptions-only]').checked&&row.bookId!=='new'&&!row.manualEditing&&!problemWithRow(row)&&!row.error));
+    el.querySelector('[data-pickers]').hidden=Boolean(row.done||row.invalid||(section.querySelector('[data-exceptions-only]').checked&&!row.manualEditing&&!problemWithRow(row)&&!row.error));
     const course=el.querySelector('[name=pdfCourse]'), name=el.querySelector('[name=pdfTitle]'), edition=el.querySelector('[name=pdfEdition]');
     fillTextbookSelect(course,courseOptions,'과정 선택');
     course.value=row.courseId;
@@ -188,7 +188,7 @@ function mountTextbookPdfBatch(section){
     el.querySelector('[data-common]').disabled=preparing||running;
     el.querySelector('[data-student-check]').hidden=row.studentNamed;
     el.querySelector('[name=pdfStudent]').checked=row.student;
-    el.querySelector('[data-mapping]').textContent=(row.done?row.mapping:book?[knownCourse?.name,book.title,book.edition||'판본 미기재',book.publisher,book.curriculum].filter(Boolean).join(' · '):'');
+    el.querySelector('[data-mapping]').textContent=(row.done?row.mapping:book?[knownCourse?.name,book.title,book.edition||'판본 미기재'].filter(Boolean).join(' · '):row.bookId==='new'?[knownCourse?.name,title?.title,row.edition,'새 판본'].filter(Boolean).join(' · '):'');
     el.querySelector('[data-remove]').disabled=preparing||running;
     // Invalid and completed entries can still be removed from this preview.
     if(row.invalid||row.done)el.disabled=preparing||running;
@@ -213,7 +213,7 @@ function mountTextbookPdfBatch(section){
         <div class="textbook-fields"><label>과정<select name="pdfCourse" aria-label="과정"></select></label><label>교재명<select name="pdfTitle" aria-label="교재명"></select></label>
         <label>판본<select name="pdfEdition" aria-label="판본"></select></label></div>
         <div class="textbook-fields" data-pdf-edition-fields hidden><label>새 판본명<input name="edition" maxlength="120"></label>
-          <label>출판사<input name="publisher" maxlength="120"></label><label>교육과정<input name="curriculum" maxlength="120"></label></div>
+          <details><summary>추가 정보 (선택 사항)</summary><label>출판사<input name="publisher" maxlength="120"></label><label>교육과정<input name="curriculum" maxlength="120"></label></details></div>
         <button type="button" class="btn outline sm" data-common hidden>동일 시리즈 공통 정보 일괄 적용 (빈칸만)</button>
         <label data-student-check><input name="pdfStudent" type="checkbox"> 학생용 문제 원본 확인</label></div>
         <div data-mapping></div><div data-status></div><progress aria-label="파일 진행률" max="100" hidden></progress>
