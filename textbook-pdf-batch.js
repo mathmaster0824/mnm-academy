@@ -28,6 +28,7 @@ function pdfBatchSeriesKey(row,catalogs){
 function pdfBatchCommonFields(source,target){
   // Do not overwrite explicit filename hints, manual inputs or differing editions.
   const updates={};
+  if(['edition','curriculum'].some(field=>textbookNorm(source[field])&&textbookNorm(target[field])&&textbookNorm(source[field])!==textbookNorm(target[field])))return updates;
   for(const field of ['edition','publisher','curriculum']){
     if(!textbookNorm(target[field])&&textbookNorm(source[field]))updates[field]=source[field];
   }
