@@ -19,6 +19,12 @@ function pdfFilenameEdition(name){
   const curriculum=revisions[0]||'';
   return {edition:prints[0]||curriculum,curriculum};
 }
+function pdfKnownPublisher(name){
+  const n=pdfCatalogText(name);
+  const rules=[['디딤돌','디딤돌'],['최상위수학','디딤돌'],['마플시너지','희망에듀'],['라쎈','좋은책신사고'],['쎈','좋은책신사고'],['일품','좋은책신사고']];
+  const hits=new Set(rules.filter(([key])=>n.includes(key)).map(([,publisher])=>publisher));
+  return hits.size===1?[...hits][0]:'';
+}
 function pdfBatchSeriesKey(row,catalogs){
   const entry=catalogs.get(row.courseId)?.get(row.title);
   if(!entry)return '';
@@ -67,14 +73,14 @@ function suggestTextbookPdf(name,courses,catalogs){
   if(equivalent.length>1)return {courseId,title,bookId:''};
   // An unlabelled legacy edition might be the same book: require manual selection.
   if(book.editions.some(item=>!textbookNorm(item.edition)))return {courseId,title,bookId:''};
-  return {courseId,title,bookId:'new',edition:hint.edition,curriculum:hint.curriculum||''};
+  return {courseId,title,bookId:'new',edition:hint.edition,curriculum:hint.curriculum||'',publisher:pdfKnownPublisher(book.title)};
 }
 
 function textbookPdfBatchMarkup(){
   return `<section class="card" data-textbook-pdf-batch>
-    <label>학생용 PDF 여러 파일 선택 <input type="file" multiple accept="application/pdf,.pdf"></label>
+    <h3>교재 등록 수신함</h3><label>학생용 PDF 여러 파일 선택 <input type="file" multiple accept="application/pdf,.pdf"></label>
     <p>파일명으로 교재와 명시된 개정·판본을 찾아 입력합니다. 불확실한 항목은 직접 확인해 주세요. 동일 시리즈 공통 정보는 신규 판본의 빈칸에만 적용됩니다. 정답해설지는 등록한 판본에 나중에 추가할 수 있습니다.</p>
-    <div data-pdf-rows></div><p data-pdf-summary></p><p role="status" data-pdf-feedback></p>
+    <label><input type="checkbox" data-confirm-student> 확인 대상 파일은 모두 학생용 문제 원본입니다</label><label><input type="checkbox" data-exceptions-only checked> 확인이 필요한 항목만 상세 표시</label><div data-pdf-rows></div><p data-pdf-summary></p><p role="status" data-pdf-feedback></p>
     <div class="row" style="flex-wrap:wrap;gap:6px;">
       <button type="button" class="btn gold" data-pdf-submit hidden>확인한 PDF 원본 등록</button>
       <button type="button" class="btn outline" data-pdf-retry hidden>실패한 PDF만 다시 시도</button>
@@ -90,7 +96,7 @@ function mountTextbookPdfBatch(section){
   const courses=sortedCourses(), courseOptions=courses.map(course=>[course.id,course.name]);
   if(textbookRegistrationCatalog(unlinkedTextbookCourse).size)courseOptions.push([unlinkedTextbookCourse,'과정 미연결 교재']);
   const catalogs=new Map(courseOptions.map(([id])=>[id,textbookRegistrationCatalog(id)]));
-  const input=section.querySelector('input'), list=section.querySelector('[data-pdf-rows]');
+  const input=section.querySelector('input[type=file]'), list=section.querySelector('[data-pdf-rows]');
   const submit=section.querySelector('[data-pdf-submit]'), retry=section.querySelector('[data-pdf-retry]');
   const summary=section.querySelector('[data-pdf-summary]'), feedback=section.querySelector('[data-pdf-feedback]');
   const generation=textbookShelf.generation;
@@ -162,7 +168,7 @@ function mountTextbookPdfBatch(section){
     const knownCourse=courseById(row.courseId);
     el.disabled=Boolean(blocked);
     el.querySelector('legend').textContent=row.name;
-    el.querySelector('[data-pickers]').hidden=Boolean(row.done||row.invalid);
+    el.querySelector('[data-pickers]').hidden=Boolean(row.done||row.invalid||(section.querySelector('[data-exceptions-only]').checked&&!problemWithRow(row)&&!row.error));
     const course=el.querySelector('[name=pdfCourse]'), name=el.querySelector('[name=pdfTitle]'), edition=el.querySelector('[name=pdfEdition]');
     fillTextbookSelect(course,courseOptions,'과정 선택');
     course.value=row.courseId;
@@ -189,6 +195,8 @@ function mountTextbookPdfBatch(section){
     paintStatus(row);
   }
   function updateList(){for(const row of rows)renderRow(row);paintSummary();}
+  section.querySelector('[data-exceptions-only]').onchange=updateList;
+  section.querySelector('[data-confirm-student]').onchange=event=>{if(preparing||running){event.target.checked=false;return;} for(const row of rows)if(!row.invalid&&!row.done&&!row.studentNamed)row.student=event.target.checked;updateList();};
 
   input.addEventListener('change',async()=>{
     if(!active()||running||preparing)return;
@@ -196,6 +204,7 @@ function mountTextbookPdfBatch(section){
     input.value='';
     if(!added.length)return;
     notice='';
+    section.querySelector('[data-confirm-student]').checked=false;
     preparing=true;
     for(const row of added){
       const el=document.createElement('fieldset');
@@ -254,6 +263,7 @@ function mountTextbookPdfBatch(section){
             const hint=pdfFilenameEdition(row.name);
             row.edition=hint.edition||'';
             row.curriculum=hint.curriculum||'';
+            row.publisher=pdfKnownPublisher(row.title);
           }
         }
         if(name==='pdfStudent')row.student=checked;
