@@ -3,6 +3,32 @@ const assert=require('node:assert/strict');
 const vm=require('node:vm');
 const fs=require('node:fs');
 const path=require('node:path');
+const shelfSource=fs.readFileSync(path.join(__dirname,'../textbook-shelf.js'),'utf8');
+
+test('textbook catalog reuses old edition IDs, keeps case-sensitive course IDs and holds ambiguous legacy metadata',()=>{
+ const ctx=vm.createContext({});
+ vm.runInContext(shelfSource,ctx);
+ const book={title:'교재 A',courseId:'Original-Course',grade:'중2',semester:'1학기',publisher:'검증 출판사',edition:'2026 판',curriculum:'2022 개정'};
+ const doc=(id,row)=>({id,data:()=>row});
+ const prior=[doc('old-book-id',book)];
+ assert.equal(ctx.findExistingTextbook({...book,title:'  교재   A '},prior,'new').id,'old-book-id');
+ assert.equal(ctx.findExistingTextbook({...book,courseId:'original-course'},prior,'new'),null);
+ assert.equal(ctx.findExistingTextbook({...book,edition:'2025 판'},prior,'new'),null);
+ assert.equal(ctx.findExistingTextbook({...book,curriculum:'2015 개정'},prior,'new'),null);
+ assert.throws(()=>ctx.findExistingTextbook(book,[doc('unlinked',{...book,courseId:'',edition:''})],'new'),/판본 정보가 불완전/);
+ assert.throws(()=>ctx.findExistingTextbook(book,[...prior,doc('duplicate',book)],'new'),/이미 있거나/);
+});
+
+test('textbook uploads do not transmit files when an archive job points to another edition',async()=>{
+ let uploaded=false;
+ const ctx=vm.createContext({PHOTO_API_BASE:'https://test',fetch:async()=>Response.json({textbookArchiveOnly:true,textbookSeparatedRolesSupported:true,textbookDeferredPageCount:true}),
+  pdfBackgroundPost:async()=>({job:{textbookId:'different-id',assetKind:'problems',fileHash:'file-hash',status:'uploading'}}),
+  uploadPdfOriginalParts:async()=>{uploaded=true;}});
+ vm.runInContext(shelfSource,ctx);
+ await assert.rejects(()=>ctx.archiveTextbookOriginal(new Blob(['%PDF']),{textbookId:'chosen-id',assetKind:'problems',fileHash:'file-hash'}),/선택한 항목과 다릅니다/);
+ assert.equal(uploaded,false);
+});
+
 test('returning to the page imports persisted results once and preserves reviewed drafts after interrupted acknowledgment',async()=>{
  const store=new Map(),id='a'.repeat(64),sourceId='pdfjob_'+id;
  const existing={problemNo:'1',answer:'teacher edited',status:'saved'};
