@@ -3,12 +3,28 @@
 const pdfBackgroundState={jobs:[],loading:false,uploading:false,importing:new Set(),message:'',schedulerReady:null,error:'',cursor:null};
 function pdfBackgroundMessage(message){pdfBackgroundState.message=message;const el=document.getElementById('problemPdfAutoStatus');if(el)el.textContent=message;}
 async function pdfBackgroundApi(path='',options={}){
+  const {timeoutMs,binary,...request}=options;
   const token=await photoApiToken();
-  const res=await fetch(PHOTO_API_BASE.replace(/\/$/,'')+'/pdf-imports'+path,{...options,headers:{Authorization:'Bearer '+token,'X-MNM-Role':session?.mode||'user',...options.headers}});
-  if(options.binary){if(!res.ok)throw new Error('보관된 PDF 원본을 불러오지 못했습니다.');return res.blob();}
-  const result=await readMnmJsonResponse(res);if(!res.ok||!result.ok)throw new Error(result.error||'서버 작업 요청 실패');return result;
+  const controller=timeoutMs?new AbortController():null;
+  const timer=controller?setTimeout(()=>controller.abort(),timeoutMs):null;
+  try{
+    const res=await fetch(PHOTO_API_BASE.replace(/\/$/,'')+'/pdf-imports'+path,{...request,
+      signal:controller?.signal||request.signal,headers:{Authorization:'Bearer '+token,'X-MNM-Role':session?.mode||'user',...request.headers}});
+    if(res.status===401||res.status===403)throw new Error(`원장 로그인 또는 원본 보관 권한을 확인해 주세요. (HTTP ${res.status})`);
+    if(binary){
+      if(!res.ok)throw new Error(`보관된 PDF 원본을 불러오지 못했습니다. (HTTP ${res.status})`);
+      return await res.blob();
+    }
+    const result=await readMnmJsonResponse(res);
+    if(!res.ok||!result?.ok)throw new Error((result?.error||'서버 작업 요청 실패')+(res.ok?'':` (HTTP ${res.status})`));
+    return result;
+  }catch(error){
+    if(controller?.signal.aborted)throw new Error('PDF 보관 서버의 응답 시간이 초과되었습니다.');
+    if(error instanceof TypeError)throw new Error('PDF 보관 서버에 연결할 수 없습니다. 네트워크 상태를 확인해 주세요.');
+    throw error;
+  }finally{if(timer!==null)clearTimeout(timer);}
 }
-const pdfBackgroundPost=(path,body)=>pdfBackgroundApi(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})});
+const pdfBackgroundPost=(path,body,options)=>pdfBackgroundApi(path,{...options,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})});
 const pdfAuditExports=new Map();
 function renderPdfAuditExport(id){
   const state=pdfAuditExports.get(id);
@@ -67,7 +83,8 @@ async function pdfSourceFingerprint(file,onProgress){
   return sha256BlobHex(new Blob([`mnm-pdf-parts-v1:${file.size}:`,hashes.join(':')]));
 }
 async function uploadPdfOriginalParts(file,id,onProgress){
-  let {job}=await pdfBackgroundPost('/'+id+'/source-init',{size:file.size});
+  const jobOptions={timeoutMs:120000};
+  const {job}=await pdfBackgroundPost('/'+id+'/source-init',{size:file.size},jobOptions);
   if(job.sourceUploaded){onProgress?.(file.size,file.size);return;}
   const uploaded=new Set(job.sourceParts||[]),count=Math.ceil(file.size/PDF_BROWSER_PART_BYTES);
   const partBytes=n=>Math.min(PDF_BROWSER_PART_BYTES,file.size-(n-1)*PDF_BROWSER_PART_BYTES);
@@ -78,10 +95,10 @@ async function uploadPdfOriginalParts(file,id,onProgress){
     const off=(n-1)*PDF_BROWSER_PART_BYTES,blob=file.slice(off,Math.min(off+PDF_BROWSER_PART_BYTES,file.size));
     pdfBackgroundMessage(`PDF 원본 전송 ${n}/${count} · ${Math.floor(off/1024/1024)}/${Math.ceil(file.size/1024/1024)}MB · 업로드 완료 전에는 화면을 유지해주세요.`);
     for(let attempt=0;attempt<2;attempt++){
-      try{await pdfBackgroundApi('/'+id+'/source-part/'+n,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:blob});break;}
+      try{await pdfBackgroundApi('/'+id+'/source-part/'+n,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:blob,timeoutMs:180000});break;}
       catch(e){
         if(attempt)throw e;
-        const resumed=await pdfBackgroundPost('/'+id+'/source-init',{size:file.size});
+        const resumed=await pdfBackgroundPost('/'+id+'/source-init',{size:file.size},jobOptions);
         if(resumed.job.sourceUploaded){onProgress?.(file.size,file.size);return;}
         if(resumed.job.sourceParts.includes(n))break;
       }
@@ -89,7 +106,7 @@ async function uploadPdfOriginalParts(file,id,onProgress){
     sent+=partBytes(n);
     onProgress?.(sent,file.size);
   }
-  await pdfBackgroundPost('/'+id+'/source-complete');
+  await pdfBackgroundPost('/'+id+'/source-complete',null,jobOptions);
 }
 async function backgroundIngestProblemPdfFiles(input,options={}){
   const files=Array.from(input?.files||[]);if(!files.length)return;input.value='';
@@ -180,7 +197,9 @@ async function importPdfBackgroundResult(id){
     problemStore.ingest.loaded=false;await loadProblemIngestQueue();
   }finally{pdfBackgroundState.importing.delete(id);}
 }
-window.addEventListener('beforeunload',e=>{if(pdfBackgroundState.uploading){e.preventDefault();e.returnValue='';}});
+window.addEventListener('beforeunload',e=>{
+  if(pdfBackgroundState.uploading||window.textbookPdfBatchWorking?.()){e.preventDefault();e.returnValue='';}
+});
 setInterval(()=>{if(document.visibilityState==='visible'&&document.getElementById('pdfBackgroundJobs'))refreshPdfBackgroundJobs();},10000);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&document.getElementById('pdfBackgroundJobs'))refreshPdfBackgroundJobs();});
 

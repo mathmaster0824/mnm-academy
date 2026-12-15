@@ -209,6 +209,27 @@ async function main(){
       await page.evaluate(book=>textbookIdentity(book),{...book,courseId:'upper-case'}));
     console.log('PASS 명시적 신규 입력, 기존 과정 ID 유지, 동일 교재 중복 방지, 배정·예정진도·과제·문항 원본 보존');
 
+    const inferred=await page.evaluate(()=>{
+      const catalog=new Map([['m1',new Map([['개념책',{title:'개념책',editions:[]} ]])]]);
+      const courses=[{id:'m1',name:'중1-1'}];
+      return {
+        revision:pdfFilenameEdition('디딤돌 중1-1 (22개정) 문제.pdf'),
+        print:pdfFilenameEdition('중1-1 2026 1판 학생용.pdf'),
+        ambiguous:pdfFilenameEdition('중1-1 15개정 22개정.pdf'),
+        bare:pdfFilenameEdition('중1-1 2026 학생용.pdf'),
+        suggestion:suggestTextbookPdf('중1-1 개념책 22개정 학생용.pdf',courses,catalog),
+        common:pdfBatchCommonFields({edition:'2022 개정',publisher:'출판사',curriculum:'2022 개정'},{edition:'2022 개정',publisher:'',curriculum:''}),
+        conflict:pdfBatchCommonFields({edition:'2022 개정',publisher:'출판사'},{edition:'2015 개정',publisher:''})
+      };
+    });
+    assert.equal(inferred.revision.edition,'2022 개정');
+    assert.equal(inferred.print.edition,'2026 1판');
+    assert.deepEqual(inferred.ambiguous,{});
+    assert.equal(inferred.bare.edition,'');
+    assert.equal(inferred.suggestion.bookId,'new');
+    assert.equal(inferred.suggestion.edition,'2022 개정');
+    assert.deepEqual(inferred.common,{publisher:'출판사',curriculum:'2022 개정'});
+    assert.deepEqual(inferred.conflict,{});
     await open(true);
     const batch=page.locator('[data-textbook-pdf-batch]');
     const fileRow=label=>batch.locator('.textbook-pdf-row').filter({has:page.getByText(label,{exact:true})});
@@ -228,9 +249,18 @@ async function main(){
       input(ambiguousName),input(wrongName),input(unmarkedName),
     ];
     for(const file of localFiles)await writeFile(path.join(fixtures,file.name),file.buffer);
-    await batch.getByLabel('학생용 PDF 여러 파일 선택').setInputFiles([largeName,...localFiles.map(file=>file.name)].map(name=>path.join(fixtures,name)));
-    await batch.getByRole('button',{name:'확인한 PDF 원본 등록'}).waitFor();
+    await batch.getByLabel('학생용 PDF 여러 파일 선택').setInputFiles(path.join(fixtures,unmarkedName));
     await fileRow(unmarkedName).getByText(/학생용 원본인지 확인/).waitFor();
+    await batch.getByRole('button',{name:'확인한 PDF 원본 등록'}).click();
+    await batch.getByRole('status').getByText('학생용 문제 원본 확인을 체크해 주세요.').waitFor();
+    assert.equal(await fileRow(unmarkedName).getByLabel('판본',{exact:true}).inputValue(),bookId);
+    assert.equal(posted.length,2,'role confirmation prevents sending the PDF');
+    await page.locator('.textbook-card[data-id="'+bookId+'"]').click();
+    await open(true);
+    await fileRow(unmarkedName).getByText(/학생용 원본인지 확인/).waitFor();
+    assert.equal(await fileRow(unmarkedName).getByLabel('판본',{exact:true}).inputValue(),bookId,'edition choice survives reopening the upload form');
+    assert.equal(await page.locator('#pdfBackgroundJobs').count(),0,'textbook originals do not start the problem-workshop poller');
+    await batch.getByLabel('학생용 PDF 여러 파일 선택').setInputFiles([largeName,...localFiles.map(file=>file.name).filter(name=>name!==unmarkedName)].map(name=>path.join(fixtures,name)));
     const expectedScope=await fileRow(largeName).getByLabel('과정',{exact:true}).inputValue();
     assert.equal(expectedScope,courseId);
     assert.equal(await fileRow(largeName).getByLabel('판본',{exact:true}).inputValue(),bookId);
@@ -243,9 +273,10 @@ async function main(){
     assert.equal(posted.length,2,'파일 선택과 연결 미리보기에서는 원본 작업을 생성하지 않는다');
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),'모바일 화면에 가로 넘침이 없어야 한다');
     await batch.getByRole('button',{name:'확인한 PDF 원본 등록'}).click();
+    await batch.getByRole('status').getByText(/등록 1\/3 · .*원본 전송 중 · 49%/).waitFor();
     await fileRow(largeName).getByText(/원본 전송 중 · 49%/).waitFor();
     resumeLarge();
-    await fileRow(largeName).getByText(/부분 전송 실패 시험/).waitFor();
+    await fileRow(largeName).getByText(/실패 .*부분 전송 실패 시험 \(HTTP 503\)/).waitFor();
     await fileRow(existingName).getByText('기존 원본 재사용',{exact:true}).waitFor();
     await fileRow(newName).getByText('원본 보관 완료',{exact:true}).waitFor();
     await batch.getByRole('button',{name:'실패한 PDF만 다시 시도'}).waitFor();
@@ -258,9 +289,14 @@ async function main(){
     assert.equal(editionData.edition,'2026 1판');
     assert.equal(editionData.publisher,'새 판본 출판사');
     assert.equal(posted.find(item=>item.fileName===newName).textbookId,editionRows.docs[0].id);
+    assert.equal(await fileRow(largeName).getByLabel('판본',{exact:true}).inputValue(),bookId,'failed upload retains its edition');
+    await page.locator('.textbook-card[data-id="'+bookId+'"]').click();
+    await open(true);
+    await fileRow(largeName).getByText(/부분 전송 실패 시험/).waitFor();
     largeBlocked=false;
     await batch.getByRole('button',{name:'실패한 PDF만 다시 시도'}).click();
     await fileRow(largeName).getByText('원본 보관 완료',{exact:true}).waitFor();
+    await batch.getByRole('status').getByText('이번 등록 1/1개 완료',{exact:true}).waitFor();
     assert.deepEqual(partRequests.filter(item=>item.name===largeName).map(item=>item.part),[1,2,2,2,3]);
     assert.equal(partRequests.filter(item=>item.name===newName).length,1);
     assert.equal(posted.find(item=>item.fileName===largeName).assetKind,'problems');
