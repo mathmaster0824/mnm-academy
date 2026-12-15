@@ -209,6 +209,27 @@ async function main(){
       await page.evaluate(book=>textbookIdentity(book),{...book,courseId:'upper-case'}));
     console.log('PASS 명시적 신규 입력, 기존 과정 ID 유지, 동일 교재 중복 방지, 배정·예정진도·과제·문항 원본 보존');
 
+    const inferred=await page.evaluate(()=>{
+      const catalog=new Map([['m1',new Map([['개념책',{title:'개념책',editions:[]} ]])]]);
+      const courses=[{id:'m1',name:'중1-1'}];
+      return {
+        revision:pdfFilenameEdition('디딤돌 중1-1 (22개정) 문제.pdf'),
+        print:pdfFilenameEdition('중1-1 2026 1판 학생용.pdf'),
+        ambiguous:pdfFilenameEdition('중1-1 15개정 22개정.pdf'),
+        bare:pdfFilenameEdition('중1-1 2026 학생용.pdf'),
+        suggestion:suggestTextbookPdf('중1-1 개념책 22개정 학생용.pdf',courses,catalog),
+        common:pdfBatchCommonFields({edition:'2022 개정',publisher:'출판사',curriculum:'2022 개정'},{edition:'2022 개정',publisher:'',curriculum:''}),
+        conflict:pdfBatchCommonFields({edition:'2022 개정',publisher:'출판사'},{edition:'2015 개정',publisher:''})
+      };
+    });
+    assert.equal(inferred.revision.edition,'2022 개정');
+    assert.equal(inferred.print.edition,'2026 1판');
+    assert.deepEqual(inferred.ambiguous,{});
+    assert.equal(inferred.bare.edition,'');
+    assert.equal(inferred.suggestion.bookId,'new');
+    assert.equal(inferred.suggestion.edition,'2022 개정');
+    assert.deepEqual(inferred.common,{publisher:'출판사',curriculum:'2022 개정'});
+    assert.deepEqual(inferred.conflict,{});
     await open(true);
     const batch=page.locator('[data-textbook-pdf-batch]');
     const fileRow=label=>batch.locator('.textbook-pdf-row').filter({has:page.getByText(label,{exact:true})});
