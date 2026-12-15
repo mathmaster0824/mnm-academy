@@ -10,6 +10,29 @@ function pdfCatalogSchoolTerms(name){
   return [...textbookNorm(name).matchAll(/([초중고])(?:등(?:학교)?|학교)?\s*([1-6])\s*(?:학년\s*[-·_ ]*|[-·_ ]+)\s*([12])(?:\s*학기)?(?![0-9])/g)]
     .map(match=>match.slice(1).join(''));
 }
+// Only explicit edition markers are inferred; grade/semester and bare years are not editions.
+function pdfFilenameEdition(name){
+  const stem=textbookNorm(name).replace(/\.pdf$/i,'');
+  const revisions=[...new Set([...stem.matchAll(/(?<![0-9])((?:20)?(?:15|22))\s*(?:년\s*)?개정(?:\s*교육과정)?/g)].map(m=>'20'+m[1].slice(-2)+' 개정'))];
+  const prints=[...new Set([...stem.matchAll(/(?<![0-9])(20[0-9]{2})\s*(?:년\s*)?(?:(\d{1,2})\s*)?판(?![가-힣0-9])/g)].map(m=>m[1]+(m[2]?' '+Number(m[2])+'판':' 판')))];
+  if(revisions.length>1||prints.length>1)return {};
+  const curriculum=revisions[0]||'';
+  return {edition:prints[0]||curriculum,curriculum};
+}
+function pdfBatchSeriesKey(row,catalogs){
+  const entry=catalogs.get(row.courseId)?.get(row.title);
+  if(!entry)return '';
+  const series=[...new Set(entry.editions.map(book=>textbookNorm(book.series)).filter(Boolean))];
+  return series.length===1?'series:'+series[0]:'title:'+textbookNorm(entry.title);
+}
+function pdfBatchCommonFields(source,target){
+  // Do not overwrite explicit filename hints, manual inputs or differing editions.
+  const updates={};
+  for(const field of ['edition','publisher','curriculum']){
+    if(!textbookNorm(target[field])&&textbookNorm(source[field]))updates[field]=source[field];
+  }
+  return updates;
+}
 function suggestTextbookPdf(name,courses,catalogs){
   const schoolTerms=new Set(pdfCatalogSchoolTerms(name));
   const subject=pdfCatalogTerms(name);
@@ -31,13 +54,25 @@ function suggestTextbookPdf(name,courses,catalogs){
     const label=pdfCatalogText(edition.edition);
     return label.length>=3&&pdfCatalogText(name).includes(label);
   });
-  return {courseId,title,bookId:editions.length===1?editions[0].id:''};
+  if(editions.length===1)return {courseId,title,bookId:editions[0].id};
+  if(editions.length>1)return {courseId,title,bookId:''};
+  const hint=pdfFilenameEdition(name);
+  if(!hint.edition)return {courseId,title,bookId:''};
+  const equivalent=book.editions.filter(item=>{
+    const existing=pdfFilenameEdition(item.edition);
+    return existing.edition===hint.edition;
+  });
+  if(equivalent.length===1)return {courseId,title,bookId:equivalent[0].id};
+  if(equivalent.length>1)return {courseId,title,bookId:''};
+  // An unlabelled legacy edition might be the same book: require manual selection.
+  if(book.editions.some(item=>!textbookNorm(item.edition)))return {courseId,title,bookId:''};
+  return {courseId,title,bookId:'new',edition:hint.edition,curriculum:hint.curriculum||''};
 }
 
 function textbookPdfBatchMarkup(){
   return `<section class="card" data-textbook-pdf-batch>
     <label>학생용 PDF 여러 파일 선택 <input type="file" multiple accept="application/pdf,.pdf"></label>
-    <p>파일명으로 교재 후보를 찾아 표시합니다. 연결할 판본을 확인하고 등록하세요. 정답해설지는 등록한 판본에 나중에 추가할 수 있습니다.</p>
+    <p>파일명으로 교재와 명시된 개정·판본을 찾아 입력합니다. 불확실한 항목은 직접 확인해 주세요. 동일 시리즈 공통 정보는 신규 판본의 빈칸에만 적용됩니다. 정답해설지는 등록한 판본에 나중에 추가할 수 있습니다.</p>
     <div data-pdf-rows></div><p data-pdf-summary></p><p role="status" data-pdf-feedback></p>
     <div class="row" style="flex-wrap:wrap;gap:6px;">
       <button type="button" class="btn gold" data-pdf-submit hidden>확인한 PDF 원본 등록</button>
@@ -134,7 +169,7 @@ function mountTextbookPdfBatch(section){
       .map(([key,item])=>[key,item.title]),'교재 선택');
     name.value=row.title;
     const editions=(title?.editions||[]).map(item=>[item.id,[item.edition||'판본 미기재',item.publisher,item.curriculum,item.id].filter(Boolean).join(' · ')]);
-    if(title&&!editions.length&&knownCourse)editions.push(['new','기존 교재의 새 판본 등록']);
+    if(title&&knownCourse)editions.push(['new','기존 교재의 새 판본 등록']);
     fillTextbookSelect(edition,editions,'판본 선택');
     edition.value=row.bookId;
     const metadata=el.querySelector('[data-pdf-edition-fields]');
@@ -142,6 +177,8 @@ function mountTextbookPdfBatch(section){
     if(!metadata.hidden){
       for(const key of ['edition','publisher','curriculum'])metadata.querySelector('[name='+key+']').value=row[key];
     }
+    el.querySelector('[data-common]').hidden=Boolean(row.done||row.invalid||!pdfBatchSeriesKey(row,catalogs)||(!book&&row.bookId!=='new'));
+    el.querySelector('[data-common]').disabled=preparing||running;
     el.querySelector('[data-student-check]').hidden=row.studentNamed;
     el.querySelector('[name=pdfStudent]').checked=row.student;
     el.querySelector('[data-mapping]').textContent=(row.done?row.mapping:book?[knownCourse?.name,book.title,book.edition||'판본 미기재',book.publisher,book.curriculum].filter(Boolean).join(' · '):'');
@@ -167,6 +204,7 @@ function mountTextbookPdfBatch(section){
         <label>판본<select name="pdfEdition" aria-label="판본"></select></label></div>
         <div class="textbook-fields" data-pdf-edition-fields hidden><label>새 판본명<input name="edition" maxlength="120"></label>
           <label>출판사<input name="publisher" maxlength="120"></label><label>교육과정<input name="curriculum" maxlength="120"></label></div>
+        <button type="button" class="btn outline sm" data-common hidden>동일 시리즈 공통 정보 일괄 적용 (빈칸만)</button>
         <label data-student-check><input name="pdfStudent" type="checkbox"> 학생용 문제 원본 확인</label></div>
         <div data-mapping></div><div data-status></div><progress aria-label="파일 진행률" max="100" hidden></progress>
         <button type="button" class="btn outline sm" data-remove>목록에서 제거</button>`;
@@ -180,6 +218,20 @@ function mountTextbookPdfBatch(section){
       if(role==='teacher'||/교사용|지도서|정답\s*(?:및\s*|과\s*)?해설|정답지|답안지|답지|(?:^|[^a-z])(?:teachers?|answers?|solutions?)(?:$|[^a-z])|(?:^|[ _.-])(?:정답|해설)(?:$|[ _.-])/i.test(fileName))
         row.invalid='교사용·정답 자료는 판본 등록을 마친 뒤 정답 PDF에서 추가해 주세요.';
       Object.assign(row,suggestTextbookPdf(row.name,courses,catalogs));
+      el.querySelector('[data-common]').onclick=()=>{
+        if(!active()||preparing||running||row.invalid||row.done)return;
+        const key=pdfBatchSeriesKey(row,catalogs);
+        const source=selectedBook(row)||row;
+        let changed=0;
+        for(const target of rows){
+          if(target===row||target.done||target.invalid||target.resolvedBook||target.error||!key||
+             target.bookId!=='new'||pdfBatchSeriesKey(target,catalogs)!==key)continue;
+          const updates=pdfBatchCommonFields(source,target);
+          if(Object.keys(updates).length){Object.assign(target,updates);changed++;}
+        }
+        notice=changed?'동일 시리즈 신규 판본 '+changed+'개에 공통 정보 적용 (기존 입력 유지)':'적용할 동일 시리즈 신규 판본의 빈칸이 없습니다.';
+        updateList();
+      };
       el.addEventListener('input',event=>{
         const {name,value}=event.target;
         if(['edition','publisher','curriculum'].includes(name)){
@@ -195,7 +247,14 @@ function mountTextbookPdfBatch(section){
         if(name==='pdfCourse')Object.assign(row,{courseId:value,title:'',bookId:''});
         if(name==='pdfTitle')Object.assign(row,{title:value,bookId:''});
         if(name==='pdfEdition')row.bookId=value;
-        if(['pdfCourse','pdfTitle','pdfEdition'].includes(name))Object.assign(row,{edition:'',publisher:'',curriculum:'',resolvedBook:null});
+        if(['pdfCourse','pdfTitle','pdfEdition'].includes(name)){
+          Object.assign(row,{edition:'',publisher:'',curriculum:'',resolvedBook:null});
+          if(row.bookId==='new'){
+            const hint=pdfFilenameEdition(row.name);
+            row.edition=hint.edition||'';
+            row.curriculum=hint.curriculum||'';
+          }
+        }
         if(name==='pdfStudent')row.student=checked;
         row.error='';
         notice='';
@@ -267,6 +326,8 @@ function mountTextbookPdfBatch(section){
               const course=problemCourseMeta(row.courseId);
               book={title:entry.title,courseId:row.courseId,grade:course.grade,semester:course.semester,
                 edition:row.edition.trim(),publisher:row.publisher.trim(),curriculum:row.curriculum.trim(),series:'',dailyPages:5,stages:[]};
+              const series=[...new Set(entry.editions.map(item=>item.series?.trim()).filter(Boolean))];
+              if(series.length===1)book.series=series[0];
               const existing=textbookShelf.books.find(item=>textbookIdentity(item)===textbookIdentity(book));
               // Check for a previously linked copy before creating a new catalog record.
               await textbookSourcesWithFingerprint(existing?.id||'',row.hash,'problems');
