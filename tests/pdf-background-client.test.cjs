@@ -21,7 +21,8 @@ test('textbook catalog reuses old edition IDs, keeps case-sensitive course IDs a
 
 test('textbook uploads do not transmit files when an archive job points to another edition',async()=>{
  let uploaded=false;
- const ctx=vm.createContext({PHOTO_API_BASE:'https://test',fetch:async()=>Response.json({textbookArchiveOnly:true,textbookSeparatedRolesSupported:true,textbookDeferredPageCount:true}),
+ const ctx=vm.createContext({AbortController,setTimeout,clearTimeout,PHOTO_API_BASE:'https://test',
+  readMnmJsonResponse:response=>response.json(),fetch:async()=>Response.json({textbookArchiveOnly:true,textbookSeparatedRolesSupported:true,textbookDeferredPageCount:true}),
   pdfBackgroundPost:async()=>({job:{textbookId:'different-id',assetKind:'problems',fileHash:'file-hash',status:'uploading'}}),
   uploadPdfOriginalParts:async()=>{uploaded=true;}});
  vm.runInContext(shelfSource,ctx);
@@ -55,7 +56,7 @@ test('returning to the page imports persisted results once and preserves reviewe
 });
 test('large PDF fingerprint hashes bounded slices and uploader resumes acknowledged parts after a network interruption',async()=>{
  const sizes=[],parts=new Set([1]),sent=[];let dropped=false,completed=false;
- const ctx=vm.createContext({Response,Request,Headers,URL,Blob,File,FormData,console,window:{addEventListener(){}},document:{getElementById:()=>null,addEventListener(){}},setInterval(){},session:{mode:'director'},PHOTO_API_BASE:'https://test',photoApiToken:async()=>'test',readMnmJsonResponse:r=>r.json(),sha256BlobHex:async blob=>{sizes.push(blob.size);return 'a'.repeat(64);},fetch:async(url,opts)=>{
+ const ctx=vm.createContext({Response,Request,Headers,URL,Blob,File,FormData,AbortController,setTimeout,clearTimeout,console,window:{addEventListener(){}},document:{getElementById:()=>null,addEventListener(){}},setInterval(){},session:{mode:'director'},PHOTO_API_BASE:'https://test',photoApiToken:async()=>'test',readMnmJsonResponse:r=>r.json(),sha256BlobHex:async blob=>{sizes.push(blob.size);return 'a'.repeat(64);},fetch:async(url,opts)=>{
    if(url.endsWith('/source-init'))return Response.json({ok:true,job:{sourceUploaded:false,sourceParts:[...parts]}});
    if(url.includes('/source-part/')){const n=Number(url.split('/').pop());sent.push({n,size:opts.body.size});parts.add(n);if(n===2&&!dropped){dropped=true;throw new Error('response lost');}return Response.json({ok:true});}
    if(url.endsWith('/source-complete')){completed=true;return Response.json({ok:true});}throw new Error(url);
