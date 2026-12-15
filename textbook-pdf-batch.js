@@ -168,7 +168,7 @@ function mountTextbookPdfBatch(section){
     const knownCourse=courseById(row.courseId);
     el.disabled=Boolean(blocked);
     el.querySelector('legend').textContent=row.name;
-    el.querySelector('[data-pickers]').hidden=Boolean(row.done||row.invalid||(section.querySelector('[data-exceptions-only]').checked&&!problemWithRow(row)&&!row.error));
+    el.querySelector('[data-pickers]').hidden=Boolean(row.done||row.invalid||(section.querySelector('[data-exceptions-only]').checked&&row.bookId!=='new'&&!row.manualEditing&&!problemWithRow(row)&&!row.error));
     const course=el.querySelector('[name=pdfCourse]'), name=el.querySelector('[name=pdfTitle]'), edition=el.querySelector('[name=pdfEdition]');
     fillTextbookSelect(course,courseOptions,'과정 선택');
     course.value=row.courseId;
@@ -257,6 +257,7 @@ function mountTextbookPdfBatch(section){
         if(name==='pdfCourse')Object.assign(row,{courseId:value,title:'',bookId:''});
         if(name==='pdfTitle')Object.assign(row,{title:value,bookId:''});
         if(name==='pdfEdition')row.bookId=value;
+        if(['pdfCourse','pdfTitle','pdfEdition'].includes(name))row.manualEditing=true;
         if(['pdfCourse','pdfTitle','pdfEdition'].includes(name)){
           Object.assign(row,{edition:'',publisher:'',curriculum:'',resolvedBook:null});
           if(row.bookId==='new'){
