@@ -2,9 +2,9 @@ name: PDF background import checks
 on:
   push:
     branches: [main]
-    paths: [index.html, textbook-shelf.js, pdf-background-import.js, worker/mnm-photo-api.js, tests/pdf-background-*.cjs, .github/workflows/pdf-background.yml]
+    paths: [index.html, textbook-shelf.js, textbook-pdf-batch.js, pdf-background-import.js, worker/mnm-photo-api.js, tests/pdf-background-*.cjs, tests/textbook-catalog-emulator.cjs, firestore.rules, .github/workflows/pdf-background.yml]
   pull_request:
-    paths: [index.html, textbook-shelf.js, pdf-background-import.js, worker/mnm-photo-api.js, tests/pdf-background-*.cjs, .github/workflows/pdf-background.yml]
+    paths: [index.html, textbook-shelf.js, textbook-pdf-batch.js, pdf-background-import.js, worker/mnm-photo-api.js, tests/pdf-background-*.cjs, tests/textbook-catalog-emulator.cjs, firestore.rules, .github/workflows/pdf-background.yml]
 permissions:
   contents: read
 jobs:
@@ -18,4 +18,32 @@ jobs:
       - run: node --check worker/mnm-photo-api.js
       - run: node --check pdf-background-import.js
       - run: node --check textbook-shelf.js
+      - run: node --check textbook-pdf-batch.js
       - run: node --test tests/pdf-background-client.test.cjs tests/pdf-background-jobs.test.cjs
+  textbook-catalog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm install --no-save --package-lock=false playwright firebase@11.10.0 @firebase/rules-unit-testing@4.0.1
+      - run: npx playwright install --with-deps chromium
+      - name: Verify mobile PDF intake with isolated Firestore
+        run: |
+          jar="$RUNNER_TEMP/cloud-firestore-emulator.jar"
+          curl --fail --silent --show-error --retry 2 'https://storage.googleapis.com/firebase-preview-drop/emulator/cloud-firestore-emulator-v1.19.8.jar' -o "$jar"
+          java -jar "$jar" --host 127.0.0.1 --port 19483 --rules firestore.rules > "$RUNNER_TEMP/firestore.log" 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 80); do
+            if curl --fail --silent http://127.0.0.1:19483/ > /dev/null; then break; fi
+            sleep .25
+          done
+          curl --fail --silent --show-error http://127.0.0.1:19483/ > /dev/null
+          node tests/textbook-catalog-emulator.cjs
