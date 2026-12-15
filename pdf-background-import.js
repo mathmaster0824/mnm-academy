@@ -51,27 +51,43 @@ async function pdfBackgroundPagePng(page){
 }
 const PDF_BROWSER_MAX_BYTES=512*1024*1024;
 const PDF_BROWSER_PART_BYTES=8*1024*1024;
-async function pdfSourceFingerprint(file){
-  if(file.size<=PDF_BROWSER_PART_BYTES)return sha256BlobHex(file);
+async function pdfSourceFingerprint(file,onProgress){
+  if(file.size<=PDF_BROWSER_PART_BYTES){
+    const hash=await sha256BlobHex(file);
+    onProgress?.(file.size,file.size);
+    return hash;
+  }
   const hashes=[];
   for(let off=0;off<file.size;off+=PDF_BROWSER_PART_BYTES){
-    pdfBackgroundMessage(`큰 PDF 확인 중 · ${Math.min(off+PDF_BROWSER_PART_BYTES,file.size)/1024/1024|0}/${Math.ceil(file.size/1024/1024)}MB`);
-    hashes.push(await sha256BlobHex(file.slice(off,off+PDF_BROWSER_PART_BYTES)));
+    const end=Math.min(off+PDF_BROWSER_PART_BYTES,file.size);
+    if(!onProgress)pdfBackgroundMessage(`큰 PDF 확인 중 · ${end/1024/1024|0}/${Math.ceil(file.size/1024/1024)}MB`);
+    hashes.push(await sha256BlobHex(file.slice(off,end)));
+    onProgress?.(end,file.size);
   }
   return sha256BlobHex(new Blob([`mnm-pdf-parts-v1:${file.size}:`,hashes.join(':')]));
 }
-async function uploadPdfOriginalParts(file,id){
+async function uploadPdfOriginalParts(file,id,onProgress){
   let {job}=await pdfBackgroundPost('/'+id+'/source-init',{size:file.size});
-  if(job.sourceUploaded)return;
+  if(job.sourceUploaded){onProgress?.(file.size,file.size);return;}
   const uploaded=new Set(job.sourceParts||[]),count=Math.ceil(file.size/PDF_BROWSER_PART_BYTES);
+  const partBytes=n=>Math.min(PDF_BROWSER_PART_BYTES,file.size-(n-1)*PDF_BROWSER_PART_BYTES);
+  let sent=[...uploaded].reduce((bytes,n)=>bytes+partBytes(n),0);
+  onProgress?.(sent,file.size);
   for(let n=1;n<=count;n++){
     if(uploaded.has(n))continue;
     const off=(n-1)*PDF_BROWSER_PART_BYTES,blob=file.slice(off,Math.min(off+PDF_BROWSER_PART_BYTES,file.size));
     pdfBackgroundMessage(`PDF 원본 전송 ${n}/${count} · ${Math.floor(off/1024/1024)}/${Math.ceil(file.size/1024/1024)}MB · 업로드 완료 전에는 화면을 유지해주세요.`);
     for(let attempt=0;attempt<2;attempt++){
       try{await pdfBackgroundApi('/'+id+'/source-part/'+n,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:blob});break;}
-      catch(e){if(attempt)throw e;const resumed=await pdfBackgroundPost('/'+id+'/source-init',{size:file.size});if(resumed.job.sourceUploaded)return;if(resumed.job.sourceParts.includes(n))break;}
+      catch(e){
+        if(attempt)throw e;
+        const resumed=await pdfBackgroundPost('/'+id+'/source-init',{size:file.size});
+        if(resumed.job.sourceUploaded){onProgress?.(file.size,file.size);return;}
+        if(resumed.job.sourceParts.includes(n))break;
+      }
     }
+    sent+=partBytes(n);
+    onProgress?.(sent,file.size);
   }
   await pdfBackgroundPost('/'+id+'/source-complete');
 }
