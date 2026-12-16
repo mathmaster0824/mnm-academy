@@ -79,6 +79,18 @@
     const t=items.length,c=f=>items.filter(f).length;
     return {total:t,located:c(i=>i.located),contentExtracted:c(i=>i.answerText),autoVerified:c(i=>i.cross==='agree'),sampleChecked:c(i=>i.sample==='ok'),sampleFailed:c(i=>i.sample==='bad'),fullyVerified:c(i=>i.verified===true)};
   }
+  // 정답 안전성: 위치 연결·표본 확인만으로는 자동채점 허용하지 않는다.
+  //  - choice-mark: 객관식에서 책의 ✓ 표시로 고른 번호(수식 글꼴과 무관) → 허용
+  //  - cross-agree: 고른 선택지 내용이 해설과 일치 → 허용
+  //  - verified: 원장이 이 문항을 직접 확인 → 허용
+  //  - 그 외(unverified): 문제저장소에는 검수 대기로 보존하고 자동채점은 막는다. 표본 확인(sample-ok)도 허용 근거가 아니다.
+  function answerSafety(item){
+    const base={extracted:item.answerText||'',cross:item.cross||'none',imageKey:item.answerImageKey||''};
+    if(item.verified===true)return Object.assign(base,{verify:'verified',autoGradeAllowed:true,basis:'원장 확인'});
+    if(item.cross==='agree')return Object.assign(base,{verify:'cross-agree',autoGradeAllowed:true,basis:'선택지·해설 일치'});
+    if(item.choice&&item.choice.chosen>0&&item.choice.choices>=4)return Object.assign(base,{verify:'choice-mark',autoGradeAllowed:true,answer:String(item.choice.chosen),basis:'✓ 표시 선택지(객관식 번호)'});
+    return Object.assign(base,{verify:item.answerText?'unverified':'missing',autoGradeAllowed:false,basis:item.answerText?'추출 글자 미검증':'정답 없음'});
+  }
   // 6) 내용 기반 중복 검사
   function normPageText(words){return words.map(w=>w.t).join('').replace(/[\s\x00-\x1f]/g,'').replace(/[0-9]{1,4}(?=쪽)/g,'')}
   function fnv(s){let h=2166136261;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619)}return (h>>>0).toString(16)}
@@ -97,6 +109,6 @@
     if(s>=o.rev||(pn>=0.8&&s>=0.2))return {verdict:'revision',score:s,reason:'내용이 상당 부분 같지만 쪽 수·문항·글이 달라 개정판/유사 교재로 보류'};
     return {verdict:'different',score:s,reason:'내용 다름'};
   }
-  const api={classifyPage,classifyPdf,blueRatioIn,markBlueWords,normalizeMathText,answerShape,extractAnswers,detectChosenChoice,crossCheck,pickSample,verificationSummary,bookFingerprint,compareBooks,jaccard,fnv};
+  const api={answerSafety,classifyPage,classifyPdf,blueRatioIn,markBlueWords,normalizeMathText,answerShape,extractAnswers,detectChosenChoice,crossCheck,pickSample,verificationSummary,bookFingerprint,compareBooks,jaccard,fnv};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.MnmTextbookTextPdf=api;
 })(typeof self!=='undefined'?self:this);

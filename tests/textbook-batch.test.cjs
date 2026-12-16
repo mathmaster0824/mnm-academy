@@ -59,3 +59,11 @@ test('unrelated books with the same 1..N numbering are not flagged as revisions'
   const a=fpOf(Array.from({length:30},(_,i)=>'가'+i+'나'.repeat(100)),nos),b=fpOf(Array.from({length:30},(_,i)=>'다'+i+'라'.repeat(100)),nos);
   assert.equal(T.compareBooks(a,b).verdict,'different');
 });
+test('answer safety: only independently supported answers may be auto-graded',()=>{
+  assert.equal(T.answerSafety({answerText:'x^2',shape:'expression',cross:'none'}).autoGradeAllowed,false);
+  assert.equal(T.answerSafety({answerText:'x^2',shape:'expression',cross:'none',sample:'ok'}).autoGradeAllowed,false);
+  assert.equal(T.answerSafety({answerText:'',shape:'empty'}).verify,'missing');
+  assert.equal(T.answerSafety({answerText:'해설',shape:'expression',choice:{chosen:3,choices:5}}).autoGradeAllowed,true);
+  assert.equal(T.answerSafety({answerText:'x',shape:'expression',cross:'agree'}).verify,'cross-agree');
+  assert.equal(T.answerSafety({answerText:'x',shape:'expression',verified:true}).autoGradeAllowed,true);
+});

@@ -10680,6 +10680,11 @@ async function syncAnsweredQuestionToProblemRepo(qId,answerText,answerPhotos,tag
   }catch(e){ console.error('[답변→문제저장소]',e); }
 }
 
+// 정답 안전성 필드: 새 일괄 등록 경로의 초안(d.answerSafety)에만 붙는다. 없으면 기존 동작 그대로.
+function problemAnswerSafetyFields(d){
+  const s=d&&d.answerSafety; if(!s) return {};
+  return {answerVerify:s.verify||'unverified',autoGradeAllowed:s.autoGradeAllowed===true,answerExtractedText:String(s.extracted||'').slice(0,500),answerCross:s.cross||'none',answerImageKey:s.imageKey||'',answerVerifyBasis:s.basis||''};
+}
 async function saveProblemDraft(draftId,options={}){
   const silent=!!options.silent;
   const d=problemStore.ingest.drafts.find(x=>x.id===draftId);
@@ -10722,7 +10727,7 @@ async function saveProblemDraft(draftId,options={}){
         if(!existingKey.exists){
           const answer=String(d.answer||'').trim();
           if(!answer) throw new Error('duplicate problem has no private answer key and draft answer is empty');
-          await problemSetDoc('problemKeys',existingId,{problemId:existingId,answer,acceptedAnswers:Array.isArray(d.acceptedAnswers)&&d.acceptedAnswers.length?d.acceptedAnswers:[answer],explanation:d.explanation||'',sourceDraftId:d.id,repairedFromDuplicate:true,answerSourceFile:d.answerSourceFile||'',answerSourcePage:d.answerSourcePage||null,answerLinkBasis:d.answerLinkBasis||'',updatedAt:new Date().toISOString()});
+          await problemSetDoc('problemKeys',existingId,{problemId:existingId,answer,acceptedAnswers:Array.isArray(d.acceptedAnswers)&&d.acceptedAnswers.length?d.acceptedAnswers:[answer],explanation:d.explanation||'',sourceDraftId:d.id,repairedFromDuplicate:true,...problemAnswerSafetyFields(d),answerSourceFile:d.answerSourceFile||'',answerSourcePage:d.answerSourcePage||null,answerLinkBasis:d.answerLinkBasis||'',updatedAt:new Date().toISOString()});
         }else if(d.answerSourceFile){
           await problemSetDoc('problemKeys',existingId,{answerSourceFile:d.answerSourceFile,answerSourcePage:d.answerSourcePage||null,answerLinkBasis:d.answerLinkBasis||'',updatedAt:new Date().toISOString()});
         }
@@ -10737,7 +10742,7 @@ async function saveProblemDraft(draftId,options={}){
     if((d.type||'short')!=='constructed'){
       const answer=String(d.answer||'').trim();
       try{
-        await problemSetDoc('problemKeys',problemId,{problemId,answer,acceptedAnswers:Array.isArray(d.acceptedAnswers)&&d.acceptedAnswers.length?d.acceptedAnswers:(answer?[answer]:[]),explanation:d.explanation||'',sourceDraftId:d.id,answerSourceFile:d.answerSourceFile||'',answerSourcePage:d.answerSourcePage||null,answerLinkBasis:d.answerLinkBasis||'',updatedAt:new Date().toISOString()});
+        await problemSetDoc('problemKeys',problemId,{problemId,answer,acceptedAnswers:Array.isArray(d.acceptedAnswers)&&d.acceptedAnswers.length?d.acceptedAnswers:(answer?[answer]:[]),explanation:d.explanation||'',sourceDraftId:d.id,...problemAnswerSafetyFields(d),answerSourceFile:d.answerSourceFile||'',answerSourcePage:d.answerSourcePage||null,answerLinkBasis:d.answerLinkBasis||'',updatedAt:new Date().toISOString()});
       }catch(keyErr){
         try{ await problemDeleteDoc('problems',problemId); }catch(_){}
         throw new Error('정답키 저장 실패 · '+problemErrorText(keyErr));
@@ -12642,7 +12647,10 @@ async function problemWithGradingKey(problem){
   if(!problem.problemId) return problem;
   try{
     const doc=await fsdb.collection('problemKeys').doc(problem.problemId).get();
-    if(doc.exists){ const k=doc.data()||{}; return {...problem, answer:k.answer, acceptedAnswers:k.acceptedAnswers}; }
+    if(doc.exists){ const k=doc.data()||{};
+      // 검증되지 않은 추출 정답은 자동채점에 쓰지 않는다 → '확인중'으로 남겨 원장이 직접 채점(필드가 없는 기존 문항은 그대로 채점)
+      if(k.autoGradeAllowed===false) return problem;
+      return {...problem, answer:k.answer, acceptedAnswers:k.acceptedAnswers}; }
   }catch(e){ console.error('정답키 조회 실패',problem.problemId,e); }
   return problem;
 }
@@ -13249,6 +13257,9 @@ initFirebase();
 <script src="book-tracker-print.js?v=20261207-queue"></script>
 <script src="book-tracker.js?v=20261212-archive-readd"></script>
 <script src="textbook-shelf.js?v=20261215-feedback"></script>
+<script src="textbook-extract-rules.js?v=20261216-zero-cost"></script>
+<script src="textbook-text-pdf.js?v=20261216-zero-cost"></script>
+<script src="textbook-batch-pipeline.js?v=20261216-zero-cost"></script>
 <script src="textbook-pdf-batch.js?v=20261215-edition-series"></script>
 <script src="textbook-page-progress.js?v=20261214-rounds"></script>
 <script src="lesson-planner.js?v=20261215-bulk"></script>

@@ -55,7 +55,7 @@ const results = [];
 const check = (name, ok, detail) => { results.push(ok); console.log(`PROBLEM-REPO ${ok ? '✔' : '✖'} ${name}${ok ? '' : '  ← ' + (detail || '')}`); };
 
 (async () => {
-  const browser = await chromium.launch({ args: ['--no-sandbox'] });
+  const browser = await chromium.launch({ args: ['--no-sandbox'], ...(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{}) });
   const page = await browser.newPage();
   const errs = []; page.on('pageerror', (e) => errs.push(e.message));
   page.on('dialog', (d) => d.accept());
@@ -818,6 +818,24 @@ const check = (name, ok, detail) => { results.push(ok); console.log(`PROBLEM-REP
   });
   check('학습보관함 자료는 교재·쪽·문항이 정확히 일치하는 질문에만 연결 후보로 나옴', r14.ids.join() === 'sol_exact' && r14.htmlExact && r14.htmlExcludesNear && r14.directorOnly, JSON.stringify(r14));
 
+  // 정답 안전성: 검증되지 않은 추출 정답은 정답키로 저장돼도 자동채점에 쓰이지 않고(확인중), 검증/✓표시/기존 문항은 그대로 채점
+  const rSafe = await page.evaluate(async () => {
+    const mk = (id, no, text, answerSafety) => ({ id, status: 'review', problemText: text, problemNo: no, grade: '중2', semester: '1학기', majorUnit: '다항식', middleUnit: '다항식의 연산', type: 'short', answer: '5', answerSourceFile: 'safety.pdf', answerSourcePage: 1, answerLinkBasis: 'test', ...(answerSafety ? { answerSafety } : {}) });
+    const ds = [mk('sfUn', '901', '안전성 시험 문제 미검증 ' + Date.now(), { verify: 'unverified', autoGradeAllowed: false, extracted: 'x#+1', cross: 'none', basis: '추출 글자 미검증' }),
+      mk('sfMc', '902', '안전성 시험 문제 객관식 ' + Date.now(), { verify: 'choice-mark', autoGradeAllowed: true, extracted: '③', cross: 'none', basis: '✓ 표시' }),
+      mk('sfLegacy', '903', '안전성 시험 문제 기존 방식 ' + Date.now())];
+    for (const d of ds) window.__store.problemDrafts = { ...(window.__store.problemDrafts || {}), [d.id]: d };
+    problemStore.ingest.drafts = ds; problemStore.ingest.loaded = true;
+    const ids = {}; for (const d of ds) { const r = await saveProblemDraft(d.id, { silent: true }); ids[d.id] = r.problemId; }
+    const grade = async (pid) => { const p = await problemWithGradingKey({ type: 'short', problemId: pid, points: 1 }); return localGradeProblem(p, '5').state; };
+    const k = (pid) => window.__store.problemKeys[pid];
+    return { un: await grade(ids.sfUn), mc: await grade(ids.sfMc), legacy: await grade(ids.sfLegacy), unKey: k(ids.sfUn), mcKey: k(ids.sfMc), legacyKey: k(ids.sfLegacy), unPublic: JSON.stringify(window.__store.problems[ids.sfUn]).includes('x#+1') };
+  });
+  check('검증 안 된 추출 정답: 정답키에 검증 상태·추출 글자·자동채점 불가 저장', rSafe.unKey && rSafe.unKey.autoGradeAllowed === false && rSafe.unKey.answerVerify === 'unverified' && rSafe.unKey.answerExtractedText === 'x#+1', JSON.stringify(rSafe.unKey));
+  check('검증 안 된 추출 정답은 자동채점하지 않고 확인중(pending)', rSafe.un === 'pending', rSafe.un);
+  check('✓ 표시로 확인된 객관식은 자동채점 허용(correct)', rSafe.mc === 'correct' && rSafe.mcKey.autoGradeAllowed === true, JSON.stringify([rSafe.mc, rSafe.mcKey]));
+  check('안전성 필드 없는 기존 방식 문항은 종전처럼 자동채점', rSafe.legacy === 'correct' && !('autoGradeAllowed' in rSafe.legacyKey), JSON.stringify([rSafe.legacy, rSafe.legacyKey]));
+  check('추출 글자는 학생에게 노출되는 문제 문서(problems)에 없음', !rSafe.unPublic);
   check('페이지 오류 없음', errs.length === 0, errs.slice(0, 3).join(' | '));
   await browser.close();
   const bad = results.filter((x) => !x).length;

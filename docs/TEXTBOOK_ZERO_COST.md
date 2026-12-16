@@ -34,3 +34,10 @@
 
 ### 남은 연결(앱 `index.html`) — 아직 안 한 것
 기존 앱에는 PDF.js 문항 분리·정답표 인식·사설 글리프 복원(`problemPdfDecodePrivateGlyphs`)이 이미 있다. 위 모듈을 이 흐름 앞뒤에 붙이는 작업(유형 판별·내용 중복 검사·자동 검수·대기 목록·규칙 저장)과 **테스트용 Firebase에서 실제 등록·조회 검증**은 미완. 운영 DB에는 쓰지 않는다.
+
+## 3차: 정답 안전성 + 앱 연결 (2026-12-16)
+- `problemKeys` 정답키에 `answerVerify`(unverified/choice-mark/cross-agree/verified/missing), `autoGradeAllowed`, `answerExtractedText`, `answerCross`, `answerImageKey`, `answerVerifyBasis` 를 구분해 저장(`answerSafety` 가 붙은 초안만; 없는 기존 흐름은 종전 그대로).
+- 자동채점 게이트(`problemWithGradingKey`): `autoGradeAllowed === false` 이면 정답키를 내주지 않아 해당 문항은 '확인중'으로 남는다(오답 단정 없음). 필드 없는 기존 문항은 영향 없음.
+- 허용 근거: ✓ 표시 객관식 번호 / 선택지·해설 일치 / 원장이 해당 문항 확인. **위치 연결·표본 확인은 근거가 아님.** 유형만렙 1233문항 중 자동채점 허용 437(객관식 356 + 일치 81), 검수 대기 791, 정답 없음 5.
+- 신규 모듈을 `index.html`에 `<script>`로 포함(동작 변경 없음). 시험: 기존 문제저장소 회귀 107건 + 안전성 5건 = 112 통과(`CHROME_PATH=... node tests/problem-repo.test.js`, 메모리 Firestore 가짜).
+- 이 환경은 Firestore 에뮬레이터 내려받기(storage.googleapis.com)가 막혀 에뮬레이터 시험 불가 → GitHub Actions에서 실행 필요.
