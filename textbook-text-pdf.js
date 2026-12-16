@@ -27,6 +27,8 @@
   function normalizeMathText(s,sup){
     const m=sup||SUP_DEFAULT;return String(s||'').replace(/[#@!$]/g,c=>m[c]).replace(/[{}]/g,c=>c==='{'?'(':')').replace(/\s+/g,' ').trim();
   }
+  // 글꼴별 위첨자 규칙(scripts/learn-font-map.py 가 글리프 모양으로 학습): fontRules = {NPIE:{'#':{sup:'3'},...}}
+  function normalizeByFont(text,fontFamily,fontRules){const m=fontRules&&fontRules[String(fontFamily||'').split('+').pop()];if(!m)return String(text||'').trim();return String(text||'').replace(/ ?([^\s])/g,(a,c)=>m[c]?'^'+m[c].sup:a).replace(/\^(\d)\^(\d)/g,'^$1$2').replace(/[{}]/g,c=>c==='{'?'(':')').replace(/\s+/g,' ').trim()}
   const CH='①②③④⑤';
   function answerShape(t){
     const s=String(t||'').trim();if(!s)return 'empty';
@@ -109,6 +111,6 @@
     if(s>=o.rev||(pn>=0.8&&s>=0.2))return {verdict:'revision',score:s,reason:'내용이 상당 부분 같지만 쪽 수·문항·글이 달라 개정판/유사 교재로 보류'};
     return {verdict:'different',score:s,reason:'내용 다름'};
   }
-  const api={answerSafety,classifyPage,classifyPdf,blueRatioIn,markBlueWords,normalizeMathText,answerShape,extractAnswers,detectChosenChoice,crossCheck,pickSample,verificationSummary,bookFingerprint,compareBooks,jaccard,fnv};
+  const api={normalizeByFont,answerSafety,classifyPage,classifyPdf,blueRatioIn,markBlueWords,normalizeMathText,answerShape,extractAnswers,detectChosenChoice,crossCheck,pickSample,verificationSummary,bookFingerprint,compareBooks,jaccard,fnv};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.MnmTextbookTextPdf=api;
 })(typeof self!=='undefined'?self:this);

@@ -67,3 +67,8 @@ test('answer safety: only independently supported answers may be auto-graded',()
   assert.equal(T.answerSafety({answerText:'x',shape:'expression',cross:'agree'}).verify,'cross-agree');
   assert.equal(T.answerSafety({answerText:'x',shape:'expression',verified:true}).autoGradeAllowed,true);
 });
+test('font-learned superscript rule restores exponents by glyph shape, only for that font',()=>{
+  const rules=JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname,'../textbook-font-rules.json'),'utf8'));
+  assert.equal(T.normalizeByFont('-x #-2x @-7x+5','DZNDFI+NPIE',rules),'-x^3-2x^2-7x+5');
+  assert.equal(T.normalizeByFont('a@b','SomeOtherFont',rules),'a@b');
+});
