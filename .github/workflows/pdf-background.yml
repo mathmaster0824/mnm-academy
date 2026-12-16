@@ -2,9 +2,9 @@ name: PDF background import checks
 on:
   push:
     branches: [main]
-    paths: [index.html, textbook-shelf.js, textbook-pdf-batch.js, pdf-background-import.js, worker/mnm-photo-api.js, tests/pdf-background-*.cjs, tests/textbook-catalog-emulator.cjs, firestore.rules, .github/workflows/pdf-background.yml]
+    paths: [index.html, textbook-shelf.js, textbook-pdf-batch.js, textbook-shared-answers.js, pdf-background-import.js, worker/mnm-photo-api.js, tests/pdf-background-*.cjs, tests/textbook-catalog-emulator.cjs, firestore.rules, .github/workflows/pdf-background.yml]
   pull_request:
-    paths: [index.html, textbook-shelf.js, textbook-pdf-batch.js, pdf-background-import.js, worker/mnm-photo-api.js, tests/pdf-background-*.cjs, tests/textbook-catalog-emulator.cjs, firestore.rules, .github/workflows/pdf-background.yml]
+    paths: [index.html, textbook-shelf.js, textbook-pdf-batch.js, textbook-shared-answers.js, pdf-background-import.js, worker/mnm-photo-api.js, tests/pdf-background-*.cjs, tests/textbook-catalog-emulator.cjs, firestore.rules, .github/workflows/pdf-background.yml]
 permissions:
   contents: read
 jobs:
@@ -19,6 +19,7 @@ jobs:
       - run: node --check pdf-background-import.js
       - run: node --check textbook-shelf.js
       - run: node --check textbook-pdf-batch.js
+      - run: node --check textbook-shared-answers.js
       - run: node --test tests/pdf-background-client.test.cjs tests/pdf-background-jobs.test.cjs
   textbook-catalog:
     runs-on: ubuntu-latest
@@ -32,7 +33,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - run: npm install --no-save --package-lock=false playwright firebase@11.10.0 @firebase/rules-unit-testing@4.0.1
+      - run: npm install --no-save --package-lock=false playwright firebase@11.10.0 @firebase/rules-unit-testing@4.0.1 pdfjs-dist@4.10.38
       - run: npx playwright install --with-deps chromium
       - name: Verify mobile PDF intake with isolated Firestore
         run: |

@@ -11613,11 +11613,16 @@ function problemPdfJoinAnswerCells(cells){
   }
   return out.trim();
 }
-function problemPdfExtractAnswerPairsFromItems(items){
+function problemPdfExtractAnswerPairsFromItems(items,{checkConflicts=false}={}){
   const out=new Map(), rows=problemPdfGroupAnswerRows(items);
   const setPair=(no,ans,confidence,method)=>{
     const key=problemPdfAnswerNoKey(no), answer=problemPdfCleanAnswerText(ans);
-    if(!key||!answer||out.has(key)) return;
+    if(!key||!answer) return;
+    const prior=out.get(key);
+    if(prior){
+      if(checkConflicts&&prior.answer!==answer)out.set(key,{answer:'',conflict:true});
+      return;
+    }
     out.set(key,{answer,confidence,method,basis:`정답표 문항번호 ${key}`});
   };
   // 대표 문항: 정답표의 '유형01 대표 | ④' → 식별자 '유형01-대표'. 같은 유형 번호가 다른 답으로 두 번 나오면 추측하지 않고 충돌로 둔다.
@@ -11709,7 +11714,7 @@ function problemPdfInferType(rawText,answerCandidate){
   if(/증명하시오|서술하시오|이유를\s*쓰시오/.test(t)) return 'constructed';
   return 'short';
 }
-function problemPdfExtractQuickAnswerPairsFromItems(items){
+function problemPdfExtractQuickAnswerPairsFromItems(items,{checkConflicts=false}={}){
   const out=new Map(), rows=problemPdfGroupAnswerRows(items), allItems=rows.flatMap(r=>r.items);
   const typeHeads=[];
   for(const row of rows){
@@ -11723,6 +11728,11 @@ function problemPdfExtractQuickAnswerPairsFromItems(items){
   const put=(key,answer,basis,representative=false)=>{
     const clean=problemPdfCleanAnswerText(answer);
     if(!key||!clean) return;
+    const prior=out.get(key);
+    if(checkConflicts&&prior){
+      if(prior.answer!==clean)out.set(key,{answer:'',conflict:true});
+      return;
+    }
     const choice=/^[①②③④⑤]$/.test(clean);
     out.set(key,{answer:clean,confidence:choice?1:0.95,method:choice?'answer-table-choice':'answer-table-text',basis,representative});
   };
@@ -13248,8 +13258,9 @@ initFirebase();
 <script src="book-tracker-areas.js?v=20261210-grade3"></script>
 <script src="book-tracker-print.js?v=20261207-queue"></script>
 <script src="book-tracker.js?v=20261212-archive-readd"></script>
-<script src="textbook-shelf.js?v=20261215-feedback"></script>
-<script src="textbook-pdf-batch.js?v=20261215-edition-series"></script>
+<script src="textbook-shelf.js?v=20261216-shared-inbox"></script>
+<script src="textbook-pdf-batch.js?v=20261216-shared-inbox"></script>
+<script src="textbook-shared-answers.js?v=20261216-shared-inbox"></script>
 <script src="textbook-page-progress.js?v=20261214-rounds"></script>
 <script src="lesson-planner.js?v=20261215-bulk"></script>
 </body>
