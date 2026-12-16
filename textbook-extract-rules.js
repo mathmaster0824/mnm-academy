@@ -84,6 +84,10 @@
   }
   // 오류 기록: AI 재분석 대신 유형·위치를 남겨 기술 담당이 규칙을 고치게 한다.
   function errorRecord(kind,detail){return {kind,page:detail.page||null,problemNo:detail.problemNo||'',note:String(detail.note||'').slice(0,300),at:new Date().toISOString(),aiCalls:0}}
-  const api={findBlueRegions,matchBlueToProblems,buildProblemRegions,structureFingerprint,similarity,RuleStore,errorRecord,isBlue};
+  // 규칙 영구 저장: Firestore 호환 db(db.collection('textbookRules').doc(id).get/set)에 저장·복원. 교재별 문서 1개.
+  const ruleDocId=fp=>String(fp.key).replace(/[^0-9A-Za-z가-힣|._-]/g,'_').replace(/\|/g,'__');
+  async function saveRules(db,store){const c=db.collection('textbookRules');for(const r of store.toJSON())await c.doc(ruleDocId(r.fingerprint)).set(JSON.parse(JSON.stringify(r)));return store.rules.length}
+  async function loadRules(db){const snap=await db.collection('textbookRules').get();const list=[];snap.forEach?snap.forEach(d=>list.push(d.data())):snap.docs.forEach(d=>list.push(d.data()));return new RuleStore(list)}
+  const api={saveRules,loadRules,ruleDocId,findBlueRegions,matchBlueToProblems,buildProblemRegions,structureFingerprint,similarity,RuleStore,errorRecord,isBlue};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.MnmTextbookExtract=api;
 })(typeof self!=='undefined'?self:this);
