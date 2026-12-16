@@ -309,17 +309,20 @@ const LESSON = '2026-10-14', MON = '2026-10-12', TUE = '2026-10-13';
     const keptDraft=currentSubState._draftSub.hwPhotos[0]==='earlier-photo.jpg';
     await submitHomework('stu_old',date);
     document.getElementById('homeworkPracticeDialog').querySelector('[data-print]').click();
+    const timerDialog=document.getElementById('homeworkTimerDialog');
+    const timerPrompted=!!timerDialog&&timerDialog.open&&timerDialog.textContent.includes('감점됩니다');
+    timerDialog.querySelector('[data-not-measured]').click();
     for(let i=0;i<100&&db.submissions[key]?.status!=='제출완료';i++)await new Promise(r=>setTimeout(r,10));
     const saved=(await fsdb.collection('submissions').doc(key).get()).data();
     const classified=homeworkPracticeState(saved)==='print'&&homeworkPracticeState({...saved,practicePhotos:['work.jpg']})==='attached'&&homeworkPracticeState({...saved,homeworkPracticeException:''})==='missing'&&homeworkPracticeState({verifyMethod:'teacher-direct'})==='direct';
     const canceled=beforeChoice.status==='미인증'&&afterBack.status==='미인증'&&keptDraft;
-    return {loading,kept,prompted,canceled,classified,exception:saved.homeworkPracticeException,date:saved.date,status:saved.status,firstAt:saved.firstSubmittedAt,actual:Date.parse(saved.submittedAt),photo:saved.hwPhotos[0]};
+    return {loading,kept,prompted,canceled,classified,timerPrompted,timerException:saved.homeworkTimerException,exception:saved.homeworkPracticeException,date:saved.date,status:saved.status,firstAt:saved.firstSubmittedAt,actual:Date.parse(saved.submittedAt),photo:saved.hwPhotos[0]};
   });
   check('4주 이전 날짜 숙제 조회와 재제출에서 기존 사진·최초 시각 보존, 새 제출 시각 별도 저장',
     older.loading && older.kept && older.date==='2026-09-30' && older.status==='제출완료' &&
     older.firstAt==='2026-10-01T15:23:00.000Z' && older.actual>Date.parse(older.firstAt) && older.photo==='earlier-photo.jpg',JSON.stringify(older));
 
-  check('풀이 누락 경고에서 돌아가기 시 저장 안 함·사진 유지, 프린트 선택 시 예외 기록, 분류 4종 구분',older.prompted&&older.canceled&&older.classified&&older.exception==='print',JSON.stringify(older));
+  check('풀이 누락 경고에서 돌아가기 시 저장 안 함·사진 유지, 프린트 선택 시 예외 기록, 분류 4종 구분',older.prompted&&older.canceled&&older.classified&&older.exception==='print'&&older.timerPrompted&&older.timerException==='not-measured',JSON.stringify(older));
 
   const practiceFlow=await page.evaluate(async () => {
     const date='2026-12-14',sid='stu_old',key=sid+'_'+date;
@@ -333,13 +336,19 @@ const LESSON = '2026-10-14', MON = '2026-10-12', TUE = '2026-10-13';
     currentSubState._draftSub.hwPhotos=['homework.jpg'];
     currentSubState._draftSub.practicePhotos=['practice.jpg'];
     await submitHomework(sid,date);
+    const timerDialog=document.getElementById('homeworkTimerDialog');
+    const timerPrompted=!!timerDialog&&timerDialog.open;
+    timerDialog.querySelector('[data-attach]').click();
+    const timerBackPreserved=!window.__store.submissions[key]&&currentSubState._draftSub.practicePhotos[0]==='practice.jpg';
+    currentSubState._draftSub.timerPhotos=['timer.jpg'];
+    await submitHomework(sid,date);
     const saved=window.__store.submissions[key];
     session={mode:'director'};
     currentSubState={};
     const html=renderHomeworkReview();
-    return {rejectedEmptyPrint,normal:saved?.status==='제출완료'&&saved?.homeworkPracticeException===''&&homeworkPracticeState(saved)==='attached',listed:html.includes('풀이과정 첨부')&&html.includes('과거 날짜 조회')===false&&html.includes('풀이과정 제출 현황')};
+    return {rejectedEmptyPrint,timerPrompted,timerBackPreserved,timerAttached:homeworkTimerState(saved)==='attached'&&saved?.homeworkTimerException==='',normal:saved?.status==='제출완료'&&saved?.homeworkPracticeException===''&&homeworkPracticeState(saved)==='attached',listed:html.includes('풀이과정 첨부')&&html.includes('과거 날짜 조회')===false&&html.includes('풀이과정 제출 현황')};
   });
-  check('빈 프린트 과제 제출 차단, 풀이 사진이 있으면 바로 제출하고 원장 전체 목록 분류에 표시',practiceFlow.rejectedEmptyPrint&&practiceFlow.normal&&practiceFlow.listed,JSON.stringify(practiceFlow));
+  check('빈 프린트 과제 제출 차단, 풀이 사진이 있으면 바로 제출하고 원장 전체 목록 분류에 표시',practiceFlow.rejectedEmptyPrint&&practiceFlow.normal&&practiceFlow.listed&&practiceFlow.timerPrompted&&practiceFlow.timerBackPreserved&&practiceFlow.timerAttached,JSON.stringify(practiceFlow));
   const snapshots=await page.evaluate(async () => {
     session={mode:'director'};
     const student=db.students[0], date='2026-12-12', classId='cls_old';

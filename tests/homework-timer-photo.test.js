@@ -64,6 +64,7 @@ const check = (name, ok, detail) => {
       // 새 입력 화면에서 바로 제출하는 경우: 타이머 시간을 만들지 않아도 저장되어야 한다.
       currentSubState._draftSubKey = sid + '_' + date;
       currentSubState._draftSub.practicePhotos=[{storageKey:'private/practice.jpg'}];
+      currentSubState._draftSub.timerPhotos=[{storageKey:'private/timer.jpg'}];
       await submitHomework(sid, date);
       const undefinedTimeSaved = saved[0]?.collection === 'submissions' &&
         !Object.prototype.hasOwnProperty.call(saved[0]?.payload || {}, 'time') &&

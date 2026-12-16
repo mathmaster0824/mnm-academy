@@ -3768,6 +3768,7 @@ function renderClassRow(cls, s, date, rec, hwText, bookNames, focusRecommended=f
   const submittedCount = hwDateRange.filter(d=>homeworkCountsAsCompleted(subForClass(s.id,cls.id,d),d)).length;
   const totalRangeDays = hwDateRange.length;
   const hwLevel = r.homeworkCompletionLevel || '';
+  const noTimerDays=hwDateRange.filter(d=>!isLegacyHomeworkDate(d)&&homeworkTimerState(subForClass(s.id,cls.id,d))==='not-measured');
   const status = studentStatus(s.id);
   const nameBg = status==='STOP' ? '#fbe6e2' : status==='SLOW' ? '#fdf2df' : '';
   const warnCount = verifiedWarnings(s).length;
@@ -3836,6 +3837,7 @@ function renderClassRow(cls, s, date, rec, hwText, bookNames, focusRecommended=f
         <div style="font-size:11px;color:#6b6858;line-height:1.5;">${hwText||'-'}</div>
         ${totalRangeDays? `<div style="margin-top:7px;">${dayChecklist}</div>${verifyMsgs}<div style="font-size:10px;color:#8a8674;margin-top:4px;">${submittedCount}/${totalRangeDays} 제출${canVerify?' · 날짜를 누르면 인증/미인증이 바뀌어요':''}</div>` : ''}
         ${canVerify?(()=>{ const g=!!yjClassEntry(s.id,cls.id,date); return `<div style="margin-top:6px;"><button type="button" class="btn sm ${g?'gold':'outline'}" data-yj-class="${s.id}" data-given="${g?1:0}" title="${g?'눌러서 취소':'이번 수업 때 숙제를 다 해 온 학생에게 엽전 1개를 줘요'}" onclick="toggleClassYeopjeon('${cls.id}','${s.id}','${date}')">${g?'🪙 엽전 지급됨 ✓':'🪙 엽전 +1'}</button></div>`; })():''}
+        ${canVerify&&noTimerDays.length?`<div style="font-size:11px;color:var(--red);margin-top:6px;font-weight:700;">타이머 미측정 ${noTimerDays.length}건 (${noTimerDays.map(fmtDate).join(', ')}) · 숙제 완성도 감점 대상</div>`:''}
         <div class="class-mini-grid" style="grid-template-columns:1fr 1fr;margin-top:9px;">
           <div class="class-field"><label title="상: ${HW_QUALITY_GUIDE['상']}&#10;중: ${HW_QUALITY_GUIDE['중']}&#10;하: ${HW_QUALITY_GUIDE['하']}">숙제 완성도 ⓘ</label><select onchange="updateClassRec('${cls.id}','${date}','${s.id}','homeworkCompletionLevel',this.value)"><option value="">미평가</option>${['상','중','하'].map(o=>`<option ${hwLevel===o?'selected':''}>${o}</option>`).join('')}</select></div>
           <div class="class-field"><label>학습완성도</label><select onchange="updateClassRec('${cls.id}','${date}','${s.id}','studyCompletionLevel',this.value)"><option value="">-</option>${['상','중','하'].map(o=>`<option ${r.studyCompletionLevel===o?'selected':''}>${o}</option>`).join('')}</select></div>
@@ -6680,9 +6682,19 @@ function renderHomeworkPracticeBadge(sub){
   const st=homeworkPracticeState(sub);
   return `<span class="badge ${st==='missing'?'red':st==='attached'?'green':st==='print'?'yellow':''}">${HOMEWORK_PRACTICE_LABELS[st]}</span>`;
 }
+function homeworkTimerState(sub){
+  if(!homeworkSubmittedByStudent(sub))return 'direct';
+  if(Array.isArray(sub.timerPhotos)&&sub.timerPhotos.some(Boolean))return 'attached';
+  return sub.homeworkTimerException==='not-measured'?'not-measured':'missing';
+}
+function renderHomeworkTimerBadge(sub){
+  const st=homeworkTimerState(sub);
+  return st==='direct'?'':`<span class="badge ${st==='attached'?'green':st==='not-measured'?'red':'yellow'}">${st==='attached'?'타이머 첨부':st==='not-measured'?'타이머 미측정 · 완성도 감점 대상':'타이머 사진 미첨부'}</span>`;
+}
 function renderHomeworkReview(){
   const filter = currentSubState.hwFilter || 'all';
   const practiceFilter=currentSubState.hwPracticeFilter||'all';
+  const timerFilter=currentSubState.hwTimerFilter||'all';
   const historyDate=currentSubState.hwHistoryDate||'';
   const statusRows = Object.entries(db.submissions).map(([key,sub])=>{
     const idx = key.lastIndexOf('_');
@@ -6700,7 +6712,10 @@ function renderHomeworkReview(){
     .sort((a,b)=> b.date.localeCompare(a.date) || (studentById(b.studentId)?.name||'').localeCompare(studentById(a.studentId)?.name||''));
   const counts={attached:0,print:0,missing:0,direct:0};
   statusRows.forEach(r=>counts[homeworkPracticeState(r)]++);
-  const rows=statusRows.filter(r=>practiceFilter==='all'||homeworkPracticeState(r)===practiceFilter);
+  const practiceRows=statusRows.filter(r=>practiceFilter==='all'||homeworkPracticeState(r)===practiceFilter);
+  const timerCounts={attached:0,'not-measured':0,missing:0,direct:0};
+  practiceRows.forEach(r=>timerCounts[homeworkTimerState(r)]++);
+  const rows=practiceRows.filter(r=>timerFilter==='all'||homeworkTimerState(r)===timerFilter);
 
   return `
   <h1 class="page-title">숙제 확인</h1>
@@ -6725,6 +6740,7 @@ function renderHomeworkReview(){
     <b>풀이과정 제출 현황</b><div style="font-size:12px;color:#8a8674;margin:4px 0 8px;">자동 접수된 숙제도 포함합니다. 사진 첨부 여부 기준이며, 실제 풀이 내용은 선생님이 확인합니다.</div>
     <div class="row" style="flex-wrap:wrap;gap:6px;">${[['all','전체',statusRows.length],['missing','풀이 누락',counts.missing],['print','프린트 과제',counts.print],['attached','풀이 첨부',counts.attached],['direct','직접 확인·기타',counts.direct]].map(([id,label,count])=>`<button class="btn sm ${practiceFilter===id?'gold':'outline'}" onclick="currentSubState.hwPracticeFilter='${id}';render();">${label} ${count}건</button>`).join('')}</div>
   </div>
+  <div class="card" style="padding:12px;"><b>타이머 기록</b><div class="row" style="flex-wrap:wrap;gap:6px;margin-top:8px;">${[['all','전체',practiceRows.length],['not-measured','미측정',timerCounts['not-measured']],['missing','사진 미첨부',timerCounts.missing],['attached','사진 첨부',timerCounts.attached]].map(([id,label,count])=>`<button class="btn sm ${timerFilter===id?'gold':'outline'}" onclick="currentSubState.hwTimerFilter='${id}';render();">${label} ${count}건</button>`).join('')}</div></div>
   ${rows.length? rows.map(r=>{
     const s = studentById(r.studentId);
     const cls = s ? classForStudent(r.studentId) : null;
@@ -6735,7 +6751,7 @@ function renderHomeworkReview(){
           ${hwContent? `<div style="font-size:12px;color:#6b6858;margin-top:2px;">📖 그날 숙제: ${hwContent}</div>` : ''}
         </div>
         <div class="row">
-          ${renderHomeworkPracticeBadge(r)}
+          ${renderHomeworkPracticeBadge(r)} ${renderHomeworkTimerBadge(r)}
           ${(()=>{
             const st=submissionReviewState(r,r.date);
             const badge=st==='approved'?'green':st==='pending'?'yellow':'red';
@@ -6767,7 +6783,7 @@ function renderHomeworkReview(){
       ${submissionIsRejected(r,r.date) ? `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:#fff3f1;color:#a83b32;font-size:12px;"><b>${submissionIsFinalRejected(r)?'최종 불합격':'수정 필요 사유'}</b>: ${r.reviewReason||'사유 미입력'}</div>` : ''}
       ${renderTeacherCommentBox(r.studentId, r.date, r.teacherComment)}
     </div>`;
-  }).join('') : `<div class="empty"><div class="big">📸</div>${practiceFilter!=='all'?'선택한 풀이과정 분류의 숙제 인증이 없어요.':filter==='pending'?'검토 대기 중인 숙제 인증이 없어요.':filter==='rejected'?'불합격 처리된 숙제가 없어요.':'등록된 숙제 인증이 없어요.'}</div>`}
+  }).join('') : `<div class="empty"><div class="big">📸</div>${practiceFilter!=='all'||timerFilter!=='all'?'선택한 분류의 숙제 인증이 없어요.':filter==='pending'?'검토 대기 중인 숙제 인증이 없어요.':filter==='rejected'?'불합격 처리된 숙제가 없어요.':'등록된 숙제 인증이 없어요.'}</div>`}
   `;
 }
 
@@ -6857,7 +6873,7 @@ function renderSubmissionReadonly(sub,stuId,date){
   <div class="row between">
     <div>상태:
       <span class="badge ${homeworkCountsAsCompleted(sub,date)?'green':submissionIsPending(sub,date)?'yellow':'red'}">${submissionIsFinalRejected(sub)?'최종 불합격':homeworkReviewLabel(sub,date)}</span>
-      ${renderHomeworkPracticeBadge(sub)} · 검사 ${homeworkReviewCount(sub)}/${HOMEWORK_MAX_REVIEWS}
+      ${renderHomeworkPracticeBadge(sub)} ${renderHomeworkTimerBadge(sub)} · 검사 ${homeworkReviewCount(sub)}/${HOMEWORK_MAX_REVIEWS}
       ${!submissionIsApproved(sub,date)&&!submissionIsFinalRejected(sub)?` · 남은 기회 ${homeworkReviewsRemaining(sub)}회`:''}
     </div>
     <div class="row">
@@ -7193,7 +7209,7 @@ function renderSubmissionForm(stuId,date,sub){
     <label class="btn sm outline" style="cursor:${homeworkUploadState.active?'wait':'pointer'};opacity:${homeworkUploadState.active?'.55':'1'};">🖼️ 갤러리에서 선택<input type="file" accept="image/*" multiple ${homeworkUploadState.active?'disabled':''} onchange="uploadSubPhoto(this,'hwPhotos')" style="display:none;"></label>
   </div>
   <div class="thumbs">${draft.hwPhotos.map((p,i)=>`<div class="thumb-wrap"><img src="${photoSrc(p,true)}" onclick="openLightboxSet('draft','hwPhotos','',${i})"><button class="thumb-x" onclick="removeDraftPhoto('hwPhotos',${i})">✕</button></div>`).join('')}</div>
-  <div style="font-size:12px;color:#8a8674;margin:10px 0 4px;">타이머 사진 <span style="font-weight:400;">(시간을 재고 공부한 기록)</span></div>
+  <div id="homeworkTimerUpload" style="font-size:12px;color:#8a8674;margin:10px 0 4px;">타이머 사진 <span style="font-weight:400;">(시간을 재고 공부한 기록)</span></div>
   <div class="row">
     <label class="btn sm outline" style="cursor:${homeworkUploadState.active?'wait':'pointer'};opacity:${homeworkUploadState.active?'.55':'1'};">📷 카메라로 촬영<input type="file" accept="image/*" capture="environment" ${homeworkUploadState.active?'disabled':''} onchange="uploadSubPhoto(this,'timerPhotos')" style="display:none;"></label>
     <label class="btn sm outline" style="cursor:${homeworkUploadState.active?'wait':'pointer'};opacity:${homeworkUploadState.active?'.55':'1'};">🖼️ 갤러리에서 선택<input type="file" accept="image/*" multiple ${homeworkUploadState.active?'disabled':''} onchange="uploadSubPhoto(this,'timerPhotos')" style="display:none;"></label>
@@ -7378,7 +7394,18 @@ function promptHomeworkPractice(stuId,date,draft){
   dialog.querySelector('[data-print]').onclick=()=>{dialog.close();if(currentSubState._draftSub===draft&&currentSubState._draftSubKey===stuId+'_'+date)void submitHomework(stuId,date,true);};
   document.body.append(dialog);dialog.showModal();
 }
-async function submitHomework(stuId,date,confirmedPrint=false){
+function promptHomeworkTimer(stuId,date,draft,confirmedPrint){
+  if(document.getElementById('homeworkTimerDialog'))return;
+  const dialog=document.createElement('dialog');
+  dialog.id='homeworkTimerDialog';dialog.setAttribute('aria-labelledby','homeworkTimerTitle');
+  dialog.style.cssText='width:min(90vw,420px);border:1px solid var(--line);border-radius:12px;padding:20px;color:var(--ink);';
+  dialog.innerHTML='<h3 id="homeworkTimerTitle">타이머 사진이 첨부되지 않았습니다.</h3><p>타이머 측정을 했다면 사진을 첨부해 주세요.</p><div style="display:grid;gap:8px;"><button type="button" class="btn gold" data-attach autofocus>첨부하기</button><button type="button" class="btn outline" data-not-measured>타이머 측정을 하지 않았습니다.<br><small>(이 경우 숙제 완성도가 감점됩니다.)</small></button></div>';
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  dialog.querySelector('[data-attach]').onclick=()=>{dialog.close();document.getElementById('homeworkTimerUpload')?.scrollIntoView({block:'center'});};
+  dialog.querySelector('[data-not-measured]').onclick=()=>{dialog.close();if(currentSubState._draftSub===draft&&currentSubState._draftSubKey===stuId+'_'+date)void submitHomework(stuId,date,confirmedPrint,true);};
+  document.body.append(dialog);dialog.showModal();
+}
+async function submitHomework(stuId,date,confirmedPrint=false,confirmedNoTimer=false){
   const draft = currentSubState._draftSub;
   const existingSubmission = db.submissions[stuId+'_'+date] || null;
   const preservedFirstSubmittedAt = existingSubmission ? (existingSubmission.firstSubmittedAt || existingSubmission.submittedAt || null) : null;
@@ -7417,6 +7444,8 @@ async function submitHomework(stuId,date,confirmedPrint=false){
   if(!hasPractice&&confirmedPrint&&!draft.hwPhotos.some(Boolean)){
     alert('프린트 과제 사진을 첨부한 뒤 인증해 주세요.');return;
   }
+  const hasTimer=draft.timerPhotos.some(Boolean);
+  if(!hasTimer&&!confirmedNoTimer){promptHomeworkTimer(stuId,date,draft,confirmedPrint);return;}
   const {errorTypes: _legacyErrorTypes, ...submissionDraft} = draft || {};
   const payload = {
     ...submissionDraft,
@@ -7426,6 +7455,7 @@ async function submitHomework(stuId,date,confirmedPrint=false){
     date:date,
     status:HW_AUTO_SUBMITTED,
     homeworkPracticeException:hasPractice?'':'print',
+    homeworkTimerException:hasTimer?'':'not-measured',
     reviewCount:homeworkReviewCount(existing),
     reviewReason:'',
     reviewedAt:null,
