@@ -91,3 +91,12 @@ test('daily report preserves edition, rounds, PDF/printed page and first-versus-
     '· 유형회독: '+edition+' · 정수 · PDF 7쪽 · 새 풀이 1문항',
   ]);
 });
+
+test('page assignment appends to existing homework without duplicate lines and keeps edition and source page',()=>{
+ const {appendHomeworkLine,pageHomeworkLine}=require('../textbook-page-progress');
+ const line=pageHomeworkLine({title:'쎈',grade:'중1',edition:'2022 개정'},{id:'pdf1',fileName:'학생용.pdf'},12,9);
+ assert.equal(line,'쎈 · 중1 · 2022 개정 / 학생용.pdf / 9쪽 (PDF 12쪽)');
+ assert.equal(appendHomeworkLine('기존 과제',line),'기존 과제\n'+line);
+ assert.equal(appendHomeworkLine('기존 과제\n'+line,line),'기존 과제\n'+line);
+ assert.equal(appendHomeworkLine('',line),line);
+});

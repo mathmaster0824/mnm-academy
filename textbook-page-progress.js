@@ -113,6 +113,15 @@
     })};
   }
 
+  function appendHomeworkLine(previous,line) {
+    const old=String(previous||'');
+    if(old.split(/\r?\n/).some(row=>row.trim()===line))return old;
+    return old.trim()?old+'\n'+line:line;
+  }
+  function pageHomeworkLine(book,source,pdfPage,printedPage) {
+    const title=[book.title,book.grade,book.semester,book.edition].filter(Boolean).join(' · ');
+    return [title,source.fileName||source.title||source.id,printedPage?printedPage+'쪽 (PDF '+pdfPage+'쪽)':'PDF '+pdfPage+'쪽'].filter(Boolean).join(' / ');
+  }
   function dailyLines(records) {
     return Object.values(records || {}).filter(row => Object.hasOwn(rounds,row?.round) && typeof row.book==='string' && (row.firstCount || row.correctedCount)).sort((a,b) =>
       a.round.localeCompare(b.round)||a.book.localeCompare(b.book,'ko')||a.pdfPage-b.pdfPage).map(row => {
@@ -122,7 +131,7 @@
   }
 
   if (typeof module === 'object' && module.exports) {
-    module.exports = { reviewedQuestions, pageSummary, applyPageMarks, checkRanges, bookProgress, dailyLines };
+    module.exports = { reviewedQuestions, pageSummary, applyPageMarks, checkRanges, bookProgress, dailyLines, appendHomeworkLine, pageHomeworkLine };
     return;
   }
 
@@ -347,6 +356,9 @@
         } catch (error) { if (active === ctx && request === ctx.pageRequest) say(dialog, problemErrorText(error)); }
       };
       say(dialog, '배정 교재와 같은 판본을 선택해 주세요.');
+      // Only select a verified assignment or a unique exact title. Never guess between editions.
+      const exact=[...books].filter(([id,book])=>track.textbookId?id===track.textbookId:normalize(book.title)===normalize(track.book));
+      if(exact.length===1){select.book.value=exact[0][0];await select.book.onchange();}
     } catch (error) { if (active === ctx) say(dialog, problemErrorText(error)); }
   }
 
@@ -368,10 +380,43 @@
     content.innerHTML = `<h4>${h(header)}</h4><p>${h(units || '단원 확인 필요')} · PDF ${scope.pdfPage}쪽</p>
       <form><fieldset><label>인쇄 교재 쪽(선택) <input type="number" name="printed" min="1" max="10000" value="${h(saved?.printedPage || '')}"></label>
       <label><input type="checkbox" name="reviewed" ${sameLayout && saved?.reviewed && !page.ambiguous ? 'checked' : ''} ${page.ambiguous ? 'disabled' : ''}> 원본에서 이 쪽의 문항 번호를 모두 확인함</label>
+      <div class="row" style="gap:6px;"><button type="button" class="btn sm outline" data-all="O">전체 O</button><button type="button" class="btn sm outline" data-all="X">전체 X</button></div>
       <ul>${items.map(item => { const prior = previous[item.id]; return `<li><label>${h(item.number)}번 <select aria-label="${h(item.number)}번 O/X">${prior ? '' : options([['', '미풀이']])}${[['O','O'],['X','X']].map(([value, label]) => `<option value="${value}" ${value === prior?.mark ? 'selected' : ''}>${label}</option>`).join('')}</select></label>${prior ? ` <small>최초 ${h(prior.firstMark)} · ${h(prior.firstDate)}</small>` : ''}</li>`; }).join('')}</ul>
-      <button class="btn gold">O/X 저장</button></fieldset></form>`;
+      <button class="btn gold">O/X 저장</button></fieldset></form>
+      ${ctx.classId?`<div class="card" style="margin-top:8px;"><b>이 쪽을 숙제로 지정</b><div class="row"><input type="date" data-homework-date value="${h(ctx.date)}"><button type="button" class="btn sm outline" data-assign-homework>숙제표에 추가</button></div><p data-homework-status role="status"></p><small>기존 숙제를 보존하며 해당 날짜에 추가합니다. 학생의 숙제 인증은 별도로 진행합니다.</small></div>`:""}`;
     const form = content.querySelector('form');
     const fields = form.querySelector('fieldset');
+    form.querySelectorAll('[data-all]').forEach(button=>button.onclick=()=>{
+      if(fields.disabled)return;
+      form.querySelectorAll('select').forEach(select=>select.value=button.dataset.all);
+    });
+    const assign=content.querySelector('[data-assign-homework]');
+    if(assign)assign.onclick=async()=>{
+      if(active!==ctx||session?.mode!=='director'||assign.disabled)return;
+      const date=content.querySelector('[data-homework-date]').value;
+      const status=content.querySelector('[data-homework-status]');
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||date<ctx.date){status.textContent='수업일 이후의 숙제 날짜를 선택해 주세요.';return;}
+      const wk=weekStartISO(date),day=DAY_KEYS[new Date(date+'T00:00:00').getDay()],key=ctx.classId+'_'+wk;
+      const printed=Number(form.elements.printed.value)||null;
+      if(printed!==null&&(!Number.isInteger(printed)||printed<1||printed>10000)){status.textContent='인쇄 쪽 번호를 확인해 주세요.';return;}
+      assign.disabled=true;
+      try{
+        const planRef=fsdb.collection('weeklyPlans').doc(key);
+        const result=await fsdb.runTransaction(async tx=>{
+          const [plan,cls,assigned,source,freshBook]=await Promise.all([tx.get(planRef),tx.get(fsdb.collection('classes').doc(ctx.classId)),tx.get(fsdb.collection('practiceProgress').doc(scope.studentId)),tx.get(fsdb.collection('problemSources').doc(scope.sourceId)),tx.get(fsdb.collection('textbooks').doc(scope.textbookId))]);
+          if(!cls.data()?.studentIds?.includes(scope.studentId)||!assigned.data()?.tracks?.some(track=>track.id===scope.trackId&&track.courseId===ctx.track.courseId&&(!track.textbookId||track.textbookId===scope.textbookId))||source.data()?.textbookId!==scope.textbookId||source.data()?.assetKind!=='problems'||freshBook.data()?.courseId!==ctx.track.courseId)throw Error('학생·교재 배정 또는 원본 연결을 확인해 주세요.');
+          if(source.data()?.pageCount&&scope.pdfPage>source.data().pageCount)throw Error('PDF 쪽 범위를 확인해 주세요.');
+          const prior=plan.data()||{},per=prior[scope.studentId]||{};
+          const line=pageHomeworkLine(freshBook.data(),{...source.data(),id:scope.sourceId},scope.pdfPage,printed);
+          const value=appendHomeworkLine(per[day],line);
+          if(value!==per[day])tx.set(planRef,{[scope.studentId]:{[day]:value}},{merge:true});
+          return {...prior,[scope.studentId]:{...per,[day]:value}};
+        });
+        if(session?.mode==='director'){db.weeklyPlans[key]=result;scheduleRender();}
+        status.textContent='숙제표 저장 완료 · '+date;
+      }catch(error){status.textContent=problemErrorText(error);}
+      finally{assign.disabled=false;}
+    };
     form.onsubmit = async event => {
       event.preventDefault();
       if (fields.disabled || active !== ctx || session?.mode !== 'director') return;

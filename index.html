@@ -655,7 +655,9 @@ async function ensureClassDateData(clsId,date,force){
   const wk=weekStartISO(date);
   // 금요일 보강은 저장·표시 모두 '<반ID>_<그 주 월요일>' 문서(renderFridaySupp/updateFriday)이므로 같은 키로 읽는다.
   // (이전에는 고른 날짜 그대로 읽어서, 로그인 때 읽지 않은 지난 주의 기록이 있어도 비어 보였다)
-  const wants=[['classRecords',clsId+'_'+date],['weeklyPlans',clsId+'_'+wk],['fridaySupp',clsId+'_'+wk]];
+  const cls=classById(clsId);
+  const weeks=[...new Set([wk,...(cls?homeworkDateRangeDates(cls.dayGroup,date):[]).map(weekStartISO)])];
+  const wants=[['classRecords',clsId+'_'+date],...weeks.map(w=>['weeklyPlans',clsId+'_'+w]),['fridaySupp',clsId+'_'+wk]];
   await Promise.all(wants.map(async ([col,key])=>{
     if(!force && db[col] && db[col][key]!==undefined) return;
     try{
@@ -3111,14 +3113,7 @@ function renderClassDetail(cls){
     seedDefaultAttendance(cls.id, date, students);
   }
 
-  const hwDays = homeworkRangeForClassDate(cls.dayGroup, date);
-  function studentHwText(stuId){
-    const wk = weekStartISO(date);
-    const plan = db.weeklyPlans[cls.id+'_'+wk];
-    if(!plan || !hwDays.length) return '';
-    const per = plan[stuId] || {};
-    return hwDays.map(d=> per[d] ? `[${DAY_LABEL[d]}] ${per[d]}` : '').filter(Boolean).join('  ');
-  }
+  function studentHwText(stuId){ return homeworkPlanTextForStudentDate(stuId,cls,date).replace(/^\-$/,''); }
   const bookNames = new Set();
   Object.values(db.classRecords).forEach(obj=>{ Object.values(obj).forEach(r=>{ if(r.practiceBook) bookNames.add(r.practiceBook); }); });
 
@@ -8483,12 +8478,12 @@ function queueFeedbackDailyLoad(stuId,date){
 
 function homeworkPlanTextForStudentDate(stuId, cls, date){
   if(!cls) return '-';
-  const days = homeworkRangeForClassDate(cls.dayGroup, date);
-  const wk = weekStartISO(date);
-  const plan = db.weeklyPlans[cls.id+'_'+wk];
-  if(!plan || !days.length) return '-';
-  const per = plan[stuId] || {};
-  const rows = days.map(d=>per[d] ? `[${DAY_LABEL[d]}] ${per[d]}` : '').filter(Boolean);
+  const days=homeworkDateRangeDates(cls.dayGroup,date);
+  const rows=days.map(d=>{
+    const day=DAY_KEYS[new Date(d+'T00:00:00').getDay()];
+    const value=db.weeklyPlans[cls.id+'_'+weekStartISO(d)]?.[stuId]?.[day];
+    return value?`[${DAY_LABEL[day]}] ${value}`:'';
+  }).filter(Boolean);
   return rows.length ? rows.join(' / ') : '-';
 }
 
@@ -13392,7 +13387,7 @@ initFirebase();
 <script src="textbook-batch-pipeline.js?v=20261216-zero-cost"></script>
 <script src="textbook-pdf-batch.js?v=20261216-shared-inbox"></script>
 <script src="textbook-shared-answers.js?v=20261216-shared-inbox"></script>
-<script src="textbook-page-progress.js?v=20261214-rounds"></script>
+<script src="textbook-page-progress.js?v=20261216-homework-link"></script>
 <script src="lesson-planner.js?v=20261215-bulk"></script>
 </body>
 </html>
