@@ -1295,7 +1295,8 @@ function enterApp(){
   appEntered = true;
   document.getElementById('loginScreen').style.display='none';
   document.getElementById('appShell').style.display='block';
-  currentView = session.mode==='director' ? 'dashboard' : 'studentHome';
+  const officeIntake=typeof location!=='undefined'&&new URLSearchParams(location.search).get('intake')==='pdf';
+  currentView = session.mode==='director' ? (officeIntake?'textbookShelf':'dashboard') : 'studentHome';
   attachRoleListeners();
   buildNav();
   render();
@@ -13266,7 +13267,7 @@ initFirebase();
 <script src="book-tracker-areas.js?v=20261210-grade3"></script>
 <script src="book-tracker-print.js?v=20261207-queue"></script>
 <script src="book-tracker.js?v=20261212-archive-readd"></script>
-<script src="textbook-shelf.js?v=20261216-shared-inbox"></script>
+<script src="textbook-shelf.js?v=20261216-office-intake"></script>
 <script src="textbook-extract-rules.js?v=20261216-zero-cost"></script>
 <script src="textbook-text-pdf.js?v=20261216-zero-cost"></script>
 <script src="textbook-batch-pipeline.js?v=20261216-zero-cost"></script>

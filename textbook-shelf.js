@@ -2,6 +2,7 @@ const textbookShelf={books:[],sources:[],selected:'',loaded:false,loading:false,
   filters:{grade:'',semester:'',publisher:'',curriculum:'',edition:''},editing:false,
   covers:new Map(),coverRequests:new Set(),generation:0,legacySearch:null,batchFailures:[],registration:null,pdfBatchPanel:null};
 const textbookArchiveJobs={jobs:[],cursor:null,loading:false};
+let textbookOfficeIntakeOpened=false;
 
 async function openBackgroundPdf(blob){
   const pdfjs=await loadMnmPdfJs();
@@ -155,6 +156,10 @@ async function loadTextbookShelf(){
     shelf.books=books.docs.map(textbookRow).sort((a,b)=>a.title.localeCompare(b.title,'ko'));
     shelf.sources=sources.docs.map(textbookRow);
     shelf.loaded=true;
+    if(!textbookOfficeIntakeOpened&&currentView==='textbookShelf'&&typeof location!=='undefined'&&new URLSearchParams(location.search).get('intake')==='pdf'){
+      textbookOfficeIntakeOpened=true;
+      if(!shelf.editing)shelf.editing='batch';
+    }
     if(!shelf.books.some(book=>book.id===shelf.selected))shelf.selected=shelf.books[0]?.id||'';
   }catch(error){if(generation===shelf.generation)shelf.error=problemErrorText(error);}
   finally{if(generation===shelf.generation){shelf.loading=false;render();loadTextbookCovers();if(textbookSelected())refreshTextbookArchiveJobs();}}
