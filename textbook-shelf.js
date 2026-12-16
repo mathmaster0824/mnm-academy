@@ -116,7 +116,6 @@ function textbookSources(id){return textbookShelf.sources.filter(source=>source.
 function textbookOption(value,label,selected){return `<option value="${escapeHtml(value)}" ${value===selected?'selected':''}>${escapeHtml(label)}</option>`;}
 function textbookFormValue(data,key,max=120){return String(data.get(key)||'').trim().slice(0,max);}
 const textbookCatalogFields=['title','grade','semester','publisher','series','curriculum','edition','courseId'];
-const textbookNorm=value=>String(value??'').normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
 function textbookIdentity(book){
   const scope=book.courseId?[book.courseId]:['',textbookNorm(book.grade),textbookNorm(book.semester)];
   return JSON.stringify([...scope,...[book.title,book.publisher,book.edition,book.curriculum].map(textbookNorm)]);
