@@ -831,6 +831,25 @@ const check = (name, ok, detail) => { results.push(ok); console.log(`PROBLEM-REP
     const k = (pid) => window.__store.problemKeys[pid];
     return { un: await grade(ids.sfUn), mc: await grade(ids.sfMc), legacy: await grade(ids.sfLegacy), unKey: k(ids.sfUn), mcKey: k(ids.sfMc), legacyKey: k(ids.sfLegacy), unPublic: JSON.stringify(window.__store.problems[ids.sfUn]).includes('x#+1') };
   });
+  // ── AI 사무실(office/)이 등록한 문서도 같은 앱에서 그대로 조회·채점되는지 ──
+  const O = require('../office/office-core.js');
+  const mkItem = (no, choice, answerText, cross) => ({ problemNo: String(no), page: 1, choice, answerText, cross: cross || 'none', problemWords: [{ t: '사무실 등록 시험' }, { t: String(no) }] });
+  const offDocs = [
+    ['of_t_0901', mkItem(901, { choices: 5, chosen: 3 }, '③ -1')],
+    ['of_t_0902', mkItem(902, null, '-x^3-2x^2-7x+5')],
+    ['of_t_0903', mkItem(903, { choices: 5, chosen: 2 }, '② 4', 'agree')]
+  ].map(([pid, it]) => ({ pid, ...O.buildProblemDocs({ bookId: 'b_t', job: { name: 't.pdf', title: '시험 교재' }, item: it, up: { key: 'mnm/x/' + pid + '.jpg', url: 'https://x/photo?key=' + pid }, now: '2026-12-16T00:00:00.000Z', pid }) }));
+  const rOff = await page.evaluate(async (docs) => {
+    for (const d of docs) { window.__store.problems = { ...(window.__store.problems || {}), [d.pid]: d.problem }; window.__store.problemKeys = { ...(window.__store.problemKeys || {}), [d.pid]: d.key }; }
+    const g = async (pid, type, ans) => { const p = await problemWithGradingKey({ type, problemId: pid, points: 1 }); return localGradeProblem(p, ans).state; };
+    return { mcRight: await g('of_t_0901', 'mc', '3'), mcWrong: await g('of_t_0901', 'mc', '2'), unver: await g('of_t_0902', 'short', '-x^3-2x^2-7x+5'), cross: await g('of_t_0903', 'mc', '2'),
+      leak: JSON.stringify(window.__store.problems['of_t_0902']).includes('-7x+5') };
+  }, offDocs);
+  check('사무실 등록 객관식(✓ 번호)은 앱에서 자동채점: 정답', rOff.mcRight === 'correct', rOff.mcRight);
+  check('사무실 등록 객관식 오답은 오답 처리', rOff.mcWrong === 'wrong' || rOff.mcWrong === 'incorrect', rOff.mcWrong);
+  check('사무실 등록 미검증 수식 정답은 자동채점하지 않고 확인중', rOff.unver === 'pending', rOff.unver);
+  check('사무실 등록 해설·선택지 일치 객관식도 번호로 자동채점', rOff.cross === 'correct', rOff.cross);
+  check('사무실 등록 공개 문제 문서에 정답 글자 없음', rOff.leak === false);
   check('검증 안 된 추출 정답: 정답키에 검증 상태·추출 글자·자동채점 불가 저장', rSafe.unKey && rSafe.unKey.autoGradeAllowed === false && rSafe.unKey.answerVerify === 'unverified' && rSafe.unKey.answerExtractedText === 'x#+1', JSON.stringify(rSafe.unKey));
   check('검증 안 된 추출 정답은 자동채점하지 않고 확인중(pending)', rSafe.un === 'pending', rSafe.un);
   check('✓ 표시로 확인된 객관식은 자동채점 허용(correct)', rSafe.mc === 'correct' && rSafe.mcKey.autoGradeAllowed === true, JSON.stringify([rSafe.mc, rSafe.mcKey]));

@@ -25,7 +25,7 @@
   // 글꼴 지수 규칙: 이 교재 글꼴은 위첨자를 # @ 등으로 내보낸다(교재별 규칙으로 저장) — 원본 이미지는 항상 함께 보존
   const SUP_DEFAULT={'#':'^3','@':'^2','!':'^1','$':'^4'};
   function normalizeMathText(s,sup){
-    const m=sup||SUP_DEFAULT;return String(s||'').replace(/[#@!$]/g,c=>m[c]).replace(/[{}]/g,c=>c==='{'?'(':')').replace(/\s+/g,' ').trim();
+    const m=sup||SUP_DEFAULT;return String(s||'').replace(/[#@!$]/g,c=>m[c]).replace(/[{}]/g,c=>c==='{'?'(':')').replace(/\s+/g,' ').replace(/\s+\^/g,'^').trim();
   }
   // 글꼴별 위첨자 규칙(scripts/learn-font-map.py 가 글리프 모양으로 학습): fontRules = {NPIE:{'#':{sup:'3'},...}}
   function normalizeByFont(text,fontFamily,fontRules){const m=fontRules&&fontRules[String(fontFamily||'').split('+').pop()];if(!m)return String(text||'').trim();return String(text||'').replace(/ ?([^\s])/g,(a,c)=>m[c]?'^'+m[c].sup:a).replace(/\^(\d)\^(\d)/g,'^$1$2').replace(/[{}]/g,c=>c==='{'?'(':')').replace(/\s+/g,' ').trim()}
@@ -89,7 +89,7 @@
   function answerSafety(item){
     const base={extracted:item.answerText||'',cross:item.cross||'none',imageKey:item.answerImageKey||''};
     if(item.verified===true)return Object.assign(base,{verify:'verified',autoGradeAllowed:true,basis:'원장 확인'});
-    if(item.cross==='agree')return Object.assign(base,{verify:'cross-agree',autoGradeAllowed:true,basis:'선택지·해설 일치'});
+    if(item.cross==='agree'){const ch=item.choice&&item.choice.chosen>0&&item.choice.choices>=4;return Object.assign(base,ch?{answer:String(item.choice.chosen)}:{},{verify:'cross-agree',autoGradeAllowed:true,basis:'선택지·해설 일치'})}
     if(item.choice&&item.choice.chosen>0&&item.choice.choices>=4)return Object.assign(base,{verify:'choice-mark',autoGradeAllowed:true,answer:String(item.choice.chosen),basis:'✓ 표시 선택지(객관식 번호)'});
     return Object.assign(base,{verify:item.answerText?'unverified':'missing',autoGradeAllowed:false,basis:item.answerText?'추출 글자 미검증':'정답 없음'});
   }

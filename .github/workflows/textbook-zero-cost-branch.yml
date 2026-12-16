@@ -14,7 +14,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: node --test tests/ai-policy.test.cjs tests/textbook-extract-rules.test.cjs tests/textbook-batch.test.cjs tests/pdf-background-client.test.cjs tests/pdf-background-jobs.test.cjs
+      - run: node --test tests/ai-policy.test.cjs tests/textbook-extract-rules.test.cjs tests/textbook-batch.test.cjs tests/office-core.test.cjs tests/pdf-background-client.test.cjs tests/pdf-background-jobs.test.cjs
       - run: npm install --no-save --package-lock=false playwright pdfjs-dist@4.10.38
       - run: npx playwright install --with-deps chromium
       - name: Problem repository regression (answer-safety gate included)
