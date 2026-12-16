@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const vm=require('node:vm');
 const fs=require('node:fs');
 const path=require('node:path');
-const shelfSource=fs.readFileSync(path.join(__dirname,'../textbook-shelf.js'),'utf8');
+const shelfSource=fs.readFileSync(path.join(__dirname,'../textbook-registration-core.js'),'utf8')+'\n'+fs.readFileSync(path.join(__dirname,'../textbook-shelf.js'),'utf8');
 
 test('textbook catalog reuses old edition IDs, keeps case-sensitive course IDs and holds ambiguous legacy metadata',()=>{
  const ctx=vm.createContext({});
