@@ -1,6 +1,6 @@
 const textbookShelf={books:[],sources:[],selected:'',loaded:false,loading:false,busy:false,error:'',notice:'',
   filters:{grade:'',semester:'',publisher:'',curriculum:'',edition:''},editing:false,
-  covers:new Map(),coverRequests:new Set(),generation:0,legacySearch:null,batchFailures:[],registration:null};
+  covers:new Map(),coverRequests:new Set(),generation:0,legacySearch:null,batchFailures:[],registration:null,pdfBatchPanel:null};
 const textbookArchiveJobs={jobs:[],cursor:null,loading:false};
 
 async function openBackgroundPdf(blob){
@@ -8,25 +8,44 @@ async function openBackgroundPdf(blob){
   return pdfjs.getDocument({data:new Uint8Array(await blob.arrayBuffer()),cMapUrl:'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/cmaps/',cMapPacked:true,useSystemFonts:true}).promise;
 }
 
-async function archiveTextbookOriginal(file,{textbookId,assetKind,fileHash,sourceMeta,onProgress,knownPageCount}){
+async function confirmTextbookArchiveService(){
   const endpoint=PHOTO_API_BASE.replace(/\/$/,'')+'/health';
-  const response=await fetch(endpoint,{cache:'no-store'});
-  const health=await response.json();
-  if(!response.ok||!health.textbookArchiveOnly||!health.textbookSeparatedRolesSupported||!health.textbookDeferredPageCount)
-    throw new Error('교재 원본 보관 서버 업데이트가 필요합니다. PDF는 전송되지 않았습니다.');
-  let {job}=await pdfBackgroundPost('',{textbookId,assetKind,fileHash,fileName:file.name,sourceMeta,pageCount:null});
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),30000);
+  try{
+    const response=await fetch(endpoint,{cache:'no-store',signal:controller.signal});
+    if(!response.ok)throw new Error(`원본 보관 서버가 응답하지 않았습니다. (HTTP ${response.status})`);
+    const health=await readMnmJsonResponse(response);
+    if(!health.textbookArchiveOnly||!health.textbookSeparatedRolesSupported||!health.textbookDeferredPageCount)
+      throw new Error('교재 원본 보관 서버 업데이트가 필요합니다. PDF는 전송되지 않았습니다.');
+  }catch(error){
+    if(controller.signal.aborted)throw new Error('원본 보관 서버 연결 시간이 초과되었습니다.');
+    if(error instanceof TypeError)throw new Error('원본 보관 서버에 연결할 수 없습니다. 네트워크 상태를 확인해 주세요.');
+    throw error;
+  }finally{clearTimeout(timer);}
+}
+
+async function archiveTextbookOriginal(file,{textbookId,assetKind,fileHash,sourceMeta,onProgress,onStage,knownPageCount}){
+  onStage?.('원본 보관 서버 연결 중');
+  await confirmTextbookArchiveService();
+  onStage?.('원본 전송 작업 확인 중');
+  let {job}=await pdfBackgroundPost('',{textbookId,assetKind,fileHash,fileName:file.name,sourceMeta,pageCount:null},{timeoutMs:120000});
   if(job.textbookId!==textbookId||job.fileHash!==fileHash||(job.assetKind==='problems')!==(assetKind==='problems'))
     throw new Error('보관 작업의 교재 판본 또는 파일이 선택한 항목과 다릅니다.');
   if(job.status==='uploading'){
     pdfBackgroundMessage('PDF 원본 업로드 중…');
     if(!job.sourceUploaded)await uploadPdfOriginalParts(file,job.id,onProgress);
-    ({job}=await pdfBackgroundPost('/'+job.id+'/archive-original'));
+    onStage?.('서버에서 전송 원본 검증 중');
+    ({job}=await pdfBackgroundPost('/'+job.id+'/archive-original',null,{timeoutMs:120000}));
   }
+  onStage?.('교재 서재에 원본 연결 중');
   await persistTextbookPdfSource(job,sourceMeta);
-  if(job.pageCount===null&&knownPageCount){
+  if(job.pageCount===null&&Number.isInteger(knownPageCount)&&knownPageCount>0&&assetKind!=='problems'){
+    onStage?.('보관된 PDF의 쪽 정보 확인 중');
     job=(await pdfBackgroundPost('/'+job.id+'/source-pages',{pageCount:knownPageCount})).job;
     await persistTextbookPdfSource(job);
   }else if(job.pageCount===null){
+    onStage?.('보관된 PDF의 쪽 정보 확인 중');
     const enrolled=await updateArchivePageCount(job,job.sourceFingerprintVerified&&onProgress?file:null);
     job=enrolled||job;
   }
@@ -72,7 +91,7 @@ async function refreshTextbookArchiveJobs(more=false){
   finally{
     if(generation===textbookShelf.generation){
       textbookArchiveJobs.loading=false;
-      const book=textbookSelected(),target=document.getElementById('pdfBackgroundJobs');
+      const book=textbookSelected(),target=document.getElementById('textbookArchiveJobs');
       if(target&&book)target.innerHTML=renderTextbookArchiveJobs(book.id);
     }
   }
@@ -89,13 +108,11 @@ function clearTextbookShelf(){
   for(const cover of textbookShelf.covers.values())URL.revokeObjectURL(cover.url);
   textbookShelf.covers.clear();textbookShelf.coverRequests.clear();textbookShelf.generation++;
   Object.assign(textbookArchiveJobs,{jobs:[],cursor:null,loading:false,error:''});
-  Object.assign(textbookShelf,{books:[],sources:[],selected:'',loaded:false,loading:false,busy:false,editing:false,legacySearch:null,batchFailures:[],registration:null,error:'',notice:''});
+  Object.assign(textbookShelf,{books:[],sources:[],selected:'',loaded:false,loading:false,busy:false,editing:false,legacySearch:null,batchFailures:[],registration:null,pdfBatchPanel:null,error:'',notice:''});
 }
 function textbookRow(snap){return {...snap.data(),id:snap.id};}
 function textbookSelected(){return textbookShelf.books.find(book=>book.id===textbookShelf.selected);}
-function textbookSources(id){
-  return textbookShelf.sources.filter(source=>source.textbookId===id||source.sharedAnswer?.bindings?.some(binding=>binding.bookId===id));
-}
+function textbookSources(id){return textbookShelf.sources.filter(source=>source.textbookId===id||source.sharedAnswer?.bindings?.some(binding=>binding.bookId===id));}
 function textbookOption(value,label,selected){return `<option value="${escapeHtml(value)}" ${value===selected?'selected':''}>${escapeHtml(label)}</option>`;}
 function textbookFormValue(data,key,max=120){return String(data.get(key)||'').trim().slice(0,max);}
 const textbookCatalogFields=['title','grade','semester','publisher','series','curriculum','edition','courseId'];
@@ -369,12 +386,13 @@ async function uploadTextbookPdfs(input,assetKind){
     if(failures.length)textbookShelf.error=failures.join('\n');
   });
 }
-async function storeTextbookPdf(book,file,assetKind,{fileHash,onProgress}={}){
+async function storeTextbookPdf(book,file,assetKind,{fileHash,onProgress,onStage}={}){
   if(file.size>PDF_BROWSER_MAX_BYTES)throw new Error('PDF 한 파일당 512MB까지 지원합니다.');
   const filenameRole=problemPdfPairedRole(file.name);
   if(assetKind==='problems'&&filenameRole==='teacher')throw new Error('교사용 자료는 정답 PDF에서 등록해주세요.');
   if(assetKind!=='problems'&&filenameRole==='student')throw new Error('학생용 자료는 문제 PDF에서 등록해주세요.');
   fileHash ||= await pdfSourceFingerprint(file);
+  onStage?.('같은 원본의 보관 기록 확인 중');
   const sameFile=await textbookSourcesWithFingerprint(book.id,fileHash,assetKind);
   if(assetKind==='problems'&&await linkExistingTextbookPdf(book,fileHash,sameFile))return 'reused';
   if(assetKind!=='problems'){
@@ -382,11 +400,12 @@ async function storeTextbookPdf(book,file,assetKind,{fileHash,onProgress}={}){
       ['answers','teacher'].includes(row.assetKind)&&row.backgroundImportState==='archived');
     if(existing&&(await pdfBackgroundApi('/'+encodeURIComponent(existing.backgroundJobId)+'/original-status')).stored)return 'reused';
   }
-  const job=await archiveTextbookOriginal(file,{textbookId:book.id,assetKind,fileHash,onProgress,sourceMeta:{grade:book.grade||'',semester:book.semester||'',
+  const job=await archiveTextbookOriginal(file,{textbookId:book.id,assetKind,fileHash,onProgress,onStage,sourceMeta:{grade:book.grade||'',semester:book.semester||'',
     courseId:book.courseId||'',publisher:book.publisher||'',curriculum:book.curriculum||'',edition:book.edition||'',materialKind:'textbook'}});
-  const proof=await pdfBackgroundApi('/'+encodeURIComponent(job.id)+'/original-status');
+  onStage?.('비공개 원본 저장 확인 중');
+  const proof=await pdfBackgroundApi('/'+encodeURIComponent(job.id)+'/original-status',{timeoutMs:120000});
   if(!proof.stored)throw new Error('서버에서 보관 원본을 확인하지 못했습니다. 기존 문항은 그대로 두고 PDF 보관 상태를 다시 확인해주세요.');
-  return 'stored';
+  return job.pageCount===null?'stored-page-pending':'stored';
 }
 function textbookAnswerKindPicker(name){
   return `<label>정답 자료 형태<select name="${name}" aria-label="정답 자료 형태"><option value="answers">일반 정답지·정답해설지</option><option value="teacher">교사용 전체 교재</option></select></label>`;
@@ -641,14 +660,21 @@ function mountTextbookRegistration(){
   const shelf=textbookShelf;
   if(!shelf.registration){
     const batch=shelf.editing==='batch';
-    slot.innerHTML=`<div data-textbook-registration-content>${batch?textbookPdfBatchMarkup():''}
+    slot.innerHTML=`<div data-textbook-registration-content>
       <form id="${batch?'textbookBatch':'textbookSingle'}" class="card textbook-form" onsubmit="event.preventDefault();submitTextbookRegistration(this)">
       <h3>${batch?'교재 일괄 등록':'교재 등록'}</h3><div data-book-rows></div>
       ${batch?`<button type="button" class="btn outline" onclick="addTextbookBatchRow(this.form.querySelector('[data-book-rows]'))">교재 항목 추가</button>`:''}
       <button class="btn gold">교재와 원본 등록</button> <button type="button" class="btn outline" onclick="editTextbook('')">취소</button></form></div>`;
     shelf.registration=slot.firstElementChild;
     addTextbookBatchRow(shelf.registration.querySelector('[data-book-rows]'));
-    if(batch)mountTextbookPdfBatch(shelf.registration.querySelector('[data-textbook-pdf-batch]'));
+    if(batch){
+      if(shelf.pdfBatchPanel)shelf.registration.prepend(shelf.pdfBatchPanel);
+      else{
+        shelf.registration.insertAdjacentHTML('afterbegin',textbookPdfBatchMarkup());
+        shelf.pdfBatchPanel=shelf.registration.firstElementChild;
+        mountTextbookPdfBatch(shelf.pdfBatchPanel);
+      }
+    }
   }else slot.append(shelf.registration);
 }
 function renderTextbookEditor(){
@@ -703,6 +729,9 @@ function renderTextbookShelf(){
   const fields=[['grade','학년'],['semester','학기'],['publisher','출판사'],['curriculum','교육과정'],['edition','개정판']];
   return `<style>
     [data-textbook-pdf-batch] [hidden]{display:none}
+    [data-textbook-pdf-batch] [data-pdf-feedback]{font-weight:600;overflow-wrap:anywhere}
+    [data-textbook-pdf-batch] [data-outcome="error"]{color:#a22924}
+    [data-textbook-pdf-batch] [data-outcome="success"]{color:#2b632f}
     .textbook-pdf-row{min-width:0;margin:8px 0;border:1px solid var(--line);border-radius:8px}
     .textbook-pdf-row legend,.textbook-pdf-row [data-mapping],.textbook-pdf-row [data-status]{max-width:100%;overflow-wrap:anywhere}
     [data-textbook-pdf-batch] input[type=file]{max-width:100%}
@@ -720,5 +749,5 @@ function renderTextbookShelf(){
       ${book.coverSource==='pdf-first-page'?'<small>표지는 문제 PDF 첫 쪽으로 생성했습니다.</small>':''}
       <div id="problemPdfAutoStatus" role="status">${escapeHtml(pdfBackgroundState.message)}</div><div id="textbookShelfFiles">${renderTextbookFiles(book)}</div>
       ${renderTextbookLegacyJobs(book)}
-      <div id="pdfBackgroundJobs" data-textbook-id="${escapeHtml(book.id)}">${renderTextbookArchiveJobs(book.id)}</div></section>`:''}`;
+      <div id="textbookArchiveJobs" data-textbook-id="${escapeHtml(book.id)}">${renderTextbookArchiveJobs(book.id)}</div></section>`:''}`;
 }
