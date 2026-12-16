@@ -301,12 +301,25 @@ const LESSON = '2026-10-14', MON = '2026-10-12', TUE = '2026-10-13';
     for(let i=0;i<50 && olderStudentHomework.get(key)?.status==='loading';i++) await new Promise(r=>setTimeout(r,10));
     const kept=renderSubmissionCard('stu_old',false).includes('earlier-photo.jpg');
     await submitHomework('stu_old',date);
+    const beforeChoice=(await fsdb.collection('submissions').doc(key).get()).data();
+    const dialog=document.getElementById('homeworkPracticeDialog');
+    const prompted=!!dialog&&dialog.open&&dialog.textContent.includes('풀이과정이 누락되었습니다.');
+    dialog.querySelector('[data-back]').click();
+    const afterBack=(await fsdb.collection('submissions').doc(key).get()).data();
+    const keptDraft=currentSubState._draftSub.hwPhotos[0]==='earlier-photo.jpg';
+    await submitHomework('stu_old',date);
+    document.getElementById('homeworkPracticeDialog').querySelector('[data-print]').click();
+    for(let i=0;i<100&&db.submissions[key]?.status!=='제출완료';i++)await new Promise(r=>setTimeout(r,10));
     const saved=(await fsdb.collection('submissions').doc(key).get()).data();
-    return {loading,kept,date:saved.date,status:saved.status,firstAt:saved.firstSubmittedAt,actual:Date.parse(saved.submittedAt),photo:saved.hwPhotos[0]};
+    const classified=homeworkPracticeState(saved)==='print'&&homeworkPracticeState({...saved,practicePhotos:['work.jpg']})==='attached'&&homeworkPracticeState({...saved,homeworkPracticeException:''})==='missing'&&homeworkPracticeState({verifyMethod:'teacher-direct'})==='direct';
+    const canceled=beforeChoice.status==='미인증'&&afterBack.status==='미인증'&&keptDraft;
+    return {loading,kept,prompted,canceled,classified,exception:saved.homeworkPracticeException,date:saved.date,status:saved.status,firstAt:saved.firstSubmittedAt,actual:Date.parse(saved.submittedAt),photo:saved.hwPhotos[0]};
   });
   check('4주 이전 날짜 숙제 조회와 재제출에서 기존 사진·최초 시각 보존, 새 제출 시각 별도 저장',
     older.loading && older.kept && older.date==='2026-09-30' && older.status==='제출완료' &&
     older.firstAt==='2026-10-01T15:23:00.000Z' && older.actual>Date.parse(older.firstAt) && older.photo==='earlier-photo.jpg',JSON.stringify(older));
+
+  check('풀이 누락 경고에서 돌아가기 시 저장 안 함·사진 유지, 프린트 선택 시 예외 기록, 분류 4종 구분',older.prompted&&older.canceled&&older.classified&&older.exception==='print',JSON.stringify(older));
 
   const snapshots=await page.evaluate(async () => {
     session={mode:'director'};
