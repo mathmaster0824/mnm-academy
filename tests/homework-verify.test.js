@@ -364,12 +364,25 @@ const LESSON = '2026-10-14', MON = '2026-10-12', TUE = '2026-10-13';
     const sid='stu_old',aid='unknown-answer-test',id=answerSubmissionId(aid,sid);
     const assignment={id:aid,title:'모름 테스트',studentIds:[sid],problems:[{no:1,type:'mc',answer:'2'},{no:2,type:'short',answer:'5'},{no:3,type:'constructed'}]};
     db.assignments[aid]=assignment;
+    await fsdb.collection('assignments').doc(aid).set(assignment);
     session={mode:'student',studentId:sid};
     const root=document.getElementById('mainArea');root.innerHTML=renderOneStudentAnswerSheet(assignment,sid);
     const cb=document.getElementById('unknown_'+aid+'_0');cb.click();
     const guided=!cb.closest('[data-answer-row]').querySelector('[data-unknown-guide]').hidden&&document.getElementById('ans_'+aid+'_0').disabled;
     document.getElementById('ans_'+aid+'_1').value='5';
+    rememberAnswerInput(document.getElementById('ans_'+aid+'_1'));
     document.getElementById('unknown_'+aid+'_2').click();
+    const originalStore=window.storePhotoFile;
+    window.storePhotoFile=async()=>({storageKey:'fake/unknown.jpg'});
+    try{
+      for(const index of [0,2]){
+        const el=document.getElementById('unknown_'+aid+'_'+index).closest('[data-answer-row]').querySelector('[data-unknown-upload] input');
+        const dt=new DataTransfer();dt.items.add(new File(['photo'],'photo.jpg',{type:'image/jpeg'}));el.files=dt.files;
+        await uploadUnknownAnswerQuestion(el);
+      }
+    }finally{window.storePhotoFile=originalStore;}
+    const questions=[0,2].map(index=>window.__store.questions[answerUnknownQuestionId(aid,sid,index)]);
+    const questionSaved=questions.every(q=>q?.photos?.length===1&&q.status==='대기'&&q.assignmentId===aid);
     await submitAnswerSheet(aid,sid);
     const sub=db.answerSubmissions[id];
     const before=sub?.autoResults?.map(r=>r.state).join(',');
@@ -378,7 +391,7 @@ const LESSON = '2026-10-14', MON = '2026-10-12', TUE = '2026-10-13';
     session={mode:'director'};await gradeSubmissionWithKeys(aid,sid,assignment.problems);
     const after=sub?.autoResults?.map(r=>r.state).join(',');
     const director=renderDirectorAnswerReview(assignment,sid);
-    return {guided,before,saved,after,question:html.includes('풀이과정과 함께 질문게시판에 올려주세요'),director:director.includes('모름')};
+    return {guided,before,saved,after,question:questionSaved&&html.includes('질문게시판 등록 완료'),director:director.includes('모름')};
   });
   check('학생 모름 선택·질문 안내·원본 답지 보존·원장 채점 후 별도 상태 유지',unknownFlow.guided&&unknownFlow.before==='unknown,grading,unknown'&&unknownFlow.saved==='모름,5,모름'&&unknownFlow.after==='unknown,correct,unknown'&&unknownFlow.question&&unknownFlow.director,JSON.stringify(unknownFlow));
   const snapshots=await page.evaluate(async () => {
