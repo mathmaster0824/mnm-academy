@@ -269,6 +269,8 @@ async function main(){
     await fileRow(wrongName).getByText(/정답 PDF에서 추가/).waitFor();
     await fileRow(newName).getByLabel('판본',{exact:true}).selectOption('new');
     await fileRow(newName).getByLabel('새 판본명').fill('2026 1판');
+    assert.equal(await fileRow(newName).getByLabel('출판사').isVisible(),false,'optional metadata starts collapsed');
+    await fileRow(newName).getByText('추가 정보 (선택 사항)',{exact:true}).click();
     await fileRow(newName).getByLabel('출판사').fill('새 판본 출판사');
     assert.equal(posted.length,2,'파일 선택과 연결 미리보기에서는 원본 작업을 생성하지 않는다');
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),'모바일 화면에 가로 넘침이 없어야 한다');
