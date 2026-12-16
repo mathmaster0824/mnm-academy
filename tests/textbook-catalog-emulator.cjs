@@ -9,12 +9,34 @@ const {initializeTestEnvironment,assertFails} = require('@firebase/rules-unit-te
 const host='127.0.0.1', port=Number(process.env.MNM_FIRESTORE_PORT||19483);
 const origin=`http://${host}:${port}`, projectId='demo-mnm-textbook-catalog';
 const root=path.resolve(__dirname,'..'), sdk=path.dirname(require.resolve('firebase/package.json'));
+const pdfSdk=path.dirname(require.resolve('pdfjs-dist/package.json'));
 const owner='catalog-test-director', bookId='existing-book-unchanged', olderId='different-edition', highId='high-subject-edition';
 const courseId='curriculum-course-id', highCourseId='custom-high-subject-id';
 const book={courseId,title:'검증 익힘책',grade:'중2',semester:'1학기',publisher:'검증출판',curriculum:'2022 개정',edition:'2026 판',dailyPages:7,stages:[{name:'A',dailyPages:4}]};
 const studentPdf={name:'검증-학생용.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7\nstudent edition fixture')};
 const teacherPdf={name:'검증-교사용.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7\nteacher edition fixture')};
 const title='검증 익힘책';
+
+function sharedAnswerFixture(){
+  const documents=[['개념북 정답표','1. ③','2. 12'],['익힘북 정답표','1. ⑤','2. 17','3. 9'],['정답표','3. 10']];
+  const objects=['<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Count 3 /Kids [5 0 R 7 0 R 9 0 R] >>',
+    '<< /Type /Font /Subtype /Type0 /BaseFont /HYSMyeongJo-Medium /Encoding /UniKS-UCS2-H /DescendantFonts [4 0 R] >>',
+    '<< /Type /Font /Subtype /CIDFontType2 /BaseFont /HYSMyeongJo-Medium /CIDSystemInfo << /Registry (Adobe) /Ordering (Korea1) /Supplement 1 >> /DW 1000 /FontDescriptor << /Type /FontDescriptor /FontName /HYSMyeongJo-Medium /FontBBox [0 -148 1001 880] /Ascent 752 /Descent -271 /Flags 6 /ItalicAngle 0 /StemV 58 >> >>'];
+  documents.forEach((lines,i)=>{
+    const text=lines.map((line,j)=>{
+      const encoded=Buffer.from(line,'utf16le').swap16().toString('hex');
+      return `BT /F1 16 Tf 44 ${770-45*j} Td <${encoded}> Tj ET`;
+    }).join('\n');
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents ${6+i*2} 0 R >>`,
+      `<< /Length ${text.length} >>\nstream\n${text}\nendstream`);
+  });
+  let pdf='%PDF-1.7\n';
+  const offsets=objects.map((object,i)=>{const offset=pdf.length;pdf+=`${i+1} 0 obj\n${object}\nendobj\n`;return offset;});
+  return Buffer.from(pdf+`xref\n0 ${objects.length+1}\n0000000000 65535 f \n`+
+    offsets.map(offset=>String(offset).padStart(10,'0')+' 00000 n \n').join('')+
+    `trailer\n<< /Root 1 0 R /Size ${objects.length+1} >>\nstartxref\n${pdf.length}\n%%EOF\n`);
+}
 
 async function main(){
   const rules=(await readFile(path.join(root,'firestore.rules'),'utf8')).replace(/request\.auth\.uid == '[^']+'/,`request.auth.uid == '${owner}'`);
@@ -63,6 +85,10 @@ async function main(){
         const body=name==='firebase-auth-compat.js'?`firebase.auth=()=>({onAuthStateChanged:()=>{},currentUser:{uid:'${owner}',getIdToken:async()=> 'test-token'}});`:await readFile(path.join(sdk,name));
         return route.fulfill({contentType:'application/javascript',body});
       }
+      if(url.hostname==='cdnjs.cloudflare.com'&&/^pdf\.(worker\.)?min\.mjs$/.test(name))
+        return route.fulfill({contentType:'application/javascript',headers:{'access-control-allow-origin':'*'},body:await readFile(path.join(pdfSdk,'build',name))});
+      if(url.hostname==='cdn.jsdelivr.net'&&name.endsWith('.bcmap'))
+        return route.fulfill({contentType:'application/octet-stream',headers:{'access-control-allow-origin':'*'},body:await readFile(path.join(pdfSdk,'cmaps',name))});
       if(url.hostname==='mnm-photo-api.jihagondu.workers.dev'){
         const headers={'access-control-allow-origin':origin,'access-control-allow-headers':'authorization,x-mnm-role,content-type','access-control-allow-methods':'GET,POST,OPTIONS'};
         const json=data=>route.fulfill({headers,json:{ok:true,...data}});
@@ -93,9 +119,14 @@ async function main(){
           return json({job});
         }
         if(action==='archive-original'){
-          Object.assign(job,{status:job.assetKind==='problems'?'stored':'archived',pageCount:2,sourceUploaded:true});
+          Object.assign(job,{status:job.assetKind==='problems'?'stored':'archived',pageCount:job.fileName.includes('통합해설')?null:2,sourceUploaded:true});
           return json({job});
         }
+        if(action==='source-pages'){
+          job.pageCount=req.postDataJSON().pageCount;
+          return json({job});
+        }
+        if(action==='source'&&req.method()==='GET')return route.fulfill({headers,contentType:'application/pdf',body:uploads.get(id)});
         if(action==='original-status')return json({stored:job.sourceUploaded});
         if(action==='resume')return json({job,sourceMeta:job.sourceMeta});
         return json({job});
@@ -222,6 +253,8 @@ async function main(){
         conflict:pdfBatchCommonFields({edition:'2022 개정',publisher:'출판사'},{edition:'2015 개정',publisher:''})
       };
     });
+    assert.equal(await page.evaluate(()=>pdfKnownPublisher('디딤돌 개념북')),'디딤돌');
+    assert.equal(await page.evaluate(()=>pdfKnownPublisher('디딤돌 쎈')),'');
     assert.equal(inferred.revision.edition,'2022 개정');
     assert.equal(inferred.print.edition,'2026 1판');
     assert.deepEqual(inferred.ambiguous,{});
@@ -251,6 +284,14 @@ async function main(){
     for(const file of localFiles)await writeFile(path.join(fixtures,file.name),file.buffer);
     await batch.getByLabel('학생용 PDF 여러 파일 선택').setInputFiles(path.join(fixtures,unmarkedName));
     await fileRow(unmarkedName).getByText(/학생용 원본인지 확인/).waitFor();
+    const allStudent=batch.locator('[data-confirm-student]');
+    await allStudent.check();
+    assert.equal(await fileRow(unmarkedName).locator('[name=pdfStudent]').isChecked(),true);
+    assert.equal(await fileRow(unmarkedName).locator('[data-pickers]').isVisible(),false);
+    await batch.locator('[data-exceptions-only]').uncheck();
+    assert.equal(await fileRow(unmarkedName).locator('[data-pickers]').isVisible(),true);
+    await batch.locator('[data-exceptions-only]').check();
+    await allStudent.uncheck();
     await batch.getByRole('button',{name:'확인한 PDF 원본 등록'}).click();
     await batch.getByRole('status').getByText('학생용 문제 원본 확인을 체크해 주세요.').waitFor();
     assert.equal(await fileRow(unmarkedName).getByLabel('판본',{exact:true}).inputValue(),bookId);
@@ -269,6 +310,8 @@ async function main(){
     await fileRow(wrongName).getByText(/정답 PDF에서 추가/).waitFor();
     await fileRow(newName).getByLabel('판본',{exact:true}).selectOption('new');
     await fileRow(newName).getByLabel('새 판본명').fill('2026 1판');
+    assert.equal(await fileRow(newName).getByLabel('출판사').isVisible(),false,'optional metadata starts collapsed');
+    await fileRow(newName).getByText('추가 정보 (선택 사항)',{exact:true}).click();
     await fileRow(newName).getByLabel('출판사').fill('새 판본 출판사');
     assert.equal(posted.length,2,'파일 선택과 연결 미리보기에서는 원본 작업을 생성하지 않는다');
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),'모바일 화면에 가로 넘침이 없어야 한다');
@@ -318,8 +361,82 @@ async function main(){
     for(const [id,expected] of Object.entries(retained))assert.deepEqual((await admin.doc(id).get()).data(),expected);
     assert.deepEqual(errors,[]);
     console.log('PASS 390px 모바일 다중 선택, 기존 교재 판본 미리보기와 신규 판본, 역할·중복·미확정 차단, 16MB 분할 중단·실패 파일만 재개, AI 호출 없음');
+
+    const concept='didimdol-concept-edition', workbook='didimdol-workbook-edition';
+    const question=(id,no,extra={})=>({sourceId:id,problemNo:no,printedProblemNo:no,idSource:'printed-number',
+      status:'review',answer:'',page:1,...extra});
+    const retainedDraft=question('didimdol-concept-questions','02',{answer:'기존 정답',status:'saved',canonicalProblemId:'older-canonical'});
+    await Promise.all(Object.entries({
+      ['textbooks/'+concept]:{...book,title:'디딤돌 개념북'},
+      ['textbooks/'+workbook]:{...book,title:'디딤돌 익힘북'},
+      'problemSources/didimdol-concept-questions':{textbookId:concept,assetKind:'problems',fileName:'개념북 문제.pdf',sourceUploaded:true,pageCount:4},
+      'problemSources/didimdol-workbook-questions':{textbookId:workbook,assetKind:'problems',fileName:'익힘북 문제.pdf',sourceUploaded:true,pageCount:4},
+      'problemDrafts/concept-01':question('didimdol-concept-questions','01'),
+      'problemDrafts/concept-approved':retainedDraft,
+      'problemDrafts/workbook-01':question('didimdol-workbook-questions','01'),
+      'problemDrafts/workbook-03':question('didimdol-workbook-questions','03'),
+    }).map(([id,row])=>admin.doc(id).set(row)));
+    await page.getByRole('button',{name:'새로고침',exact:true}).click();
+    const card=label=>page.locator('.textbook-card').filter({has:page.getByText(label,{exact:true})});
+    await card('디딤돌 개념북').click();
+    await page.getByRole('button',{name:'통합 정답해설지 연결',exact:true}).click();
+    const shared=page.locator('#textbookSharedAnswer');
+    const combined={name:'디딤돌 통합해설 시험.pdf',mimeType:'application/pdf',buffer:sharedAnswerFixture()};
+    const initialRequests=posted.length;
+    await shared.getByLabel('새 통합 해설 PDF').setInputFiles(combined);
+    await shared.getByText(/제목 후보 개념북 1쪽, 익힘북 2쪽/).waitFor();
+    const scopes=shared.getByLabel('연결할 교재 판본',{exact:true});
+    assert.equal(await scopes.nth(0).inputValue(),concept);
+    assert.equal(await scopes.nth(1).inputValue(),workbook);
+    assert.equal(posted.length,initialRequests);
+    await shared.getByLabel('PDF 시작 쪽',{exact:true}).nth(1).fill('1');
+    await shared.getByLabel('판본과 PDF 범위를 확인했습니다').check();
+    await shared.getByRole('button',{name:'원본과 연결 저장'}).click();
+    await shared.getByRole('status').getByText(/범위가 일치/).waitFor();
+    assert.equal(posted.length,initialRequests);
+    await shared.getByLabel('PDF 시작 쪽',{exact:true}).nth(1).fill('2');
+    await shared.getByLabel('판본과 PDF 범위를 확인했습니다').check();
+    await shared.getByRole('button',{name:'원본과 연결 저장'}).click();
+    await shared.getByRole('status').getByText('통합 해설 원본 1개 · 구간 2개 연결 완료').waitFor();
+    await shared.getByRole('button',{name:'닫기'}).click();
+    assert.equal(posted.length,initialRequests+1);
+    const originalHash=createHash('sha256').update(combined.buffer).digest('hex');
+    const original=await admin.collection('problemSources').where('fileHash','==',originalHash).get();
+    assert.equal(original.size,1);
+    assert.deepEqual(original.docs[0].data().sharedAnswer.bindings.map(item=>[item.bookId,item.start,item.end]),[[concept,1,1],[workbook,2,3]]);
+    const denied=env.authenticatedContext('not-director').firestore();
+    await assertFails(denied.doc('problemSources/'+original.docs[0].id).get());
+    for(const [label,answer,id] of [['디딤돌 개념북','③','concept-01'],['디딤돌 익힘북','⑤','workbook-01']]){
+      await card(label).click();
+      await page.getByRole('button',{name:'정답 대조',exact:true}).click();
+      await shared.getByRole('button',{name:'문항 번호 대조'}).click();
+      const choice=shared.getByLabel(new RegExp('문제 01 .*'+answer));
+      await choice.check();
+      assert.equal(await shared.getByLabel(new RegExp('문제 01 .*'+(answer==='③'?'⑤':'③'))).count(),0);
+      if(id==='workbook-01')await shared.getByText(/확인 필요 1건/).waitFor();
+      await shared.getByRole('button',{name:'선택한 정답을 검수 초안에 반영'}).click();
+      await shared.getByRole('status').getByText(/검수 초안 1개/).waitFor();
+      await shared.getByRole('button',{name:'닫기'}).click();
+      const stored=(await admin.doc('problemDrafts/'+id).get()).data();
+      assert.equal(stored.answer,answer);
+      assert.equal(stored.sharedAnswerRef.sourceId,original.docs[0].id);
+      assert.equal(stored.status,'review');
+    }
+    assert.deepEqual((await admin.doc('problemDrafts/concept-approved').get()).data(),retainedDraft);
+    assert.equal((await admin.doc('problemDrafts/workbook-03').get()).data().answer,'');
+    await page.getByRole('button',{name:'통합 정답해설지 연결',exact:true}).click();
+    await shared.getByLabel('새 통합 해설 PDF').setInputFiles({...combined,name:'디딤돌 통합해설 원본 복사.pdf'});
+    await shared.getByRole('status').getByText('기존 비공개 해설 원본을 사용합니다.').waitFor();
+    await shared.getByLabel('판본과 PDF 범위를 확인했습니다').check();
+    await shared.getByRole('button',{name:'원본과 연결 저장'}).click();
+    await shared.getByRole('status').getByText('통합 해설 원본 1개 · 구간 2개 연결 완료').waitFor();
+    assert.equal(posted.length,initialRequests+1);
+    assert.equal(requests.filter(([verb,endpoint])=>verb==='GET'&&endpoint.endsWith('/source')).length,0,'parsed PDF is reused in this session');
+    assert.ok(requests.every(([,endpoint])=>!/(?:\/analyze-problem|\/segment-problem-page|\/pages\/|\/start$)/.test(endpoint)));
+    assert.deepEqual(errors,[]);
+    console.log('PASS 통합 해설 PDF 1건·2판본 연결, 같은 01번 분리, 반복 번호와 승인 정답 보호, 중복 원본 및 분석 재사용, 학생 접근 차단');
   }catch(error){
-    if(page)console.error(await page.locator('#mainArea').innerText().catch(()=>''));
+    if(page)console.error(await page.locator('#mainArea').innerText().catch(()=>''),await page.locator('dialog[open]').allTextContents().catch(()=>[]));
     throw error;
   }finally{
     await browser?.close();
