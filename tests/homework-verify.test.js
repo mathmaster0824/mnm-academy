@@ -349,6 +349,17 @@ const LESSON = '2026-10-14', MON = '2026-10-12', TUE = '2026-10-13';
     return {rejectedEmptyPrint,timerPrompted,timerBackPreserved,timerAttached:homeworkTimerState(saved)==='attached'&&saved?.homeworkTimerException==='',normal:saved?.status==='제출완료'&&saved?.homeworkPracticeException===''&&homeworkPracticeState(saved)==='attached',listed:html.includes('풀이과정 첨부')&&html.includes('과거 날짜 조회')===false&&html.includes('풀이과정 제출 현황')};
   });
   check('빈 프린트 과제 제출 차단, 풀이 사진이 있으면 바로 제출하고 원장 전체 목록 분류에 표시',practiceFlow.rejectedEmptyPrint&&practiceFlow.normal&&practiceFlow.listed&&practiceFlow.timerPrompted&&practiceFlow.timerBackPreserved&&practiceFlow.timerAttached,JSON.stringify(practiceFlow));
+  const quality=await page.evaluate(async()=>{
+    const dates=['2026-12-14','2026-12-15'];
+    const good={status:'제출완료',submittedAt:'2026-12-14T10:00:00Z',hwPhotos:['hw'],practicePhotos:['p'],timerPhotos:['t']};
+    const evidence=(a,b)=>homeworkScoreEvidence(dates,d=>d===dates[0]?a:b,'stu_old');
+    const full=evidence(good,good);
+    const missing=evidence({...good,practicePhotos:[],timerPhotos:[]},{...good,practicePhotos:[],timerPhotos:[]});
+    const print=evidence({...good,practicePhotos:[],homeworkPracticeException:'print'},good);
+    const incomplete=evidence(good,null);
+    return {normal:calculateHomeworkQuality(full,1,null).total,excellent:calculateHomeworkQuality(full,2,null).total,missing:calculateHomeworkQuality(missing,1,null).total,print:print.base,incomplete:incomplete.base,manual:calculateHomeworkQuality(incomplete,-2,5).total,zero:homeworkQualityDisplay({homeworkQualityScore:calculateHomeworkQuality(full,-8,null)}),legacy:homeworkQualityDisplay({homeworkCompletionLevel:'상'})};
+  });
+  check('10점제: 정상9·우수10·각 누락 -1(수업당 1회)·프린트 예외·미확인 수동 기본점수·기존 등급 보존',quality.normal===9&&quality.excellent===10&&quality.missing===7&&quality.print===8&&quality.incomplete===null&&quality.manual===3&&quality.zero==='0/10점'&&quality.legacy==='상',JSON.stringify(quality));
   const snapshots=await page.evaluate(async () => {
     session={mode:'director'};
     const student=db.students[0], date='2026-12-12', classId='cls_old';
