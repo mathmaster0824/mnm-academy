@@ -62,6 +62,7 @@
           made.push({id:'t_'+sha.slice(0,16),state:'handoff',name:f.name});continue;
         }
         const ex=await this._job(id);
+        if(ex&&ex.state==='error'&&!ex.pdfKey){await this._patch(id,{state:'queued',lease:null,message:'다시 첨부되어 재시도'});made.push({id,state:'queued',name:f.name,file:f,revived:true});continue}
         if(ex){made.push({id,state:ex.state,name:f.name,existing:true});continue}
         await this.db.set('officeJobs',id,{id,name:f.name,size:f.size||0,sha256:sha,title:bookTitleFromName(f.name),staff:a.staff,staffName:a.staffName,task:a.task,
           state:'queued',phase:'접수',progress:{done:0,total:0},pdfKey:'',pdfStored:false,aiCalls:0,errors:[],createdAt:this.now(),updatedAt:this.now(),runner:'browser'});

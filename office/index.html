@@ -28,7 +28,7 @@ details{margin-top:6px}summary{cursor:pointer;color:var(--muted);font-size:13px}
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore-compat.js"></script>
 <script src="../textbook-extract-rules.js?v=20261216-office"></script><script src="../textbook-text-pdf.js?v=20261216-office"></script><script src="../textbook-batch-pipeline.js?v=20261216-office"></script>
-<script src="../textbook-pdfjs-extract.js?v=20261216-office"></script><script src="office-engine.js?v=20261216-office"></script><script src="office-core.js?v=20261216-office"></script>
+<script src="../textbook-pdfjs-extract.js?v=20261216-office"></script><script src="office-storage.js?v=20261216-big"></script><script src="office-engine.js?v=20261216-office"></script><script src="office-core.js?v=20261216-office"></script>
 <script type="module">
 // ── 수학훈련소와 같은 Firebase 프로젝트·같은 원장 로그인·같은 Worker 를 쓴다(새 서버·새 키·새 비용 없음) ──
 const firebaseConfig={apiKey:"AIzaSyA4Uf5jRBd5K9CKU-W4l0Rk5KvQDp-Rq2M",authDomain:"math-master-6a888.firebaseapp.com",projectId:"math-master-6a888",storageBucket:"math-master-6a888.firebasestorage.app",messagingSenderId:"943375843047",appId:"1:943375843047:web:116ce75ba8d15cb126ec42"};
@@ -44,20 +44,14 @@ const db={
   async claim(c,id,owner,ttl){const ref=fsdb.collection(c).doc(id);return fsdb.runTransaction(async t=>{const s=await t.get(ref);if(!s.exists)return false;const l=s.data().lease;if(l&&l.owner!==owner&&l.until>Date.now())return false;t.update(ref,{lease:{owner,until:Date.now()+ttl}});return true})}
 };
 async function token(){const u=fauth.currentUser;if(!u)throw new Error('로그인이 필요합니다');return u.getIdToken()}
-const storage={
-  async putPdf(file){const f=new FormData();f.append('file',new Blob([file.data],{type:'application/pdf'}),file.name||'book.pdf');f.append('kind','office-pdf');f.append('category','office-pdf');f.append('studentId','office');
-    const r=await fetch(API+'/upload',{method:'POST',headers:{Authorization:'Bearer '+await token(),'X-MNM-Role':'director'},body:f}),o=await r.json().catch(()=>({}));if(!r.ok||!o.key)throw new Error(o.error||('원본 보관 '+r.status));return {key:o.key}},
-  async getPdf(key){const r=await fetch(API+'/photo?key='+encodeURIComponent(key));if(!r.ok)throw new Error('보관된 원본을 읽지 못함 '+r.status);return new Uint8Array(await r.arrayBuffer())},
-  async putCrop(blob,m){const f=new FormData();f.append('file',blob,'p'+m.no+'.jpg');f.append('kind','problem-crop');f.append('category','problem-crop');f.append('studentId','problem-bank');
-    const r=await fetch(API+'/upload',{method:'POST',headers:{Authorization:'Bearer '+await token(),'X-MNM-Role':'director'},body:f}),o=await r.json().catch(()=>({}));if(!r.ok||!o.key)throw new Error(o.error||('문제 이미지 저장 '+r.status));return {key:o.key,url:API+'/photo?key='+encodeURIComponent(o.key)}}
-};
+let storage=null;function makeStore(){return MnmOfficeStorage.makeStorage({api:API,token,pageCount:async data=>{const p=await loadPdfJs();const d=await p.getDocument({data:data.slice(),verbosity:0}).promise;const n=d.numPages;await d.destroy();return n}})}
 const hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
 let pdfjs=null;async function loadPdfJs(){if(pdfjs)return pdfjs;const m=await import('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.min.mjs');m.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.worker.min.mjs';return pdfjs=m}
 let office=null,engine=null,view={tab:'desk',chat:[{me:0,t:'원장님, PDF 교재를 여기에 끌어다 놓거나 [파일 선택]으로 여러 권을 한꺼번에 첨부하세요. 중복·스캔·검수 대상은 제가 나눠서 처리하고, 결과는 이 화면에 보고합니다.'}],busy:new Set(),prog:{},data:null,resume:null,msg:''};
 const files=new Map(); // 이번 접속에서 첨부한 원본(jobId → file)
 async function ensureOffice(){if(office)return office;const p=await loadPdfJs();
   engine=MnmOfficeEngine.makeEngine({pdfjs:p,canvasFor:()=>(w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;return c},toBlob:c=>new Promise(r=>c.toBlob(r,'image/jpeg',0.85)),sha256:async b=>hex(await crypto.subtle.digest('SHA-256',b))});
-  office=new MnmOffice.Office({db,storage,engine,owner:'tab-'+Math.random().toString(36).slice(2,8)});return office}
+  storage=makeStore();office=new MnmOffice.Office({db,storage,engine,owner:'tab-'+Math.random().toString(36).slice(2,8)});return office}
 let wake=null;async function keepAwake(on){try{if(on&&navigator.wakeLock&&!wake){wake=await navigator.wakeLock.request('screen');wake.addEventListener('release',()=>{wake=null})}else if(!on&&wake){await wake.release();wake=null}}catch(_){}}
 async function refresh(){view.data=await office.report();render()}
 async function runJob(id,opt){
