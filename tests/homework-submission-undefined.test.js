@@ -52,14 +52,14 @@ const check = (name, ok, detail='') => {
         return col;
       };
 
-      currentSubState._draftSub={time:undefined,hwPhotos:[],practicePhotos:[],timerPhotos:[],memo:'새 숙제'};
+      currentSubState._draftSub={time:undefined,hwPhotos:[],practicePhotos:[{storageKey:'fake/practice.jpg'}],timerPhotos:[],memo:'새 숙제'};
       await submitHomework(sid,date);
       const first=window.__store.submissions[key];
       const firstSuccess=!!first && first.status==='제출완료' && !Object.prototype.hasOwnProperty.call(first,'time') && first.memo==='새 숙제';
 
       // 사진이 포함된 재제출에서도 예전 임시 time: undefined는 저장 문서로 넘어가면 안 된다.
       currentSubState._draftSubKey=key;
-      currentSubState._draftSub={time:undefined,hwPhotos:[{storageKey:'fake/hw.jpg'}],practicePhotos:[],timerPhotos:[{storageKey:'fake/timer.jpg'}],memo:'사진 포함'};
+      currentSubState._draftSub={time:undefined,hwPhotos:[{storageKey:'fake/hw.jpg'}],practicePhotos:[{storageKey:'fake/practice.jpg'}],timerPhotos:[{storageKey:'fake/timer.jpg'}],memo:'사진 포함'};
       await submitHomework(sid,date);
       const second=window.__store.submissions[key];
       const resubmitSuccess=!!second && second.memo==='사진 포함' && !Object.prototype.hasOwnProperty.call(second,'time') &&
@@ -76,7 +76,7 @@ const check = (name, ok, detail='') => {
         };return doc;};return col;
       };
       currentSubState._draftSubKey=key;
-      currentSubState._draftSub={time:undefined,hwPhotos:[{storageKey:'fake/kept.jpg'}],practicePhotos:[],timerPhotos:[],memo:'재시도'};
+      currentSubState._draftSub={time:undefined,hwPhotos:[{storageKey:'fake/kept.jpg'}],practicePhotos:[{storageKey:'fake/practice.jpg'}],timerPhotos:[],memo:'재시도'};
       saveDraftLocal(sid,date);
       await submitHomework(sid,date);
       const retainedAfterFailure=currentSubState._draftSub?.hwPhotos?.[0]?.storageKey==='fake/kept.jpg' && loadDraftLocal(sid,date)?.hwPhotos?.[0]?.storageKey==='fake/kept.jpg';

@@ -321,6 +321,25 @@ const LESSON = '2026-10-14', MON = '2026-10-12', TUE = '2026-10-13';
 
   check('풀이 누락 경고에서 돌아가기 시 저장 안 함·사진 유지, 프린트 선택 시 예외 기록, 분류 4종 구분',older.prompted&&older.canceled&&older.classified&&older.exception==='print',JSON.stringify(older));
 
+  const practiceFlow=await page.evaluate(async () => {
+    const date='2026-12-14',sid='stu_old',key=sid+'_'+date;
+    session={mode:'student',studentId:sid};
+    currentSubState={_draftSubKey:key,_draftSub:{hwPhotos:[],practicePhotos:[],timerPhotos:[],memo:''}};
+    await submitHomework(sid,date);
+    const dialog=document.getElementById('homeworkPracticeDialog');
+    dialog.querySelector('[data-print]').click();
+    await new Promise(r=>setTimeout(r,20));
+    const rejectedEmptyPrint=!window.__store.submissions[key]&&!!currentSubState._draftSub;
+    currentSubState._draftSub.hwPhotos=['homework.jpg'];
+    currentSubState._draftSub.practicePhotos=['practice.jpg'];
+    await submitHomework(sid,date);
+    const saved=window.__store.submissions[key];
+    session={mode:'director'};
+    currentSubState={};
+    const html=renderHomeworkReview();
+    return {rejectedEmptyPrint,normal:saved?.status==='제출완료'&&saved?.homeworkPracticeException===''&&homeworkPracticeState(saved)==='attached',listed:html.includes('풀이과정 첨부')&&html.includes('과거 날짜 조회')===false&&html.includes('풀이과정 제출 현황')};
+  });
+  check('빈 프린트 과제 제출 차단, 풀이 사진이 있으면 바로 제출하고 원장 전체 목록 분류에 표시',practiceFlow.rejectedEmptyPrint&&practiceFlow.normal&&practiceFlow.listed,JSON.stringify(practiceFlow));
   const snapshots=await page.evaluate(async () => {
     session={mode:'director'};
     const student=db.students[0], date='2026-12-12', classId='cls_old';
