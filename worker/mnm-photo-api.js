@@ -111,7 +111,41 @@ function isModelLicenseError(err) {
   return /5016|prompt[\s\S]*agree|license|acceptable use policy/i.test(msg);
 }
 
+// ---------- AI 실행 정책: OFF(기본) / FREE_ONLY / APPROVED ----------
+// OFF: 모든 Workers AI 호출 차단. FREE_ONLY: 무료 한도 확인(AI_FREE_VERIFIED=true)과 일일 호출 상한(AI_FREE_DAILY_CALLS)이
+// 모두 설정되고 R2 계수가 상한 안일 때만 허용. 확인할 수 없으면 차단. APPROVED: 원장 승인 만료일(AI_APPROVED_UNTIL, YYYY-MM-DD) 전까지만 허용.
+function aiPolicyMode(env) {
+  const m = String(env?.AI_POLICY || "OFF").trim().toUpperCase();
+  return m === "FREE_ONLY" || m === "APPROVED" ? m : "OFF";
+}
+function aiDayKey(now = new Date()) { return new Date(now.getTime() + 9 * 3600e3).toISOString().slice(0, 10); }
+async function aiUsageRead(env, day) {
+  try { const o = await env.PHOTOS.get(`ai-usage/${day}.json`); return o ? await o.json() : { day, calls: 0, blocked: 0 }; }
+  catch (_) { return { day, calls: 0, blocked: 0, unreadable: true }; }
+}
+async function aiUsageWrite(env, u) { try { await env.PHOTOS.put(`ai-usage/${u.day}.json`, JSON.stringify(u), { httpMetadata: { contentType: "application/json" } }); } catch (_) {} }
+async function aiGate(env) {
+  const mode = aiPolicyMode(env), day = aiDayKey();
+  const deny = async (reason) => {
+    const u = await aiUsageRead(env, day); u.blocked = (u.blocked || 0) + 1; await aiUsageWrite(env, u);
+    const e = new Error(`AI 사용이 차단되었습니다(정책 ${mode}): ${reason}`); e.code = "AI_POLICY_BLOCKED"; throw e;
+  };
+  if (!env?.AI) return deny("AI 바인딩 없음");
+  if (mode === "OFF") return deny("기본값 OFF — 원장 승인 후에만 켤 수 있습니다");
+  const u = await aiUsageRead(env, day);
+  if (u.unreadable) return deny("호출 계수를 읽을 수 없어 자동 중단");
+  if (mode === "FREE_ONLY") {
+    const cap = Number(env.AI_FREE_DAILY_CALLS);
+    if (String(env.AI_FREE_VERIFIED) !== "true" || !Number.isFinite(cap) || cap <= 0) return deny("무료 한도를 확인할 수 없어 자동 중단");
+    if ((u.calls || 0) >= cap) return deny("오늘 무료 호출 상한 도달");
+  } else {
+    const until = String(env.AI_APPROVED_UNTIL || "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(until) || day > until) return deny("원장 승인 기간이 없거나 만료");
+  }
+  u.calls = (u.calls || 0) + 1; await aiUsageWrite(env, u);
+}
 async function runAnalysisModel(env, input) {
+  await aiGate(env);
   try {
     return await env.AI.run(ANALYSIS_MODEL, input);
   } catch (err) {
@@ -326,6 +360,8 @@ export default {
         storage: "R2",
         binding: "PHOTOS",
         ai: Boolean(env.AI),
+        aiPolicy: aiPolicyMode(env),
+        aiUsageToday: await aiUsageRead(env, aiDayKey()),
         aiLicenseAutoRetry: true,
         authRequired: true,
         workerVersion: PDF_JOB_VERSION,

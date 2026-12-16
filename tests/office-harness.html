@@ -1,0 +1,65 @@
+<!doctype html><meta charset="utf-8"><title>office e2e harness</title>
+<script src="/textbook-extract-rules.js"></script><script src="/textbook-text-pdf.js"></script><script src="/textbook-batch-pipeline.js"></script><script src="/textbook-pdfjs-extract.js"></script>
+<script src="/office/office-engine.js"></script><script src="/office/office-core.js"></script>
+<script type="module">
+// 실제 브라우저(Chrome)에서 같은 모듈로 통합 시험을 돈다. 저장소는 메모리, 보관소(R2)는 Map — 운영 데이터 접근 없음.
+const pdfjs=await import('/pdfjs/pdf.min.mjs');pdfjs.GlobalWorkerOptions.workerSrc='/pdfjs/pdf.worker.min.mjs';
+const T=MnmTextbookTextPdf,{Office}=MnmOffice,{makeEngine}=MnmOfficeEngine;
+function memdb(){const s={};const col=c=>s[c]||(s[c]=new Map());const cp=v=>JSON.parse(JSON.stringify(v));
+  return {s,async get(c,id){const v=col(c).get(id);return v?cp(v):null},async set(c,id,d,o){const p=col(c).get(id);col(c).set(id,o&&o.merge&&p?Object.assign({},p,cp(d)):cp(d))},
+    async update(c,id,d){const p=col(c).get(id);if(!p)throw new Error('no doc');col(c).set(id,Object.assign({},p,cp(d)))},async list(c){return [...col(c).values()].map(cp)},
+    async claim(c,id,owner,ttl){const p=col(c).get(id);if(!p)return false;const l=p.lease;if(l&&l.owner!==owner&&l.until>Date.now())return false;p.lease={owner,until:Date.now()+ttl};return true}}}
+const hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
+window.runE2E=async function(urls){
+  const out=[],ok=(c,m)=>out.push((c?'PASS ':'FAIL ')+m);const t0=performance.now();
+  const get=async u=>new Uint8Array(await (await fetch(u)).arrayBuffer());
+  const r2=new Map();let up=0;
+  const storage={async putPdf(f){const k='mnm/office/office-pdf/'+crypto.randomUUID()+'.pdf';r2.set(k,f.data.slice());return {key:k}},async getPdf(k){return r2.get(k).slice()},
+    async putCrop(b,m){const k='mnm/problem-bank/problem-crop/'+m.bookId+'-'+m.no+'.jpg';r2.set(k,b.size);up++;return {key:k,url:'/photo?key='+encodeURIComponent(k)}}};
+  const engine=makeEngine({pdfjs,canvasFor:()=>(w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;return c},
+    toBlob:c=>new Promise(r=>c.toBlob(r,'image/jpeg',0.85)),sha256:async b=>hex(await crypto.subtle.digest('SHA-256',b))});
+  const db=memdb(),office=new Office({db,storage,engine,owner:'tabA'});
+  const A={name:'유형만렙 공통수학1 교사용.pdf',type:'application/pdf',data:await get(urls.A)};A.size=A.data.length;
+  let m=await office.intake([A,A,{name:'메모.txt',type:'text/plain',data:new Uint8Array([120]),size:1}]);
+  ok(m.filter(x=>x.state==='queued'&&!x.existing).length===1&&m.filter(x=>x.existing).length===1,'접수: 같은 PDF 재첨부는 같은 작업으로 합침');
+  ok(m.some(x=>x.state==='handoff'),'접수: PDF가 아닌 파일은 인계 대기로 분리');
+  const jobA=m[0].id;
+  let r=await office.run(jobA,A,{stopAfterPages:3});let j=await db.get('officeJobs',jobA);
+  ok(r.state==='error'&&j.progress&&j.progress.pageDone>0,'중단(브라우저 닫힘 모의): 진행 저장 pageDone='+(j.progress&&j.progress.pageDone)+' 등록 '+(j.progress&&j.progress.registered));
+  ok(j.pdfKey&&j.pdfStored,'원본 PDF가 보관소에 저장됨');
+  const before=db.s.problems.size;
+  await db.update('officeJobs',jobA,{lease:null,state:'registering'});
+  const office2=new Office({db,storage,engine,owner:'tabB'});
+  ok((await office2.resumable()).some(x=>x.id===jobA),'재접속: 이어서 실행 대상으로 표시됨');
+  r=await office2.run(jobA,null);j=await db.get('officeJobs',jobA);
+  ok(r.state==='done','이어서 실행 완료 state='+r.state+' '+(r.error||''));
+  ok(db.s.problems.size===1233&&db.s.problemKeys.size===1233,'등록: 문제 '+db.s.problems.size+' · 정답키 '+db.s.problemKeys.size);
+  ok(db.s.problems.size>=before,'이어하기 후 문서가 줄지 않음(고정 ID로 중복 없음)');
+  // 같은 내용의 다른 파일 / 스캔
+  const B={name:'유형만렙 공통수학1 교사용(사본).pdf',type:'application/pdf',data:await get(urls.B)};B.size=B.data.length;
+  m=await office.intake([B]);const rb=await office.run(m[0].id,B);ok(rb.state==='duplicate','내용이 같은 다른 파일 → 중복 자동 제외');
+  if(urls.S){const S={name:'에이급 원리해설 중1-1 스캔본.pdf',type:'application/pdf',data:await get(urls.S)};S.size=S.data.length;m=await office.intake([S]);const rs=await office.run(m[0].id,S);ok(rs.state==='scan','스캔 PDF → 스캔 대기열(전체를 읽지 않고 표본으로 판별)')}
+  ok(db.s.problems.size===1233,'중복·스캔은 문제저장소에 아무것도 쓰지 않음');
+  const probs=[...db.s.problems.values()],keys=new Map([...db.s.problemKeys.values()].map(k=>[k.problemId,k]));
+  const forb=['answer','acceptedAnswers','correctAnswer','solution','explanation','answerText','answerKey'];
+  ok(probs.every(p=>!forb.some(f=>Object.prototype.hasOwnProperty.call(p,f))),'공개 문제에 정답 필드 없음');
+  ok(probs.every(p=>p.cropKey&&p.imageUrl&&keys.has(p.occurrenceId)),'모든 문제에 이미지와 정답키가 있음');
+  const auto=[...keys.values()].filter(k=>k.autoGradeAllowed).length;
+  ok(auto>400&&auto<1233,'자동채점 허용 '+auto+' · 보류 '+(1233-auto));
+  ok([...keys.values()].filter(k=>!k.autoGradeAllowed).every(k=>['unverified','missing'].includes(k.answerVerify)),'보류 문항은 unverified/missing');
+  const mc=probs.filter(p=>p.type==='mc'),mk=mc.map(p=>keys.get(p.occurrenceId));
+  const mcAuto=mk.filter(k=>k.autoGradeAllowed);ok(mc.length>400&&mcAuto.length>400&&mcAuto.every(k=>/^[1-5]$/.test(k.answer)),'객관식 자동채점 정답은 모두 번호(1~5)로 저장: '+mcAuto.length+'/'+mc.length);
+  // Firestore 제약: 배열 안의 배열 금지, undefined 금지, 문서 1MB 미만
+  const bad=[];const walk=(v,path,inArr)=>{if(Array.isArray(v)){if(inArr)bad.push(path+' 배열 안 배열');v.forEach((x,i)=>walk(x,path+'['+i+']',true))}else if(v&&typeof v==='object'){for(const k in v){if(v[k]===undefined)bad.push(path+'.'+k+' undefined');walk(v[k],path+'.'+k,false)}}};
+  let maxKB=0;for(const c in db.s)for(const [id,d] of db.s[c]){walk(d,c+'/'+id,false);maxKB=Math.max(maxKB,Math.round(new Blob([JSON.stringify(d)]).size/1024))}
+  ok(bad.length===0&&maxKB<900,'Firestore 호환: 중첩 배열·undefined 없음, 최대 문서 '+maxKB+'KB '+bad.slice(0,3).join(','));
+  const rep=await office.report();ok(rep.by.done===1&&rep.by.duplicate===1,'원장실 보고 '+JSON.stringify(rep.by));ok(rep.aiCalls===0,'유료 AI 호출 0회');
+  ok(j.errors.length>=1,'오류 이력 보존');ok([...db.s.officeTasks.values()].some(t=>t.kind==='improve'&&t.jobId===jobA),'오류 → 기술 담당 개선 업무 자동 생성');
+  const h=await office.createHandoff({title:'12/22 설명회 안내',brief:'맘카페 글 초안',kind:'홍보마케팅'});await office.saveHandoffResult(h.id,'초안');ok((await db.get('officeTasks',h.id)).status==='결과 수신','AI 인계서·결과 수신 저장');
+  out.push('소요 '+Math.round((performance.now()-t0)/1000)+'초, 이미지 저장 '+up+'개, 메모리 '+(performance.memory?Math.round(performance.memory.usedJSHeapSize/1e6)+'MB(JS)':'n/a'));
+  // 검증용으로 등록 샘플 반환
+  window.__sample={probs:probs.slice(0,3),keys:[...keys.values()].slice(0,2)};
+  return out;
+};
+window.__ready=true;
+</script>
