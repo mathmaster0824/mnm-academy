@@ -27,3 +27,12 @@ test('rule store reuses only matching structure, not by title',()=>{
   assert.equal(s.save(fa,{x:2}).version,2);
 });
 test('error record never counts an AI call',()=>{assert.equal(X.errorRecord('boundary',{page:3,note:'x'}).aiCalls,0)});
+
+test('regions: two columns, side-by-side numbers on one row are split horizontally',()=>{
+  const nums=[{no:1,x:.1,y:.1},{no:2,x:.3,y:.1},{no:3,x:.1,y:.4},{no:4,x:.6,y:.1}];
+  const r=X.buildProblemRegions(nums);const g=n=>r.find(p=>p.problemNo===String(n));
+  assert.ok(g(1).right<=g(2).left+0.05&&g(1).right>.1);assert.ok(g(1).bottom<=g(3).top+0.01&&g(2).bottom>g(2).top);
+  assert.ok(g(4).left>=.5);assert.equal(g(3).bottom,0.955);
+  const m=X.matchBlueToProblems([{left:.12,top:.12,right:.2,bottom:.14},{left:.32,top:.12,right:.4,bottom:.14}],r);
+  assert.equal(m.matches.find(x=>x.problemNo==='1').status,'matched');assert.equal(m.matches.find(x=>x.problemNo==='2').status,'matched');
+});

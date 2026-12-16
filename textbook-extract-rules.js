@@ -36,6 +36,25 @@
     // 정답이 한 개도 안 잡힌 문항 = 확정하지 않고 '정답 미확인'으로 남긴다
     return {matches:res.map(r=>({problemNo:r.problemNo,answerBoxes:r.blue,status:r.blue.length?'matched':'unmatched'})),orphans};
   }
+  // 문항 번호 위치(정규화 좌표)로 문항 영역 만들기. 단(column) 경계는 colSplits(0~1, 예: [0.5])로 주고,
+  // 같은 줄(세로 위치가 비슷한)에 번호가 여러 개면 가로로 나눈다(예: 행렬 문제 1115·1116처럼 한 줄 2~3개).
+  function buildProblemRegions(numbers,opt){
+    const o=Object.assign({colSplits:[0.5],rowTol:0.008,topPad:0.004,bottom:0.955},opt||{});
+    const edges=[0].concat(o.colSplits,[1]),out=[];
+    for(let c=0;c<edges.length-1;c++){
+      const cl=edges[c],cr=edges[c+1];
+      const L=numbers.filter(n=>n.x>=cl&&n.x<cr).sort((a,b)=>a.y-b.y||a.x-b.x);
+      const rows=[];for(const n of L){const r=rows[rows.length-1];if(r&&Math.abs(n.y-r[0].y)<=o.rowTol)r.push(n);else rows.push([n])}
+      rows.forEach((row,ri)=>{
+        const top=Math.max(0,row[0].y-o.topPad),bot=ri+1<rows.length?rows[ri+1][0].y-o.topPad:o.bottom;
+        row.sort((a,b)=>a.x-b.x).forEach((n,k)=>{
+          const left=k===0?cl:n.x-0.01,right=k+1<row.length?row[k+1].x-0.01:cr; // 정답은 번호의 오른쪽에 놓이므로 다음 번호 직전까지를 이 문항으로 본다
+          out.push({problemNo:String(n.no),left,right,top,bottom:bot});
+        });
+      });
+    }
+    return out;
+  }
   // 편집 구조 지문: 쪽 비율, 단 수, 번호 모양, 정답표 유무, 파란 글자 비율 구간
   function structureFingerprint(f){
     const ar=f.pageW&&f.pageH?Math.round(f.pageW/f.pageH*100)/100:0;
@@ -65,6 +84,6 @@
   }
   // 오류 기록: AI 재분석 대신 유형·위치를 남겨 기술 담당이 규칙을 고치게 한다.
   function errorRecord(kind,detail){return {kind,page:detail.page||null,problemNo:detail.problemNo||'',note:String(detail.note||'').slice(0,300),at:new Date().toISOString(),aiCalls:0}}
-  const api={findBlueRegions,matchBlueToProblems,structureFingerprint,similarity,RuleStore,errorRecord,isBlue};
+  const api={findBlueRegions,matchBlueToProblems,buildProblemRegions,structureFingerprint,similarity,RuleStore,errorRecord,isBlue};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.MnmTextbookExtract=api;
 })(typeof self!=='undefined'?self:this);
