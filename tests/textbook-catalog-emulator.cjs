@@ -134,7 +134,7 @@ async function main(){
       if(url.origin===origin)return route.continue();
       return route.abort();
     });
-    await page.goto(origin+'/index.html');
+    await page.goto(origin+'/index.html?intake=pdf');
     await page.evaluate(async()=>{
       session={mode:'director'};
       db.courses=(await fsdb.collection('courses').get()).docs.map(textbookRow);
@@ -144,6 +144,9 @@ async function main(){
       currentView='textbookShelf';
       render();
     });
+    await page.locator('[data-textbook-pdf-batch]').waitFor();
+    await page.locator('#textbookBatch').getByRole('button',{name:'취소',exact:true}).click();
+    assert.equal(await page.locator('[data-textbook-pdf-batch]').count(),0,'office intake opens once and can be dismissed');
     const open=async batch=>{
       await page.getByRole('button',{name:batch?'교재 일괄 등록':'교재 등록',exact:true}).click();
       const form=page.locator(batch?'#textbookBatch':'#textbookSingle');
