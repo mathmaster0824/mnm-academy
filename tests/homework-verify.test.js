@@ -360,6 +360,27 @@ const LESSON = '2026-10-14', MON = '2026-10-12', TUE = '2026-10-13';
     return {normal:calculateHomeworkQuality(full,1,null).total,excellent:calculateHomeworkQuality(full,2,null).total,missing:calculateHomeworkQuality(missing,1,null).total,print:print.base,incomplete:incomplete.base,manual:calculateHomeworkQuality(incomplete,-2,5).total,poor:calculateHomeworkQuality(full,-5,null).total,mid:calculateHomeworkQuality(full,-2,null).total,zero:homeworkQualityDisplay({homeworkQualityScore:calculateHomeworkQuality(incomplete,-5,2)}),invalid:calculateHomeworkQuality(full,0,null)===null,options:HOMEWORK_QUALITY_ADJUSTMENTS.map(x=>x.value).join(','),legacy:homeworkQualityDisplay({homeworkCompletionLevel:'상'})};
   });
   check('10점제: 정상9·우수10·각 누락 -1(수업당 1회)·프린트 예외·미확인 수동 기본점수·기존 등급 보존',quality.normal===9&&quality.excellent===10&&quality.missing===7&&quality.print===8&&quality.incomplete===null&&quality.manual===3&&quality.zero==='0/10점'&&quality.poor===3&&quality.mid===6&&quality.invalid&&quality.options==='-5,-2,1,2'&&quality.legacy==='상',JSON.stringify(quality));
+  const unknownFlow=await page.evaluate(async()=>{
+    const sid='stu_old',aid='unknown-answer-test',id=answerSubmissionId(aid,sid);
+    const assignment={id:aid,title:'모름 테스트',studentIds:[sid],problems:[{no:1,type:'mc',answer:'2'},{no:2,type:'short',answer:'5'},{no:3,type:'constructed'}]};
+    db.assignments[aid]=assignment;
+    session={mode:'student',studentId:sid};
+    const root=document.getElementById('mainArea');root.innerHTML=renderOneStudentAnswerSheet(assignment,sid);
+    const cb=document.getElementById('unknown_'+aid+'_0');cb.click();
+    const guided=!cb.closest('[data-answer-row]').querySelector('[data-unknown-guide]').hidden&&document.getElementById('ans_'+aid+'_0').disabled;
+    document.getElementById('ans_'+aid+'_1').value='5';
+    document.getElementById('unknown_'+aid+'_2').click();
+    await submitAnswerSheet(aid,sid);
+    const sub=db.answerSubmissions[id];
+    const before=sub?.autoResults?.map(r=>r.state).join(',');
+    const saved=window.__store.answerSubmissions[id]?.originalAnswers?.join(',');
+    const html=renderOneStudentAnswerSheet(assignment,sid);
+    session={mode:'director'};await gradeSubmissionWithKeys(aid,sid,assignment.problems);
+    const after=sub?.autoResults?.map(r=>r.state).join(',');
+    const director=renderDirectorAnswerReview(assignment,sid);
+    return {guided,before,saved,after,question:html.includes('풀이과정과 함께 질문게시판에 올려주세요'),director:director.includes('모름')};
+  });
+  check('학생 모름 선택·질문 안내·원본 답지 보존·원장 채점 후 별도 상태 유지',unknownFlow.guided&&unknownFlow.before==='unknown,grading,unknown'&&unknownFlow.saved==='모름,5,모름'&&unknownFlow.after==='unknown,correct,unknown'&&unknownFlow.question&&unknownFlow.director,JSON.stringify(unknownFlow));
   const snapshots=await page.evaluate(async () => {
     session={mode:'director'};
     const student=db.students[0], date='2026-12-12', classId='cls_old';
