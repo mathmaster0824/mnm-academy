@@ -80,7 +80,7 @@ async function secretary(text){
 const STATE=MnmOffice.STATE,stClass=s=>s==='done'?'ok':s==='error'?'bad':['review','scan','duplicate'].includes(s)?'warn':'';
 function jobHtml(j){const p=view.prog[j.id],pr=j.progress||{},pct=pr.total?Math.round(100*(pr.done||0)/pr.total):0,running=view.busy.has(j.id),canResume=MnmOffice.RUNNING.includes(j.state)&&!running;
   const rep=j.report;return '<div class="job"><div class="row"><div class="grow"><div class="t">'+esc(j.title||j.name)+'</div><div class="m">'+esc(j.name)+' · '+esc(j.staffName||'')+'</div></div><span class="pill '+stClass(j.state)+'">'+esc(running?'처리 중':STATE[j.state]||j.state)+'</span></div>'
-  +(MnmOffice.RUNNING.includes(j.state)?'<div class="bar"><i style="width:'+pct+'%"></i></div><div class="m">'+esc(p?p.m:j.phase||'')+(pr.total?' · '+(pr.done||0)+'/'+pr.total:'')+'</div>':'')
+  +(MnmOffice.RUNNING.includes(j.state)&&!running?'<div class="m" style="color:var(--warn)">⏳ 순서를 기다리는 중입니다(앞 작업이 끝나면 자동 시작). 오래 멈춰 있으면 [이어서 실행]을 눌러 주세요.</div>':'')+(MnmOffice.RUNNING.includes(j.state)?'<div class="bar"><i style="width:'+pct+'%"></i></div><div class="m">'+esc(p?p.m:j.phase||'')+(pr.total?' · '+(pr.done||0)+'/'+pr.total:'')+'</div>':'')
   +(j.message?'<div class="m">'+esc(j.message)+'</div>':'')+(j.state==='error'&&j.lastError?'<div class="m" style="color:var(--bad)">원인: '+esc(j.lastError)+(j.size?' · 파일 '+Math.round(j.size/1048576)+'MB':'')+'</div>':'')
   +(rep?'<div class="m">등록 '+rep.registered+'/'+rep.total+' · 자동채점 가능 '+rep.autoGradeAllowed+' · 확인 필요 '+rep.needReview+(rep.skipped&&rep.skipped.length?' · 제외 '+rep.skipped.length:'')+' · 정답은 표본 확인 전까지 전수 검증이 아님</div>':'')
   +'<div class="row" style="margin-top:6px">'+(canResume?'<button class="btn pri" data-act="resume" data-id="'+j.id+'">이어서 실행</button>':'')+(j.state==='error'?'<button class="btn" data-act="retry" data-id="'+j.id+'">다시 시도(원본은 보관됨)</button>':'')+(j.state==='review'&&j.similarTo?'<button class="btn" data-act="revision" data-id="'+j.id+'">개정판으로 등록 허용</button>':'')+'</div>'
@@ -129,5 +129,7 @@ fauth.onAuthStateChanged(async u=>{
     const rs=await office.resumable();if(rs.length){view.resume=rs;render();view.resumeTimer=setTimeout(()=>{if(view.resume){view.resume.forEach(j=>enqueue(j.id));view.resume=null;render()}},3000)}}
   catch(e){$('#app').innerHTML='<div class="card"><b>사무실을 여는 중 오류</b><pre>'+esc(e.message)+'</pre></div>'}});
 // 화면을 다시 보게 되면 상태를 새로 읽는다
+setInterval(()=>{if(office&&fauth.currentUser&&!document.hidden&&(view.busy.size||(view.data&&view.data.jobs.some(j=>MnmOffice.RUNNING.includes(j.state)))))refresh().catch(()=>{})},4000);
+window.addEventListener('error',e=>{view.chat.push({me:0,t:'화면 오류: '+(e.message||e)});try{render()}catch(_){}});window.addEventListener('unhandledrejection',e=>{view.chat.push({me:0,t:'처리 오류: '+((e.reason&&e.reason.message)||e.reason)});try{render()}catch(_){}});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&office&&fauth.currentUser)refresh().catch(()=>{})});
 </script></body></html>

@@ -54,15 +54,17 @@
     }
     // 접수: 파일 목록 → 작업 생성(같은 파일은 같은 작업). 새로 만든 작업 id 목록을 돌려준다
     async intake(files){
-      const made=[];
+      const made=[],seen=new Set();
       for(const f of files){
         const a=assign(f),sha=await this.engine.sha256(f.data||f),id='j_'+sha.slice(0,16);
         if(a.task!=='textbook-register'){
           await this.db.set('officeTasks','t_'+sha.slice(0,16),{kind:'handoff',title:f.name,reason:a.label,status:'대기',staff:a.staff,createdAt:this.now()},{merge:true});
           made.push({id:'t_'+sha.slice(0,16),state:'handoff',name:f.name});continue;
         }
+        if(seen.has(id)){made.push({id,state:'queued',name:f.name,existing:true});continue}seen.add(id);
         const ex=await this._job(id);
-        if(ex&&ex.state==='error'&&!ex.pdfKey){await this._patch(id,{state:'queued',lease:null,message:'다시 첨부되어 재시도'});made.push({id,state:'queued',name:f.name,file:f,revived:true});continue}
+        if(ex&&(ex.state==='error'||RUNNING.includes(ex.state))){   // 오류·중단된 작업에 같은 파일을 다시 첨부하면 그 파일로 다시 시작
+          await this._patch(id,{state:'queued',lease:null,message:'다시 첨부되어 재시도'});made.push({id,state:'queued',name:f.name,file:f,revived:true});continue}
         if(ex){made.push({id,state:ex.state,name:f.name,existing:true});continue}
         await this.db.set('officeJobs',id,{id,name:f.name,size:f.size||0,sha256:sha,title:bookTitleFromName(f.name),staff:a.staff,staffName:a.staffName,task:a.task,
           state:'queued',phase:'접수',progress:{done:0,total:0},pdfKey:'',pdfStored:false,aiCalls:0,errors:[],createdAt:this.now(),updatedAt:this.now(),runner:'browser'});
