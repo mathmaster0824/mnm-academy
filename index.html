@@ -3756,9 +3756,10 @@ function homeworkQualityDisplay(rec){
   const score=homeworkScoreValue(rec);
   return score===null?(rec?.homeworkCompletionLevel||'-'):score+'/10점';
 }
+const HOMEWORK_QUALITY_ADJUSTMENTS=[{value:-5,label:'엉망 (-5점)'},{value:-2,label:'중간 (-2점)'},{value:1,label:'기본 (+1점)'},{value:2,label:'굿 (+2점)'}];
 function calculateHomeworkQuality(evidence,adjustment,manualBase){
   const base=evidence.base===null?manualBase:evidence.base;
-  if(!Number.isInteger(base)||base<0||base>8||!Number.isInteger(adjustment)||adjustment < -8||adjustment>2)return null;
+  if(!Number.isInteger(base)||base<0||base>8||!HOMEWORK_QUALITY_ADJUSTMENTS.some(item=>item.value===adjustment))return null;
   // Manual base represents the certification subtotal after evidence deductions.
   return {version:1,base,baseMode:evidence.base===null?'manual':'automatic',adjustment,total:Math.max(0,Math.min(10,base+adjustment)),practiceMissing:evidence.practiceMissing,timerMissing:evidence.timerMissing,incomplete:evidence.incomplete,dates:evidence.dates};
 }
@@ -3780,7 +3781,7 @@ function renderHomeworkQualityEditor(cls,s,date,rec,evidence){
     <b>숙제 완성도 ${score===null?'미평가':score+'/10점'}</b>${score===null&&rec.homeworkCompletionLevel?' · 기존 등급 '+escapeHtml(rec.homeworkCompletionLevel):''}
     <div>인증 기본점수: ${evidence.base===null?'확인 필요':evidence.base+' / 8점'}${evidence.practiceMissing.length?' · 풀이 누락 -1':''}${evidence.timerMissing.length?' · 타이머 누락 -1':''}</div>
     ${evidence.base===null?`<label>인증 미확인·미제출 ${evidence.incomplete.length}일 · 직접 확인한 기본점수<select data-quality-base><option value="">선택</option>${Array.from({length:9},(_,i)=>i).map(n=>`<option value="${n}" ${prior?.baseMode==='manual'&&prior.base===n?'selected':''}>${n}점</option>`).join('')}</select></label>`:''}
-    <label>실제 숙제 확인<select data-quality-adjust><option value="">선택</option>${[1,2,0,-1,-2,-3,-4,-5,-6,-7,-8].map(n=>`<option value="${n}" ${prior?.adjustment===n?'selected':''}>${n===1?'기본 충족 +1':n===2?'우수 +2':n===0?'미흡 · 가점 없음':n+'점 감점'}</option>`).join('')}</select></label>
+    <label>실제 숙제 확인<select data-quality-adjust><option value="">선택</option>${HOMEWORK_QUALITY_ADJUSTMENTS.map(item=>`<option value="${item.value}" ${prior?.adjustment===item.value?'selected':''}>${item.label}</option>`).join('')}</select></label>
     <button type="button" class="btn sm gold" onclick="saveHomeworkQuality('${cls.id}','${date}','${s.id}',this)">점수 확정</button>
     <div style="color:#8a8674;">정상 9점 · 우수 10점 · 프린트 예외는 풀이 누락 감점 제외. 확정점수는 재평가 전까지 유지됩니다.</div>
   </div>`;

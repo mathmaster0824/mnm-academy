@@ -357,9 +357,9 @@ const LESSON = '2026-10-14', MON = '2026-10-12', TUE = '2026-10-13';
     const missing=evidence({...good,practicePhotos:[],timerPhotos:[]},{...good,practicePhotos:[],timerPhotos:[]});
     const print=evidence({...good,practicePhotos:[],homeworkPracticeException:'print'},good);
     const incomplete=evidence(good,null);
-    return {normal:calculateHomeworkQuality(full,1,null).total,excellent:calculateHomeworkQuality(full,2,null).total,missing:calculateHomeworkQuality(missing,1,null).total,print:print.base,incomplete:incomplete.base,manual:calculateHomeworkQuality(incomplete,-2,5).total,zero:homeworkQualityDisplay({homeworkQualityScore:calculateHomeworkQuality(full,-8,null)}),legacy:homeworkQualityDisplay({homeworkCompletionLevel:'상'})};
+    return {normal:calculateHomeworkQuality(full,1,null).total,excellent:calculateHomeworkQuality(full,2,null).total,missing:calculateHomeworkQuality(missing,1,null).total,print:print.base,incomplete:incomplete.base,manual:calculateHomeworkQuality(incomplete,-2,5).total,poor:calculateHomeworkQuality(full,-5,null).total,mid:calculateHomeworkQuality(full,-2,null).total,zero:homeworkQualityDisplay({homeworkQualityScore:calculateHomeworkQuality(incomplete,-5,2)}),invalid:calculateHomeworkQuality(full,0,null)===null,options:HOMEWORK_QUALITY_ADJUSTMENTS.map(x=>x.value).join(','),legacy:homeworkQualityDisplay({homeworkCompletionLevel:'상'})};
   });
-  check('10점제: 정상9·우수10·각 누락 -1(수업당 1회)·프린트 예외·미확인 수동 기본점수·기존 등급 보존',quality.normal===9&&quality.excellent===10&&quality.missing===7&&quality.print===8&&quality.incomplete===null&&quality.manual===3&&quality.zero==='0/10점'&&quality.legacy==='상',JSON.stringify(quality));
+  check('10점제: 정상9·우수10·각 누락 -1(수업당 1회)·프린트 예외·미확인 수동 기본점수·기존 등급 보존',quality.normal===9&&quality.excellent===10&&quality.missing===7&&quality.print===8&&quality.incomplete===null&&quality.manual===3&&quality.zero==='0/10점'&&quality.poor===3&&quality.mid===6&&quality.invalid&&quality.options==='-5,-2,1,2'&&quality.legacy==='상',JSON.stringify(quality));
   const snapshots=await page.evaluate(async () => {
     session={mode:'director'};
     const student=db.students[0], date='2026-12-12', classId='cls_old';
