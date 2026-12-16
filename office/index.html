@@ -65,7 +65,7 @@ async function runJob(id,opt){
   try{const f=files.get(id)||null;const r=await office.run(id,f,{onProgress:(_,m,p)=>{view.prog[id]={m,p};renderJobs()},allowRevision:opt&&opt.allowRevision});
     if(r&&r.skipped){view.skipRetry=view.skipRetry||new Set();if(!view.skipRetry.has(id)){view.skipRetry.add(id);view.chat.push({me:0,t:'다른 화면(또는 방금 닫은 화면)이 이 작업을 잡고 있습니다. 잠시 뒤 자동으로 이어서 처리합니다.'})}setTimeout(()=>enqueue(id,opt),15000)}
     else if(r&&r.report)view.chat.push({me:0,t:'교무행정 담당 보고 — 「'+r.report.title+'」 '+r.report.registered+'문항 등록. 자동채점 가능 '+r.report.autoGradeAllowed+' · 확인 필요 '+r.report.needReview+'. (유료 AI 호출 0회)'});
-    else if(r&&r.state&&r.state!=='done')view.chat.push({me:0,t:'교무행정 담당 보고 — '+(r.error||('상태: '+(MnmOffice.STATE[r.state]||r.state)))})}
+    else if(r&&r.state&&r.state!=='done')view.chat.push({me:0,t:'교무행정 담당 보고 — '+(r.error||(await office._job(id)||{}).lastError||('상태: '+(MnmOffice.STATE[r.state]||r.state)))})}
   catch(e){view.chat.push({me:0,t:'오류: '+e.message})}
   view.busy.delete(id);delete view.prog[id];if(!(view.skipRetry&&view.skipRetry.has(id)))files.delete(id);if(!view.busy.size)keepAwake(false);await refresh()}
 let queue=Promise.resolve();const enqueue=(id,o)=>{queue=queue.then(()=>runJob(id,o)).catch(()=>{})};
@@ -87,7 +87,7 @@ const STATE=MnmOffice.STATE,stClass=s=>s==='done'?'ok':s==='error'?'bad':['revie
 function jobHtml(j){const p=view.prog[j.id],pr=j.progress||{},pct=pr.total?Math.round(100*(pr.done||0)/pr.total):0,running=view.busy.has(j.id),canResume=MnmOffice.RUNNING.includes(j.state)&&!running;
   const rep=j.report;return '<div class="job"><div class="row"><div class="grow"><div class="t">'+esc(j.title||j.name)+'</div><div class="m">'+esc(j.name)+' · '+esc(j.staffName||'')+'</div></div><span class="pill '+stClass(j.state)+'">'+esc(running?'처리 중':STATE[j.state]||j.state)+'</span></div>'
   +(MnmOffice.RUNNING.includes(j.state)?'<div class="bar"><i style="width:'+pct+'%"></i></div><div class="m">'+esc(p?p.m:j.phase||'')+(pr.total?' · '+(pr.done||0)+'/'+pr.total:'')+'</div>':'')
-  +(j.message?'<div class="m">'+esc(j.message)+'</div>':'')
+  +(j.message?'<div class="m">'+esc(j.message)+'</div>':'')+(j.state==='error'&&j.lastError?'<div class="m" style="color:var(--bad)">원인: '+esc(j.lastError)+(j.size?' · 파일 '+Math.round(j.size/1048576)+'MB':'')+'</div>':'')
   +(rep?'<div class="m">등록 '+rep.registered+'/'+rep.total+' · 자동채점 가능 '+rep.autoGradeAllowed+' · 확인 필요 '+rep.needReview+(rep.skipped&&rep.skipped.length?' · 제외 '+rep.skipped.length:'')+' · 정답은 표본 확인 전까지 전수 검증이 아님</div>':'')
   +'<div class="row" style="margin-top:6px">'+(canResume?'<button class="btn pri" data-act="resume" data-id="'+j.id+'">이어서 실행</button>':'')+(j.state==='error'?'<button class="btn" data-act="retry" data-id="'+j.id+'">다시 시도(원본은 보관됨)</button>':'')+(j.state==='review'&&j.similarTo?'<button class="btn" data-act="revision" data-id="'+j.id+'">개정판으로 등록 허용</button>':'')+'</div>'
   +((j.errors&&j.errors.length)?'<details><summary>오류 이력 '+j.errors.length+'건</summary><pre>'+esc(j.errors.map(e=>e.at.slice(0,19).replace('T',' ')+' ['+e.phase+'] '+e.message).join('\n'))+'</pre></details>':'')+'</div>'}
