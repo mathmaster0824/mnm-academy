@@ -7881,6 +7881,7 @@ function toggleOtherQuestionCourses(stuId,index=0){
 function addQuestionDraft(stuId){rememberQuestionTexts();questionDraftItems(stuId).push({text:'',photos:[],source:{}});render();}
 function removeQuestionDraft(stuId,index){rememberQuestionTexts();const items=questionDraftItems(stuId);if(items.length>1){items.splice(index,1);render();}}
 function questionSourceLabel(q){
+  if(q?.assignmentId)return `숙제 답지 · ${q.assignmentTitle||'문제세트'} · ${q.sourceProblemNo||''}번`;
   const t=q?.sourceType;
   if(t==='TEXTBOOK'){
     const c=courseById(q.sourceCourseId);
@@ -12681,7 +12682,89 @@ function assignmentPublicCopy(a){
   if(!a) return null;
   return {...a, problems:(a.problems||[]).map(({answer,acceptedAnswers,explanation,...p})=>p)};
 }
+const ANSWER_UNKNOWN='모름';
+function isUnknownAnswer(value){return String(value??'').trim()===ANSWER_UNKNOWN;}
+function unknownAnswerResult(){return {state:'unknown',earnedPoints:0};}
+function answerResultLabel(state){return state==='correct'?'○':state==='wrong'?'×':state==='unknown'?'모름':'확인중';}
+function answerUnknownQuestionId(aid,sid,index){return 'answer_unknown_'+encodeURIComponent(JSON.stringify([aid,sid,index]));}
+function answerSheetDraft(aid,sid,index){
+  const all=currentSubState.answerSheetDrafts||(currentSubState.answerSheetDrafts={});
+  const key=answerUnknownQuestionId(aid,sid,index);
+  return all[key]||(all[key]={answer:'',unknown:false,photos:[],busy:false,message:''});
+}
+function answerUnknownQuestion(aid,sid,index){
+  return db.questions.find(q=>q.id===answerUnknownQuestionId(aid,sid,index)&&q.studentId===sid);
+}
+function rememberAnswerInput(el){
+  const row=el.closest('[data-answer-row]');
+  if(row)answerSheetDraft(row.dataset.aid,row.dataset.sid,Number(row.dataset.index)).answer=el.value;
+}
+function toggleUnknownAnswer(check){
+  const row=check.closest('[data-answer-row]');
+  if(!row)return;
+  const draft=answerSheetDraft(row.dataset.aid,row.dataset.sid,Number(row.dataset.index));
+  draft.unknown=check.checked;
+  const input=row.querySelector('[data-answer-input]');
+  draft.answer=input.value;
+  input.disabled=check.checked;
+  row.querySelector('[data-unknown-guide]').hidden=!check.checked;
+}
+function renderUnknownQuestionUpload(aid,sid,index){
+  const draft=answerSheetDraft(aid,sid,index), q=answerUnknownQuestion(aid,sid,index);
+  if(q?.photos?.length)return '<div style="color:var(--green);font-size:12px;">✓ 풀이과정 첨부 · 질문게시판 등록 완료</div>';
+  return `<div data-unknown-upload data-aid="${escapeHtml(aid)}" data-sid="${escapeHtml(sid)}" data-index="${index}" style="font-size:12px;color:var(--red);margin-top:5px;">
+    <b>풀이과정을 첨부해주세요.</b><div style="color:#6f6958;">해당 문제와 풀이 흔적을 찍어주세요. 첨부하면 질문게시판에 자동 등록됩니다.</div>
+    <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:5px;">
+      <label class="btn sm outline">📷 촬영<input type="file" accept="image/*" capture="environment" onchange="uploadUnknownAnswerQuestion(this)" ${draft.busy?'disabled':''} style="display:none;"></label>
+      <label class="btn sm outline">풀이과정 첨부<input type="file" accept="image/*" multiple onchange="uploadUnknownAnswerQuestion(this)" ${draft.busy?'disabled':''} style="display:none;"></label>
+      ${draft.photos.length&&!draft.busy?'<button type="button" class="btn sm gold" onclick="uploadUnknownAnswerQuestion(this)">첨부 사진으로 다시 등록</button>':''}
+    </div><div role="status" data-unknown-status>${escapeHtml(draft.busy?'등록 중…':draft.message)}</div></div>`;
+}
+async function uploadUnknownAnswerQuestion(el){
+  const host=el.closest('[data-unknown-upload]');if(!host)return;
+  const {aid,sid}=host.dataset,index=Number(host.dataset.index);
+  const a=db.assignments[aid],problem=a?.problems?.[index];
+  if(session?.mode!=='student'||session.studentId!==sid||!a?.studentIds?.includes(sid)||!problem)return;
+  const draft=answerSheetDraft(aid,sid,index),id=answerUnknownQuestionId(aid,sid,index);
+  const sub=db.answerSubmissions[answerSubmissionId(aid,sid)];
+  if(sub?!isUnknownAnswer(sub.originalAnswers?.[index]):!draft.unknown)return;
+  if(draft.busy||answerUnknownQuestion(aid,sid,index)?.photos?.length)return;
+  const files=Array.from(el.files||[]);if(!files.length&&!draft.photos.length)return;
+  draft.busy=true;draft.message='등록 중…';
+  host.querySelectorAll('input,button').forEach(input=>input.disabled=true);
+  host.querySelector('[data-unknown-status]').textContent=draft.message;
+  try{
+    const qref=fsdb.collection('questions').doc(id);
+    const existing=await qref.get({source:'server'});
+    if(existing.exists){
+      const q=existing.data();
+      if(q.studentId!==sid||q.assignmentId!==aid||q.assignmentProblemIndex!==index||!q.photos?.length)throw Error('기존 질문 기록을 확인해 주세요.');
+      db.questions=[...db.questions.filter(x=>x.id!==id),{id,...q}];
+      draft.photos=[];draft.message='질문게시판 등록 완료';return;
+    }
+    let failed=0;
+    for(const file of files){try{const photo=await storePhotoFile(file,{maxW:900,quality:0.65,kind:'question'});if(photo)draft.photos.push(photo);else failed++;}catch(e){failed++;}}
+    if(failed)throw Error('일부 사진 첨부 실패. 첨부된 사진은 유지했어요. 실패한 사진만 다시 선택해주세요.');
+    if(!draft.photos.length)throw Error('풀이과정 사진을 첨부해주세요.');
+    if(session?.mode!=='student'||session.studentId!==sid)throw Error('학생 계정을 다시 확인해주세요.');
+    const payload={studentId:sid,date:todayISO(),text:'모르는 문제입니다. 첨부한 풀이과정을 확인해주세요.',photos:draft.photos.map(photoRefForFirestore),sourceType:problem.problemId?'MNM':'OTHER',...(problem.problemId?{problemId:problem.problemId}:{}),assignmentId:aid,assignmentTitle:String(a.title||'숙제 답지'),assignmentProblemIndex:index,sourceProblemNo:String(problem.no||index+1),answerText:'',answerPhotos:[],status:'대기'};
+    if(firestorePayloadSizeKB(payload)>900)throw Error('사진 용량이 너무 큽니다. 선생님께 알려주세요.');
+    const saved=await fsdb.runTransaction(async tx=>{
+      const [fresh,q]=await Promise.all([tx.get(fsdb.collection('assignments').doc(aid)),tx.get(qref)]);
+      if(!fresh.data()?.studentIds?.includes(sid)||!fresh.data()?.problems?.[index])throw Error('숙제 배정을 확인해주세요.');
+      if(q.exists){const prior=q.data();if(prior.studentId!==sid||prior.assignmentId!==aid||prior.assignmentProblemIndex!==index||!prior.photos?.length)throw Error('기존 질문 기록을 확인해주세요.');return prior;}
+      tx.set(qref,payload);return payload;
+    });
+    if(session?.mode==='student'&&session.studentId===sid)db.questions=[...db.questions.filter(q=>q.id!==id),{id,...saved}];
+    draft.photos=[];draft.message='질문게시판 등록 완료';
+  }catch(e){draft.message=e?.message||'질문 저장 실패. 다시 시도해주세요.';}
+  finally{
+    draft.busy=false;if(session?.mode==='student'&&session.studentId===sid&&currentView==='studentHomework')render();
+    else if(host.isConnected){host.outerHTML=renderUnknownQuestionUpload(aid,sid,index);}
+  }
+}
 function localGradeProblem(problem, answer){
+  if(isUnknownAnswer(answer))return unknownAnswerResult();
   if(problem.type==='constructed') return {state:'pending', earnedPoints:null};
   const given=normalizeAnswerValue(answer);
   const candidates=(problem.acceptedAnswers&&problem.acceptedAnswers.length?problem.acceptedAnswers:[problem.answer]).filter(v=>v!==undefined&&v!==null&&String(v).trim()!=='');
@@ -12719,15 +12802,15 @@ function renderOneStudentAnswerSheet(a,stuId){
   const problems=a.problems||[];
   if(!sub){
     return `<div class="card"><div class="row between"><div><b>${escapeHtml(a.title||'문제세트')}</b><div style="font-size:11px;color:#8a8674;">종이에 푼 뒤 답만 입력하세요.</div></div><span class="badge gray">${problems.length}문항</span></div>
-      <div style="margin-top:10px;">${problems.map((p,i)=>`<div class="row" style="padding:7px 0;border-bottom:1px solid var(--line);"><b style="width:42px;">${p.no||i+1}번</b>${p.type==='mc'?`<select id="ans_${a.id}_${i}"><option value="">선택</option>${[1,2,3,4,5].map(n=>`<option value="${n}">${n}</option>`).join('')}</select>`:`<input id="ans_${a.id}_${i}" placeholder="${p.type==='constructed'?'서술형 — 종이에 풀이':'답 입력'}" ${p.type==='constructed'?'readonly':''}>`}<span style="font-size:11px;color:#8a8674;">${p.points||1}점</span></div>`).join('')}</div>
+      <div style="margin-top:10px;">${problems.map((p,i)=>{const draft=answerSheetDraft(a.id,stuId,i);return `<div data-answer-row data-aid="${escapeHtml(a.id)}" data-sid="${escapeHtml(stuId)}" data-index="${i}" style="padding:7px 0;border-bottom:1px solid var(--line);"><div class="row" style="flex-wrap:wrap;"><b style="width:42px;">${p.no||i+1}번</b>${p.type==='mc'?`<select data-answer-input id="ans_${a.id}_${i}" onchange="rememberAnswerInput(this)" ${draft.unknown?'disabled':''}><option value="">선택</option>${[1,2,3,4,5].map(n=>`<option value="${n}" ${String(n)===draft.answer?'selected':''}>${n}</option>`).join('')}</select>`:`<input data-answer-input id="ans_${a.id}_${i}" value="${escapeHtml(draft.answer)}" oninput="rememberAnswerInput(this)" ${draft.unknown?'disabled':''} placeholder="${p.type==='constructed'?'서술형 — 종이에 풀이':'답 입력'}" ${p.type==='constructed'?'readonly':''}>`}<label style="font-size:12px;"><input type="checkbox" id="unknown_${a.id}_${i}" ${draft.unknown?'checked':''} onchange="toggleUnknownAnswer(this)"> 모름</label><span style="font-size:11px;color:#8a8674;">${p.points||1}점</span></div><div data-unknown-guide ${draft.unknown?'':'hidden'} style="margin:5px 0 0 42px;">${renderUnknownQuestionUpload(a.id,stuId,i)}</div></div>`;}).join('')}</div>
       <button class="btn gold" style="width:100%;margin-top:12px;" onclick="submitAnswerSheet('${a.id}','${stuId}')">답지 제출하기</button></div>`;
   }
   const results=(sub.review&&sub.review.finalResults)||sub.autoResults||[];
-  const wrongIndexes=results.map((r,i)=>r&&r.state==='wrong'?i:-1).filter(i=>i>=0);
+  const wrongIndexes=results.map((r,i)=>r&&r.state==='wrong'&&!isUnknownAnswer((sub.originalAnswers||[])[i])?i:-1).filter(i=>i>=0);
   const gradingPending=results.some(r=>r&&r.state==='grading');
   const allReasons=!gradingPending && wrongIndexes.every(i=>sub.wrongReasons&&sub.wrongReasons[i]);
   return `<div class="card"><div class="row between"><div><b>${escapeHtml(a.title||'문제세트')}</b><div style="font-size:11px;color:#8a8674;">${sub.review?.finalizedAt?'원장 최종확인 완료':gradingPending?'채점 결과 대기':'제출 완료'}</div></div>${sub.learningCompletedAt?'<span class="badge green">학습 완료</span>':gradingPending?'<span class="badge gray">채점중</span>':'<span class="badge yellow">오답 확인중</span>'}</div>
-    <div style="margin-top:10px;">${problems.map((p,i)=>{const r=results[i]||{state:p.type==='constructed'?'pending':'pending'};const mark=r.state==='correct'?'○':r.state==='wrong'?'×':'확인중';const markColor=r.state==='correct'?'var(--green)':r.state==='wrong'?'var(--red)':'var(--gold)';return `<div style="padding:8px 0;border-bottom:1px solid var(--line);"><div class="row"><b style="width:42px;">${p.no||i+1}번</b><span style="min-width:90px;">${escapeHtml((sub.originalAnswers||[])[i]||'(서술형)')}</span><b style="color:${markColor};font-size:17px;">${mark}</b></div>${r.state==='wrong'?`<select style="margin:6px 0 0 42px;" onchange="saveWrongReason('${a.id}','${stuId}',${i},this.value)"><option value="">틀린 이유 선택</option>${ANSWER_WRONG_REASONS.map(x=>`<option value="${x}" ${(sub.wrongReasons||{})[i]===x?'selected':''}>${x}</option>`).join('')}</select>`:''}</div>`;}).join('')}</div>
+    <div style="margin-top:10px;">${problems.map((p,i)=>{const r=results[i]||{state:p.type==='constructed'?'pending':'pending'};const mark=answerResultLabel(r.state);const markColor=r.state==='correct'?'var(--green)':r.state==='wrong'||r.state==='unknown'?'var(--red)':'var(--gold)';return `<div style="padding:8px 0;border-bottom:1px solid var(--line);"><div class="row"><b style="width:42px;">${p.no||i+1}번</b><span style="min-width:90px;">${escapeHtml((sub.originalAnswers||[])[i]||'(서술형)')}</span><b style="color:${markColor};font-size:17px;">${mark}</b></div>${isUnknownAnswer((sub.originalAnswers||[])[i])?`<div style="margin:5px 0 0 42px;">${renderUnknownQuestionUpload(a.id,stuId,i)}</div>`:''}${r.state==='wrong'&&!isUnknownAnswer((sub.originalAnswers||[])[i])?`<select style="margin:6px 0 0 42px;" onchange="saveWrongReason('${a.id}','${stuId}',${i},this.value)"><option value="">틀린 이유 선택</option>${ANSWER_WRONG_REASONS.map(x=>`<option value="${x}" ${(sub.wrongReasons||{})[i]===x?'selected':''}>${x}</option>`).join('')}</select>`:''}</div>`;}).join('')}</div>
     ${!sub.learningCompletedAt?`<button class="btn gold" style="width:100%;margin-top:12px;" ${allReasons?'':'disabled'} onclick="completeAnswerLearning('${a.id}','${stuId}')">학습 완료</button>${gradingPending?'<div style="font-size:11px;color:#8a8674;margin-top:5px;">채점 결과를 기다리고 있어요.</div>':(!allReasons&&wrongIndexes.length?'<div style="font-size:11px;color:#a83b32;margin-top:5px;">×인 문제의 틀린 이유를 모두 선택하면 완료할 수 있어요.</div>':'')}`:''}</div>`;
 }
 async function requestServerGrade(assignmentId,studentId,answers){
@@ -12738,17 +12821,18 @@ async function requestServerGrade(assignmentId,studentId,answers){
 async function submitAnswerSheet(assignmentId,stuId){
   const a=db.assignments[assignmentId]; if(!a) return;
   const problems=a.problems||[]; const answers=[];
-  for(let i=0;i<problems.length;i++){ const el=document.getElementById(`ans_${assignmentId}_${i}`); answers.push(el?el.value:''); if(problems[i].type!=='constructed'&&!String(el?.value||'').trim()){ alert(`${problems[i].no||i+1}번 답을 입력해주세요.`); return; } }
+  for(let i=0;i<problems.length;i++){ const el=document.getElementById(`ans_${assignmentId}_${i}`); const unknown=document.getElementById(`unknown_${assignmentId}_${i}`)?.checked; const answer=unknown?ANSWER_UNKNOWN:(el?.value||''); answers.push(answer); if(problems[i].type!=='constructed'&&!String(answer).trim()){ alert(`${problems[i].no||i+1}번 답을 입력하거나 모름을 체크해주세요.`); return; } }
+  for(let i=0;i<answers.length;i++){if(isUnknownAnswer(answers[i])&&!answerUnknownQuestion(assignmentId,stuId,i)?.photos?.length){alert(`${problems[i].no||i+1}번 모름 문제의 풀이과정을 첨부해주세요.`);return;}}
   const id=answerSubmissionId(assignmentId,stuId);
   const exists=await fsdb.collection('answerSubmissions').doc(id).get();
   if(exists.exists){ alert('최초 제출 답지는 이미 저장되어 있어요.'); return; }
   // 학생에게 정답키를 노출하지 않기 위해 여기서는 객관/단답을 서버채점대기 상태로 저장한다.
-  const autoResults=problems.map(p=>({state:p.type==='constructed'?'pending':'grading',earnedPoints:null}));
+  const autoResults=problems.map((p,i)=>isUnknownAnswer(answers[i])?unknownAnswerResult():({state:p.type==='constructed'?'pending':'grading',earnedPoints:null}));
   const payload={assignmentId,studentId:stuId,originalAnswers:answers,autoResults,wrongReasons:{},submittedAt:new Date().toISOString(),learningCompletedAt:null,review:null};
   const ok=await fsSet('answerSubmissions',id,payload,false); if(ok){
     db.answerSubmissions[id]={id,...payload};
     const serverResults=await requestServerGrade(assignmentId,stuId,answers);
-    if(Array.isArray(serverResults)){ await fsUpdate('answerSubmissions',id,{autoResults:serverResults}); db.answerSubmissions[id].autoResults=serverResults; }
+    if(Array.isArray(serverResults)&&serverResults.length===answers.length){const merged=serverResults.map((result,i)=>isUnknownAnswer(answers[i])?unknownAnswerResult():result);if(await fsUpdate('answerSubmissions',id,{autoResults:merged}))db.answerSubmissions[id].autoResults=merged;}
     render();
   }
 }
@@ -12760,7 +12844,7 @@ async function saveWrongReason(assignmentId,stuId,idx,value){
 async function completeAnswerLearning(assignmentId,stuId){
   const id=answerSubmissionId(assignmentId,stuId), sub=db.answerSubmissions[id]; if(!sub)return;
   const results=(sub.review&&sub.review.finalResults)||sub.autoResults||[];
-  const wrong=results.map((r,i)=>r&&r.state==='wrong'?i:-1).filter(i=>i>=0);
+  const wrong=results.map((r,i)=>r&&r.state==='wrong'&&!isUnknownAnswer((sub.originalAnswers||[])[i])?i:-1).filter(i=>i>=0);
   if(!wrong.every(i=>sub.wrongReasons&&sub.wrongReasons[i])){alert('틀린 문제의 이유를 모두 선택해주세요.');return;}
   const at=new Date().toISOString(); const ok=await fsUpdate('answerSubmissions',id,{learningCompletedAt:at}); if(ok){sub.learningCompletedAt=at;render();}
 }
@@ -12812,11 +12896,11 @@ async function directorGradeAllPending(assignmentId){
 function renderDirectorAnswerReview(a,stuId){
   const id=answerSubmissionId(a.id,stuId), sub=db.answerSubmissions[id]; if(!sub)return '<div class="empty">아직 답지를 제출하지 않았어요.</div>';
   const results=(sub.review&&sub.review.finalResults)||sub.autoResults||[];
-  return `<div style="margin-top:8px;">${(a.problems||[]).map((p,i)=>{const r=results[i]||{};return `<div class="row" style="padding:6px 0;border-bottom:1px solid var(--line);"><b style="width:40px;">${p.no||i+1}번</b><span style="min-width:90px;">${escapeHtml((sub.originalAnswers||[])[i]||'(서술형)')}</span><span class="badge ${r.state==='correct'?'green':r.state==='wrong'?'red':'yellow'}">${r.state==='correct'?'○':r.state==='wrong'?'×':'확인중'}</span><input type="number" min="0" max="${p.points||1}" step="0.5" id="reviewPts_${id}_${i}" value="${r.earnedPoints??''}" placeholder="점수" style="width:70px;"></div>`;}).join('')}<button class="btn sm gold" style="margin-top:8px;" onclick="finalizeAnswerReview('${a.id}','${stuId}')">최종 채점 저장</button></div>`;
+  return `<div style="margin-top:8px;">${(a.problems||[]).map((p,i)=>{const r=results[i]||{};return `<div class="row" style="padding:6px 0;border-bottom:1px solid var(--line);"><b style="width:40px;">${p.no||i+1}번</b><span style="min-width:90px;">${escapeHtml((sub.originalAnswers||[])[i]||'(서술형)')}</span><span class="badge ${r.state==='correct'?'green':r.state==='wrong'?'red':'yellow'}">${answerResultLabel(r.state)}</span><input type="number" min="0" max="${p.points||1}" step="0.5" id="reviewPts_${id}_${i}" value="${r.earnedPoints??''}" placeholder="점수" style="width:70px;"></div>`;}).join('')}<button class="btn sm gold" style="margin-top:8px;" onclick="finalizeAnswerReview('${a.id}','${stuId}')">최종 채점 저장</button></div>`;
 }
 async function finalizeAnswerReview(assignmentId,stuId){
   const a=db.assignments[assignmentId], id=answerSubmissionId(assignmentId,stuId), sub=db.answerSubmissions[id]; if(!a||!sub)return;
-  const finalResults=(a.problems||[]).map((p,i)=>{const raw=document.getElementById(`reviewPts_${id}_${i}`)?.value;const max=Number(p.points||1);const earned=raw===''?(sub.autoResults?.[i]?.earnedPoints??0):Math.max(0,Math.min(max,Number(raw)));return {state:earned>=max?'correct':'wrong',earnedPoints:earned,maxPoints:max};});
+  const finalResults=(a.problems||[]).map((p,i)=>{const raw=document.getElementById(`reviewPts_${id}_${i}`)?.value;const max=Number(p.points||1);const earned=raw===''?(sub.autoResults?.[i]?.earnedPoints??0):Math.max(0,Math.min(max,Number(raw)));return {state:isUnknownAnswer((sub.originalAnswers||[])[i])&&earned===0?'unknown':earned>=max?'correct':'wrong',earnedPoints:earned,maxPoints:max};});
   const earned=finalResults.reduce((n,r)=>n+Number(r.earnedPoints||0),0), max=finalResults.reduce((n,r)=>n+Number(r.maxPoints||0),0);
   const review={finalResults,earnedPoints:earned,maxPoints:max,finalizedAt:new Date().toISOString()};
   const ok=await fsUpdate('answerSubmissions',id,{review}); if(ok){sub.review=review;render();}
@@ -12875,7 +12959,7 @@ function renderStudentHomeworkPage(){
 
     ${renderOtherDateSubmission(stuId)}
 
-    <div style="margin-bottom:8px;font-size:14px;font-weight:800;color:var(--navy2);">💬 질문게시판</div>
+    <div id="studentQuestionBoard" style="margin-bottom:8px;font-size:14px;font-weight:800;color:var(--navy2);">💬 질문게시판</div>
     ${renderQnaStudentSection(stuId, false)}
   `;
 }
