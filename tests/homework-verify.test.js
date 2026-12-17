@@ -374,14 +374,14 @@ const LESSON = '2026-10-14', MON = '2026-10-12', TUE = '2026-10-13';
   const quality=await page.evaluate(async()=>{
     const dates=['2026-12-14','2026-12-15'];
     const good={status:'제출완료',submittedAt:'2026-12-14T10:00:00Z',hwPhotos:['hw'],practicePhotos:['p'],timerPhotos:['t']};
-    const evidence=(a,b)=>homeworkScoreEvidence(dates,d=>d===dates[0]?a:b,'stu_old');
+    const evidence=(a,b)=>homeworkScoreEvidence(dates,d=>d===dates[0]?a:b,'stu_old',()=>true,'2026-12-17');
     const full=evidence(good,good);
     const missing=evidence({...good,practicePhotos:[],timerPhotos:[]},{...good,practicePhotos:[],timerPhotos:[]});
     const print=evidence({...good,practicePhotos:[],homeworkPracticeException:'print'},good);
     const incomplete=evidence(good,null);
     return {normal:calculateHomeworkQuality(full,1,null).total,excellent:calculateHomeworkQuality(full,2,null).total,missing:calculateHomeworkQuality(missing,1,null).total,print:print.base,incomplete:incomplete.base,manual:calculateHomeworkQuality(incomplete,-2,5).total,poor:calculateHomeworkQuality(full,-5,null).total,mid:calculateHomeworkQuality(full,-2,null).total,zero:homeworkQualityDisplay({homeworkQualityScore:calculateHomeworkQuality(incomplete,-5,2)}),invalid:calculateHomeworkQuality(full,0,null)===null,options:HOMEWORK_QUALITY_ADJUSTMENTS.map(x=>x.value).join(','),legacy:homeworkQualityDisplay({homeworkCompletionLevel:'상'})};
   });
-  check('10점제: 정상9·우수10·각 누락 -1(수업당 1회)·프린트 예외·미확인 수동 기본점수·기존 등급 보존',quality.normal===9&&quality.excellent===10&&quality.missing===7&&quality.print===8&&quality.incomplete===null&&quality.manual===3&&quality.zero==='0/10점'&&quality.poor===3&&quality.mid===6&&quality.invalid&&quality.options==='-5,-2,1,2'&&quality.legacy==='상',JSON.stringify(quality));
+  check('10점제: 정상9·우수10·각 누락 -1(수업당 1회)·프린트 예외·부분 미제출 자동 평균·기존 등급 보존',quality.normal===9&&quality.excellent===10&&quality.missing===7&&quality.print===8&&quality.incomplete===4&&quality.manual===2&&quality.zero==='0/10점'&&quality.poor===3&&quality.mid===6&&quality.invalid&&quality.options==='-5,-2,1,2'&&quality.legacy==='상',JSON.stringify(quality));
   const zeroQuality=await page.evaluate(()=>{
     const oldToday=todayISO;todayISO=()=> '2026-12-17';
     try{
@@ -395,7 +395,7 @@ const LESSON = '2026-10-14', MON = '2026-10-12', TUE = '2026-10-13';
       return {base:none.base,defaultScore:homeworkScoreValue(homeworkQualityWithDefault({},none)),adjustments:[-5,-2,0,1,2].map(a=>calculateHomeworkQuality(none,a,null).total).join(','),direct:direct.base,partial:partial.base,unloaded:unloaded.base,future:future.base,old:old.base,prior:homeworkQualityWithDefault(prior,none)===prior,legacy:homeworkQualityWithDefault({homeworkCompletionLevel:'상'},none).homeworkQualityScore===undefined,ui:html.includes('0/10점')&&html.includes('전부 미제출')&&!html.includes('data-quality-base')};
     }finally{todayISO=oldToday;}
   });
-  check('숙제 전부 미제출 기본 0점·실제 확인만 가산·조회 실패 및 기존 평가 보존',zeroQuality.base===0&&zeroQuality.defaultScore===0&&zeroQuality.adjustments==='0,0,0,1,2'&&zeroQuality.direct===0&&zeroQuality.partial===null&&zeroQuality.unloaded===null&&zeroQuality.future===null&&zeroQuality.old===null&&zeroQuality.prior&&zeroQuality.legacy&&zeroQuality.ui,JSON.stringify(zeroQuality));
+  check('숙제 전부 미제출 기본 0점·실제 확인만 가산·조회 실패 및 기존 평가 보존',zeroQuality.base===0&&zeroQuality.defaultScore===0&&zeroQuality.adjustments==='0,0,0,1,2'&&zeroQuality.direct===0&&zeroQuality.partial===4&&zeroQuality.unloaded===null&&zeroQuality.future===null&&zeroQuality.old===null&&zeroQuality.prior&&zeroQuality.legacy&&zeroQuality.ui,JSON.stringify(zeroQuality));
   const unknownFlow=await page.evaluate(async()=>{
     const sid='stu_old',aid='unknown-answer-test',id=answerSubmissionId(aid,sid);
     const assignment={id:aid,title:'모름 테스트',studentIds:[sid],problems:[{no:1,type:'mc',answer:'2'},{no:2,type:'short',answer:'5'},{no:3,type:'constructed'}]};
