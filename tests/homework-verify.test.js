@@ -367,7 +367,7 @@ const LESSON = '2026-10-14', MON = '2026-10-12', TUE = '2026-10-13';
     for(let i=0;i<100&&!window.__store.submissions[key];i++)await new Promise(r=>setTimeout(r,10));
     const saved=window.__store.submissions[key];
     session={mode:'director'};
-    currentSubState={hwPracticeFilter:'arithmetic'};
+    currentSubState={hwPracticeFilter:'arithmetic',hwHistoryDate:date};
     const html=renderHomeworkReview();
     return {noEmpty,timerPrompted,exception:saved?.homeworkPracticeException, timer:saved?.homeworkTimerException,status:saved?.status,classified:homeworkPracticeState(saved)==='arithmetic',badge:renderHomeworkPracticeBadge(saved).includes('연산 과제'),filter:html.includes('연산 과제 1건'),score:homeworkScoreEvidence([date],()=>({...saved,timerPhotos:['timer.jpg'],homeworkTimerException:''}),sid).base};
   });
