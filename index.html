@@ -3759,7 +3759,7 @@ function homeworkScoreEvidence(dates,lookup,stuId,known=homeworkRecordKnown,less
     if(isLegacyHomeworkDate(date)||date>=todayISO()||(!sub&&!known(date,stuId))||lessonDate>todayISO())return {date,state:'unknown',points:null};
     if(claim==='pending')return {date,state:'pending',points:null};
     const submitted=homeworkSubmittedByStudent(sub);
-    if(!submitted||submissionIsRejected(sub,date))return {date,state:claim==='rejected'?'claim-rejected':'missing',points:0};
+    if(!submitted||submissionIsRejected(sub,date)){if(lessonDate<HOMEWORK_ZERO_BASE_START&&!submitted)return {date,state:'unknown',points:null};return {date,state:claim==='rejected'?'claim-rejected':'missing',points:0};}
     if(!submissionIsApproved(sub,date))return {date,state:'pending',points:null};
     const practice=homeworkPracticeState(sub),timer=homeworkTimerState(sub);
     return {date,state:'submitted',practice,timer,points:8-Number(practice==='missing')-Number(['missing','not-measured'].includes(timer))};
@@ -3780,12 +3780,12 @@ function homeworkQualityDisplay(rec){
 const HOMEWORK_QUALITY_ADJUSTMENTS=[{value:-5,label:'엉망 (-5점)'},{value:-2,label:'중간 (-2점)'},{value:1,label:'기본 (+1점)'},{value:2,label:'굿 (+2점)'}];
 function calculateHomeworkQuality(evidence,adjustment){
   const base=evidence.base;
-  if(!Number.isFinite(base)||base<0||base>8||!(HOMEWORK_QUALITY_ADJUSTMENTS.some(item=>item.value===adjustment)||adjustment===0))return null;
+  if(!Number.isFinite(base)||base<0||base>8||!(HOMEWORK_QUALITY_ADJUSTMENTS.some(item=>item.value===adjustment)||(adjustment===0&&(evidence.noSubmission||evidence.defaultPreview))))return null;
   return {version:1,base,baseMode:'daily-average',adjustment,total:Math.round(Math.max(0,Math.min(10,base+adjustment))*10)/10,practiceMissing:evidence.practiceMissing,timerMissing:evidence.timerMissing,incomplete:evidence.incomplete,dates:evidence.dates,dailyScores:evidence.rows};
 }
 function homeworkQualityWithDefault(rec,evidence){
   if(evidence.lessonDate<HOMEWORK_ZERO_BASE_START||homeworkScoreValue(rec)!==null||rec?.homeworkCompletionLevel||evidence.base===null)return rec;
-  return {...rec,homeworkQualityScore:calculateHomeworkQuality(evidence,0)};
+  return {...rec,homeworkQualityScore:calculateHomeworkQuality({...evidence,defaultPreview:true},0)};
 }
 async function reviewHomeworkNoClaim(clsId,lesson,stuId,date,decision){
   if(session?.mode!=='director'||!['approved','rejected'].includes(decision))return;
@@ -3814,10 +3814,10 @@ function renderHomeworkQualityEditor(cls,s,date,rec,evidence){
     <b>숙제 완성도 ${score===null?(evidence.allExcluded?'숙제 없음':'미평가'):score+'/10점'}</b>
     <div style="margin-top:5px;">${evidence.rows.map(r=>`<div style="padding:4px 0;border-bottom:1px solid var(--line);"><b>${fmtDate(r.date)}</b> · ${labels[r.state]} ${r.state==='submitted'?` · 풀이 ${r.practice==='missing'?'−1':r.practice==='print'||r.practice==='arithmetic'?'면제':'✓'} · 타이머 ${r.timer==='attached'?'✓':'−1'}`:''} ${r.points!==null?` · <b>${r.points}점</b>`:''}
     ${homeworkNoClaim(subForClass(s.id,cls.id,r.date))?`<div class="row" style="gap:4px;margin-top:3px;"><button type="button" class="btn sm outline" onclick="reviewHomeworkNoClaim('${cls.id}','${date}','${s.id}','${r.date}','approved')" ${r.state==='excluded'?'disabled':''}>숙제 없음 인정</button><button type="button" class="btn sm outline" onclick="reviewHomeworkNoClaim('${cls.id}','${date}','${s.id}','${r.date}','rejected')" ${r.state==='claim-rejected'?'disabled':''}>숙제 있음</button></div>`:''}</div>`).join('')}</div>
-    <div style="margin-top:6px;">인증 평균: <b>${evidence.base===null?(evidence.allExcluded?'평가 제외':'확인 필요'):evidence.base+' / 8점'}</b> · 대상 ${evidence.activeCount}일</div>
+    <div style="margin-top:6px;">인증 평균: ${evidence.noSubmission?'전부 미제출 · ':''}<b>${evidence.base===null?(evidence.allExcluded?'평가 제외':'확인 필요'):evidence.base+' / 8점'}</b> · 대상 ${evidence.activeCount}일</div>
     <label>실제 숙제 확인<select data-quality-adjust ${evidence.base===null?'disabled':''}><option value="">${evidence.noSubmission?'미확인 (0점)':'선택'}</option>${HOMEWORK_QUALITY_ADJUSTMENTS.map(item=>`<option value="${item.value}" ${prior?.adjustment===item.value?'selected':''}>${item.label}</option>`).join('')}</select></label>
     <button type="button" class="btn sm gold" ${evidence.base===null?'disabled':''} onclick="saveHomeworkQuality('${cls.id}','${date}','${s.id}',this)">점수 확정</button>
-    <div style="color:#8a8674;">날짜별 8점 평균 + 실제 확인 점수. 승인된 숙제 없음은 제외. 확정점수는 재평가 전까지 유지됩니다.</div>
+    <div style="color:#8a8674;">날짜별 8점 평균 + 실제 확인 점수. 승인된 숙제 없음은 제외. 확정점수는 재평가 전까지 유지됩니다.</div>${prior&&prior.base!==evidence.base?'<div style="color:var(--red);">인증 평균이 변경되었습니다. 기존 확정점수를 다시 확인해 주세요.</div>':''}
   </div>`;
 }
 function renderClassRow(cls, s, date, rec, hwText, bookNames, focusRecommended=false){
