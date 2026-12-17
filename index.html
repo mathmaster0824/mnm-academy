@@ -3758,6 +3758,9 @@ function homeworkScoreEvidence(dates,lookup,stuId,known=homeworkRecordKnown,less
     if(claim==='approved')return {date,state:'excluded',points:null};
     if(isLegacyHomeworkDate(date)||date>=todayISO()||(!sub&&!known(date,stuId))||lessonDate>todayISO())return {date,state:'unknown',points:null};
     if(claim==='pending')return {date,state:'pending',points:null};
+    // 원장이 직접 제출로 인정한 날은 사진이 없어도 8점. 인증 취소는 미제출 0점.
+    if(homeworkIsTeacherDirect(sub)&&submissionIsApproved(sub,date))return {date,state:'manual',points:8};
+    if(String(sub?.status||'').trim()==='미인증')return {date,state:'revoked',points:0};
     const submitted=homeworkSubmittedByStudent(sub);
     if(!submitted||submissionIsRejected(sub,date)){if(lessonDate<HOMEWORK_ZERO_BASE_START&&!submitted)return {date,state:'unknown',points:null};return {date,state:claim==='rejected'?'claim-rejected':'missing',points:0};}
     if(!submissionIsApproved(sub,date))return {date,state:'pending',points:null};
@@ -3785,7 +3788,16 @@ function calculateHomeworkQuality(evidence,adjustment){
 }
 function homeworkQualityWithDefault(rec,evidence){
   if(evidence.allExcluded&&evidence.lessonDate>=HOMEWORK_ZERO_BASE_START)return {...rec,homeworkQualityScore:null,homeworkCompletionLevel:''};
-  if(evidence.lessonDate<HOMEWORK_ZERO_BASE_START||homeworkScoreValue(rec)!==null||rec?.homeworkCompletionLevel||evidence.base===null)return rec;
+  if(evidence.lessonDate<HOMEWORK_ZERO_BASE_START||evidence.base===null)return rec;
+  const prior=rec?.homeworkQualityScore;
+  if(homeworkScoreValue(rec)!==null){
+    // 기존 수동 인정/취소 결과도 재접속 시 반영한다. 다른 날짜의 확정평가는 그대로 유지한다.
+    const before=prior.dailyScores||[];
+    const changed=evidence.rows.some(row=>{const old=before.find(x=>x.date===row.date);return (['manual','revoked'].includes(row.state)||['manual','revoked'].includes(old?.state))&&row.points!==old?.points;});
+    if(changed&&prior.base!==evidence.base){const next=calculateHomeworkQuality({...evidence,defaultPreview:true},prior.adjustment);if(next)return {...rec,homeworkQualityScore:{...prior,...next}};}
+    return rec;
+  }
+  if(rec?.homeworkCompletionLevel)return rec;
   return {...rec,homeworkQualityScore:calculateHomeworkQuality({...evidence,defaultPreview:true},0)};
 }
 async function reviewHomeworkNoClaim(clsId,lesson,stuId,date,decision){
@@ -3810,7 +3822,7 @@ async function saveHomeworkQuality(clsId,date,stuId,button){
 }
 function renderHomeworkQualityEditor(cls,s,date,rec,evidence){
   const score=homeworkScoreValue(homeworkQualityWithDefault(rec,evidence)),prior=rec.homeworkQualityScore;
-  const labels={excluded:'숙제 없음 · 제외',pending:'확인 대기',unknown:'기록 확인 필요',missing:'미제출','claim-rejected':'숙제 있음 · 미제출',submitted:'제출'};
+  const labels={excluded:'숙제 없음 · 제외',pending:'확인 대기',unknown:'기록 확인 필요',missing:'미제출','claim-rejected':'숙제 있음 · 미제출',submitted:'제출',manual:'제출 (수동 인정)',revoked:'미제출 (수동 취소)'};
   return `<div data-homework-quality style="margin-top:8px;font-size:11px;">
     <b>숙제 완성도 ${score===null?(evidence.allExcluded?'숙제 없음':'미평가'):score+'/10점'}</b>
     <div style="margin-top:5px;">${evidence.rows.map(r=>`<div style="padding:4px 0;border-bottom:1px solid var(--line);"><b>${fmtDate(r.date)}</b> · ${labels[r.state]} ${r.state==='submitted'?` · 풀이 ${r.practice==='missing'?'−1':r.practice==='print'||r.practice==='arithmetic'?'면제':'✓'} · 타이머 ${r.timer==='attached'?'✓':'−1'}`:''} ${r.points!==null?` · <b>${r.points}점</b>`:''}
@@ -3818,7 +3830,7 @@ function renderHomeworkQualityEditor(cls,s,date,rec,evidence){
     <div style="margin-top:6px;">인증 평균: ${evidence.noSubmission?'전부 미제출 · ':''}<b>${evidence.base===null?(evidence.allExcluded?'평가 제외':'확인 필요'):evidence.base+' / 8점'}</b> · 대상 ${evidence.activeCount}일</div>
     <label>실제 숙제 확인<select data-quality-adjust ${evidence.base===null?'disabled':''}><option value="">${evidence.noSubmission?'미확인 (0점)':'선택'}</option>${HOMEWORK_QUALITY_ADJUSTMENTS.map(item=>`<option value="${item.value}" ${prior?.adjustment===item.value?'selected':''}>${item.label}</option>`).join('')}</select></label>
     <button type="button" class="btn sm gold" ${evidence.base===null?'disabled':''} onclick="saveHomeworkQuality('${cls.id}','${date}','${s.id}',this)">점수 확정</button>
-    <div style="color:#8a8674;">날짜별 8점 평균 + 실제 확인 점수. 승인된 숙제 없음은 제외. 확정점수는 재평가 전까지 유지됩니다.</div>${prior&&prior.base!==evidence.base?'<div style="color:var(--red);">인증 평균이 변경되었습니다. 기존 확정점수를 다시 확인해 주세요.</div>':''}
+    <div style="color:#8a8674;">날짜별 8점 평균 + 실제 확인 점수. 수동 제출 인정은 8점, 숙제 없음 인정은 제외.</div>${prior&&prior.base!==evidence.base?'<div style="color:var(--red);">인증 평균이 변경되었습니다. 기존 확정점수를 다시 확인해 주세요.</div>':''}
   </div>`;
 }
 function renderClassRow(cls, s, date, rec, hwText, bookNames, focusRecommended=false){
@@ -7114,6 +7126,27 @@ function hwVerifyUiSet(k,v,clearMs){
   render();
   if(v && clearMs) setTimeout(()=>{ if(hwVerifyUi[k]===v){ delete hwVerifyUi[k]; render(); } },clearMs);
 }
+// 명시적으로 수동 인증을 변경하면 해당 검사 기간의 확정 점수도 기존 실제 평가를 유지한 채 재계산한다.
+async function syncHomeworkQualityAfterVerification(clsId,stuId,date){
+  const cls=classById(clsId);if(!cls)return;
+  for(let n=1;n<=7;n++){
+    const lesson=addDaysISO(date,n);
+    if(!homeworkDateRangeDates(cls.dayGroup,lesson).includes(date))continue;
+    if(lesson<HOMEWORK_ZERO_BASE_START||lesson>todayISO())return;
+    const key=clsId+'_'+lesson;
+    let rec=db.classRecords[key]?.[stuId];
+    if(!rec){try{const snap=await fsdb.collection('classRecords').doc(key).get({source:'server'});if(snap.exists){db.classRecords[key]=snap.data();rec=db.classRecords[key]?.[stuId];}}catch(e){console.warn('[숙제 점수 조회 실패]',e?.code||e);return;}}
+    if(homeworkScoreValue(rec)===null)return;
+    const evidence=homeworkScoreEvidence(homeworkDateRangeDates(cls.dayGroup,lesson),d=>subForClass(stuId,clsId,d),stuId,undefined,lesson,rec.homeworkNoDecisions||{});
+    const value=calculateHomeworkQuality({...evidence,defaultPreview:true},rec.homeworkQualityScore.adjustment);
+    if(value&&value.base!==rec.homeworkQualityScore.base){
+      const prior=rec.homeworkQualityScore;
+      const ok=await updateClassRec(clsId,lesson,stuId,'homeworkQualityScore',{...prior,...value,baseUpdatedAt:new Date().toISOString()});
+      if(!ok)alert('인증 상태는 저장됐지만 확정 점수 갱신에 실패했어요. 반별 페이지에서 점수를 다시 확정해 주세요.');
+    }
+    return;
+  }
+}
 async function toggleHomeworkVerify(clsId,stuId,date){
   if(!session || session.mode!=='director') return;   // 학생에게는 수정 권한이 없다
   const uk=hwVerifyUiKey(stuId,clsId,date);
@@ -7135,6 +7168,7 @@ async function toggleHomeworkVerify(clsId,stuId,date){
   if(ok){
     db.submissions[key]={...(existing||{}),...patch};   // 저장에 성공한 뒤에만 화면 데이터를 바꾼다
     hwVerifyUiSet(uk,{state:'saved',msg:wantVerified?'인증 저장됨':'미인증 저장됨'},2500);
+    await syncHomeworkQualityAfterVerification(clsId,stuId,date);
   }else{
     hwVerifyUiSet(uk,{state:'error',msg:'저장 실패 · 다시 눌러주세요'},6000);
   }
