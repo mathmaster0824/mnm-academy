@@ -349,6 +349,28 @@ const LESSON = '2026-10-14', MON = '2026-10-12', TUE = '2026-10-13';
     return {rejectedEmptyPrint,timerPrompted,timerBackPreserved,timerAttached:homeworkTimerState(saved)==='attached'&&saved?.homeworkTimerException==='',normal:saved?.status==='제출완료'&&saved?.homeworkPracticeException===''&&homeworkPracticeState(saved)==='attached',listed:html.includes('풀이과정 첨부')&&html.includes('과거 날짜 조회')===false&&html.includes('풀이과정 제출 현황')};
   });
   check('빈 프린트 과제 제출 차단, 풀이 사진이 있으면 바로 제출하고 원장 전체 목록 분류에 표시',practiceFlow.rejectedEmptyPrint&&practiceFlow.normal&&practiceFlow.listed&&practiceFlow.timerPrompted&&practiceFlow.timerBackPreserved&&practiceFlow.timerAttached,JSON.stringify(practiceFlow));
+  const arithmeticFlow=await page.evaluate(async()=>{
+    const sid='stu_old',date='2026-12-15',key=sid+'_'+date;
+    session={mode:'student',studentId:sid};
+    currentSubState={_draftSubKey:key,_draftSub:{hwPhotos:[],practicePhotos:[],timerPhotos:[],memo:''}};
+    await submitHomework(sid,date);
+    document.getElementById('homeworkPracticeDialog').querySelector('[data-arithmetic]').click();
+    await new Promise(r=>setTimeout(r,30));
+    const noEmpty=!window.__store.submissions[key]&&!!currentSubState._draftSub;
+    currentSubState._draftSub.hwPhotos=['arithmetic.jpg'];
+    await submitHomework(sid,date);
+    document.getElementById('homeworkPracticeDialog').querySelector('[data-arithmetic]').click();
+    const timerDialog=document.getElementById('homeworkTimerDialog');
+    const timerPrompted=!!timerDialog&&timerDialog.open;
+    timerDialog.querySelector('[data-not-measured]').click();
+    for(let i=0;i<100&&!window.__store.submissions[key];i++)await new Promise(r=>setTimeout(r,10));
+    const saved=window.__store.submissions[key];
+    session={mode:'director'};
+    currentSubState={hwPracticeFilter:'arithmetic'};
+    const html=renderHomeworkReview();
+    return {noEmpty,timerPrompted,exception:saved?.homeworkPracticeException, timer:saved?.homeworkTimerException,status:saved?.status,classified:homeworkPracticeState(saved)==='arithmetic',badge:renderHomeworkPracticeBadge(saved).includes('연산 과제'),filter:html.includes('연산 과제 1건'),score:homeworkScoreEvidence([date],()=>({...saved,timerPhotos:['timer.jpg'],homeworkTimerException:''}),sid).base};
+  });
+  check('연산 예외: 과제 사진 필수, 타이머 확인 유지, 예외 기록과 원장 분류, 풀이 감점 없음',arithmeticFlow.noEmpty&&arithmeticFlow.timerPrompted&&arithmeticFlow.exception==='arithmetic'&&arithmeticFlow.timer==='not-measured'&&arithmeticFlow.status==='제출완료'&&arithmeticFlow.classified&&arithmeticFlow.badge&&arithmeticFlow.filter&&arithmeticFlow.score===8,JSON.stringify(arithmeticFlow));
   const quality=await page.evaluate(async()=>{
     const dates=['2026-12-14','2026-12-15'];
     const good={status:'제출완료',submittedAt:'2026-12-14T10:00:00Z',hwPhotos:['hw'],practicePhotos:['p'],timerPhotos:['t']};
