@@ -351,6 +351,7 @@ const LESSON = '2026-10-14', MON = '2026-10-12', TUE = '2026-10-13';
   check('빈 프린트 과제 제출 차단, 풀이 사진이 있으면 바로 제출하고 원장 전체 목록 분류에 표시',practiceFlow.rejectedEmptyPrint&&practiceFlow.normal&&practiceFlow.listed&&practiceFlow.timerPrompted&&practiceFlow.timerBackPreserved&&practiceFlow.timerAttached,JSON.stringify(practiceFlow));
   const arithmeticFlow=await page.evaluate(async()=>{
     const sid='stu_old',date='2026-12-15',key=sid+'_'+date;
+    todayISO=()=> '2026-12-17';
     session={mode:'student',studentId:sid};
     currentSubState={_draftSubKey:key,_draftSub:{hwPhotos:[],practicePhotos:[],timerPhotos:[],memo:''}};
     await submitHomework(sid,date);
@@ -363,10 +364,10 @@ const LESSON = '2026-10-14', MON = '2026-10-12', TUE = '2026-10-13';
     const timerDialog=document.getElementById('homeworkTimerDialog');
     const timerPrompted=!!timerDialog&&timerDialog.open;
     timerDialog.querySelector('[data-not-measured]').click();
-    for(let i=0;i<100&&!window.__store.submissions[key];i++)await new Promise(r=>setTimeout(r,10));
+    for(let i=0;i<100&&(!window.__store.submissions[key]||db.submissions[key]?.homeworkPracticeException!=='arithmetic');i++)await new Promise(r=>setTimeout(r,10));
     const saved=window.__store.submissions[key];
     session={mode:'director'};
-    currentSubState={hwPracticeFilter:'arithmetic'};
+    currentSubState={hwPracticeFilter:'arithmetic',hwHistoryDate:date};
     const html=renderHomeworkReview();
     return {noEmpty,timerPrompted,exception:saved?.homeworkPracticeException, timer:saved?.homeworkTimerException,status:saved?.status,classified:homeworkPracticeState(saved)==='arithmetic',badge:renderHomeworkPracticeBadge(saved).includes('연산 과제'),filter:html.includes('연산 과제 1건'),score:homeworkScoreEvidence([date],()=>({...saved,timerPhotos:['timer.jpg'],homeworkTimerException:''}),sid).base};
   });
@@ -374,14 +375,14 @@ const LESSON = '2026-10-14', MON = '2026-10-12', TUE = '2026-10-13';
   const quality=await page.evaluate(async()=>{
     const dates=['2026-12-14','2026-12-15'];
     const good={status:'제출완료',submittedAt:'2026-12-14T10:00:00Z',hwPhotos:['hw'],practicePhotos:['p'],timerPhotos:['t']};
-    const evidence=(a,b)=>homeworkScoreEvidence(dates,d=>d===dates[0]?a:b,'stu_old');
+    const evidence=(a,b)=>homeworkScoreEvidence(dates,d=>d===dates[0]?a:b,'stu_old',()=>true,'2026-12-17');
     const full=evidence(good,good);
     const missing=evidence({...good,practicePhotos:[],timerPhotos:[]},{...good,practicePhotos:[],timerPhotos:[]});
     const print=evidence({...good,practicePhotos:[],homeworkPracticeException:'print'},good);
     const incomplete=evidence(good,null);
     return {normal:calculateHomeworkQuality(full,1,null).total,excellent:calculateHomeworkQuality(full,2,null).total,missing:calculateHomeworkQuality(missing,1,null).total,print:print.base,incomplete:incomplete.base,manual:calculateHomeworkQuality(incomplete,-2,5).total,poor:calculateHomeworkQuality(full,-5,null).total,mid:calculateHomeworkQuality(full,-2,null).total,zero:homeworkQualityDisplay({homeworkQualityScore:calculateHomeworkQuality(incomplete,-5,2)}),invalid:calculateHomeworkQuality(full,0,null)===null,options:HOMEWORK_QUALITY_ADJUSTMENTS.map(x=>x.value).join(','),legacy:homeworkQualityDisplay({homeworkCompletionLevel:'상'})};
   });
-  check('10점제: 정상9·우수10·각 누락 -1(수업당 1회)·프린트 예외·미확인 수동 기본점수·기존 등급 보존',quality.normal===9&&quality.excellent===10&&quality.missing===7&&quality.print===8&&quality.incomplete===null&&quality.manual===3&&quality.zero==='0/10점'&&quality.poor===3&&quality.mid===6&&quality.invalid&&quality.options==='-5,-2,1,2'&&quality.legacy==='상',JSON.stringify(quality));
+  check('10점제: 정상9·우수10·각 누락 -1(수업당 1회)·프린트 예외·부분 미제출 자동 평균·기존 등급 보존',quality.normal===9&&quality.excellent===10&&quality.missing===7&&quality.print===8&&quality.incomplete===4&&quality.manual===2&&quality.zero==='0/10점'&&quality.poor===3&&quality.mid===6&&quality.invalid&&quality.options==='-5,-2,1,2'&&quality.legacy==='상',JSON.stringify(quality));
   const zeroQuality=await page.evaluate(()=>{
     const oldToday=todayISO;todayISO=()=> '2026-12-17';
     try{
@@ -395,7 +396,28 @@ const LESSON = '2026-10-14', MON = '2026-10-12', TUE = '2026-10-13';
       return {base:none.base,defaultScore:homeworkScoreValue(homeworkQualityWithDefault({},none)),adjustments:[-5,-2,0,1,2].map(a=>calculateHomeworkQuality(none,a,null).total).join(','),direct:direct.base,partial:partial.base,unloaded:unloaded.base,future:future.base,old:old.base,prior:homeworkQualityWithDefault(prior,none)===prior,legacy:homeworkQualityWithDefault({homeworkCompletionLevel:'상'},none).homeworkQualityScore===undefined,ui:html.includes('0/10점')&&html.includes('전부 미제출')&&!html.includes('data-quality-base')};
     }finally{todayISO=oldToday;}
   });
-  check('숙제 전부 미제출 기본 0점·실제 확인만 가산·조회 실패 및 기존 평가 보존',zeroQuality.base===0&&zeroQuality.defaultScore===0&&zeroQuality.adjustments==='0,0,0,1,2'&&zeroQuality.direct===0&&zeroQuality.partial===null&&zeroQuality.unloaded===null&&zeroQuality.future===null&&zeroQuality.old===null&&zeroQuality.prior&&zeroQuality.legacy&&zeroQuality.ui,JSON.stringify(zeroQuality));
+  check('숙제 전부 미제출 기본 0점·실제 확인만 가산·조회 실패 및 기존 평가 보존',zeroQuality.base===0&&zeroQuality.defaultScore===0&&zeroQuality.adjustments==='0,0,0,1,2'&&zeroQuality.direct===0&&zeroQuality.partial===4&&zeroQuality.unloaded===null&&zeroQuality.future===null&&zeroQuality.old===null&&zeroQuality.prior&&zeroQuality.legacy&&zeroQuality.ui,JSON.stringify(zeroQuality));
+  const noHomeworkFlow=await page.evaluate(async()=>{
+    const sid='stu_old',cid='cls_old',date='2026-12-16',lesson='2026-12-21',key=sid+'_'+date;
+    todayISO=()=> '2026-12-17';
+    session={mode:'student',studentId:sid};
+    currentSubState={subDate:date};
+    const form=renderSubmissionCard(sid,false);
+    await requestHomeworkNone(sid,date);
+    const claim=window.__store.submissions[key];
+    const pending=homeworkClaimState(claim,'')==='pending';
+    await reviewHomeworkNoClaim(cid,lesson,sid,date,'approved');
+    const protectedDecision=!db.classRecords[cid+'_'+lesson]?.[sid]?.homeworkNoDecisions;
+    session={mode:'director'};
+    todayISO=()=> '2026-12-21';
+    await reviewHomeworkNoClaim(cid,lesson,sid,date,'approved');
+    const approved=homeworkClaimDecision(sid,cid,date)==='approved';
+    const dates=homeworkDateRangeDates('mon-wed',lesson);
+    const evidence=homeworkScoreEvidence(dates,d=>subForClass(sid,cid,d),sid,()=>true,lesson,db.classRecords[cid+'_'+lesson]?.[sid]?.homeworkNoDecisions);
+    await reviewHomeworkNoClaim(cid,lesson,sid,date,'rejected');
+    return {button:form.includes('숙제 없음'),pending,protectedDecision,approved,count:evidence.activeCount,excluded:evidence.rows.find(r=>r.date===date)?.state,rejected:homeworkClaimDecision(sid,cid,date)==='rejected',noPhotos:!!claim&&!claim.submittedAt&&!claim.hwPhotos?.length};
+  });
+  check('숙제 없음: 학생 신청·원장만 승인·5일 중 1일 제외·거절·사진 없이 별도 기록',noHomeworkFlow.button&&noHomeworkFlow.pending&&noHomeworkFlow.protectedDecision&&noHomeworkFlow.approved&&noHomeworkFlow.count===4&&noHomeworkFlow.excluded==='excluded'&&noHomeworkFlow.rejected&&noHomeworkFlow.noPhotos,JSON.stringify(noHomeworkFlow));
   const unknownFlow=await page.evaluate(async()=>{
     const sid='stu_old',aid='unknown-answer-test',id=answerSubmissionId(aid,sid);
     const assignment={id:aid,title:'모름 테스트',studentIds:[sid],problems:[{no:1,type:'mc',answer:'2'},{no:2,type:'short',answer:'5'},{no:3,type:'constructed'}]};
