@@ -396,7 +396,7 @@ const LESSON = '2026-10-14', MON = '2026-10-12', TUE = '2026-10-13';
       return {base:none.base,defaultScore:homeworkScoreValue(homeworkQualityWithDefault({},none)),adjustments:[-5,-2,0,1,2].map(a=>calculateHomeworkQuality(none,a,null).total).join(','),direct:direct.base,partial:partial.base,unloaded:unloaded.base,future:future.base,old:old.base,prior:homeworkQualityWithDefault(prior,none)===prior,legacy:homeworkQualityWithDefault({homeworkCompletionLevel:'상'},none).homeworkQualityScore===undefined,ui:html.includes('0/10점')&&html.includes('전부 미제출')&&!html.includes('data-quality-base')};
     }finally{todayISO=oldToday;}
   });
-  check('숙제 전부 미제출 기본 0점·실제 확인만 가산·조회 실패 및 기존 평가 보존',zeroQuality.base===0&&zeroQuality.defaultScore===0&&zeroQuality.adjustments==='0,0,0,1,2'&&zeroQuality.direct===0&&zeroQuality.partial===4&&zeroQuality.unloaded===null&&zeroQuality.future===null&&zeroQuality.old===null&&zeroQuality.prior&&zeroQuality.legacy&&zeroQuality.ui,JSON.stringify(zeroQuality));
+  check('숙제 전부 미제출 기본 0점·실제 확인만 가산·조회 실패 및 기존 평가 보존',zeroQuality.base===0&&zeroQuality.defaultScore===0&&zeroQuality.adjustments==='0,0,0,1,2'&&zeroQuality.direct===4&&zeroQuality.partial===4&&zeroQuality.unloaded===null&&zeroQuality.future===null&&zeroQuality.old===null&&zeroQuality.prior&&zeroQuality.legacy&&zeroQuality.ui,JSON.stringify(zeroQuality));
   const noHomeworkFlow=await page.evaluate(async()=>{
     const sid='stu_old',cid='cls_old',date='2026-12-16',lesson='2026-12-21',key=sid+'_'+date;
     todayISO=()=> '2026-12-17';
@@ -418,6 +418,24 @@ const LESSON = '2026-10-14', MON = '2026-10-12', TUE = '2026-10-13';
     return {button:form.includes('숙제 없음'),pending,protectedDecision,approved,count:evidence.activeCount,excluded:evidence.rows.find(r=>r.date===date)?.state,rejected:homeworkClaimDecision(sid,cid,date)==='rejected',noPhotos:!!claim&&!claim.submittedAt&&!claim.hwPhotos?.length};
   });
   check('숙제 없음: 학생 신청·원장만 승인·5일 중 1일 제외·거절·사진 없이 별도 기록',noHomeworkFlow.button&&noHomeworkFlow.pending&&noHomeworkFlow.protectedDecision&&noHomeworkFlow.approved&&noHomeworkFlow.count===4&&noHomeworkFlow.excluded==='excluded'&&noHomeworkFlow.rejected&&noHomeworkFlow.noPhotos,JSON.stringify(noHomeworkFlow));
+  const manualScoreFlow=await page.evaluate(async()=>{
+    const sid='stu_old',cid='cls_old',date='2026-12-18',lesson='2026-12-21',key=cid+'_'+lesson;
+    session={mode:'director'};
+    todayISO=()=> '2026-12-21';
+    const dates=homeworkDateRangeDates('mon-wed',lesson);
+    const evidence=()=>homeworkScoreEvidence(dates,d=>subForClass(sid,cid,d),sid,()=>true,lesson,db.classRecords[key]?.[sid]?.homeworkNoDecisions);
+    const before=evidence();
+    await updateClassRec(cid,lesson,sid,'homeworkQualityScore',calculateHomeworkQuality(before,2));
+    await toggleHomeworkVerify(cid,sid,date);
+    const after=evidence();
+    const persisted=window.__store.classRecords[key]?.[sid]?.homeworkQualityScore;
+    const rec=db.classRecords[key]?.[sid];
+    const ui=renderHomeworkQualityEditor(classById(cid),studentById(sid),lesson,rec,after);
+    await toggleHomeworkVerify(cid,sid,date);
+    const back=evidence(),backSaved=window.__store.classRecords[key]?.[sid]?.homeworkQualityScore;
+    return {before:before.base,after:after.base,stored:persisted?.total,adjustment:persisted?.adjustment,manual:ui.includes('제출 (수동 인정)'),back:back.base,backStored:backSaved?.total,photoFree:!db.submissions[sid+'_'+date]?.submittedAt};
+  });
+  check('수동 인증/취소: 5일 평균 즉시 반영, 확정된 실제 평가 유지, 저장 및 되돌림',manualScoreFlow.before===0&&manualScoreFlow.after===1.6&&manualScoreFlow.stored===3.6&&manualScoreFlow.adjustment===2&&manualScoreFlow.manual&&manualScoreFlow.back===0&&manualScoreFlow.backStored===2&&manualScoreFlow.photoFree,JSON.stringify(manualScoreFlow));
   const unknownFlow=await page.evaluate(async()=>{
     const sid='stu_old',aid='unknown-answer-test',id=answerSubmissionId(aid,sid);
     const assignment={id:aid,title:'모름 테스트',studentIds:[sid],problems:[{no:1,type:'mc',answer:'2'},{no:2,type:'short',answer:'5'},{no:3,type:'constructed'}]};

@@ -2,7 +2,7 @@ const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict');
 const html=fs.readFileSync('index.html','utf8');
 for(const [,attrs,code] of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi))if(!/\bsrc\s*=/.test(attrs)&&!attrs.includes('application/json'))new vm.Script(code);
 const extract=name=>{const start=html.search(new RegExp('^(?:async )?function '+name+'\\(','m'));assert(start>=0,name);const line=html.slice(start,html.indexOf('\n',start));return line.trim().endsWith('}')?line:html.slice(start,html.indexOf('\n}',start)+2)};
-const names=['homeworkSubmittedByStudent','homeworkPracticeState','homeworkTimerState','homeworkNoClaim','homeworkClaimState','homeworkScoreEvidence','homeworkScoreValue','homeworkQualityDisplay','calculateHomeworkQuality','homeworkQualityWithDefault','saveHomeworkQuality','renderHomeworkQualityEditor','mrInputForStudent'];
+const names=['homeworkSubmittedByStudent','homeworkIsTeacherDirect','homeworkPracticeState','homeworkTimerState','homeworkNoClaim','homeworkClaimState','homeworkScoreEvidence','homeworkScoreValue','homeworkQualityDisplay','calculateHomeworkQuality','homeworkQualityWithDefault','saveHomeworkQuality','renderHomeworkQualityEditor','mrInputForStudent'];
 const consts=['HOMEWORK_ZERO_BASE_START','HOMEWORK_QUALITY_ADJUSTMENTS'].map(n=>html.match(new RegExp('^const '+n+'=.*;$','m'))[0]);
 const cls={id:'class_a',name:'class a',dayGroup:'tue-thu'}, student={id:'fake',name:'Fake'}, dates=['2026-12-15','2026-12-16'], lesson='2026-12-17';
 let known=true,subs={},saved=[],alerts=[];
@@ -14,9 +14,9 @@ const good={status:'제출완료',submittedAt:'2026-12-15T10:00Z',hwPhotos:['hw'
   const none=evidence(null,null);
   assert.equal(none.base,0);assert.equal(c.homeworkScoreValue(c.homeworkQualityWithDefault({},none)),0);
   for(const [adjust,total] of [[-5,0],[-2,0],[0,0],[1,1],[2,2]])assert.equal(c.calculateHomeworkQuality(none,adjust,8).total,total);
-  assert.equal(evidence(good,null).base,4);assert.equal(evidence(direct,null).base,0);assert.equal(evidence(null,null,()=>false).base,null);
+  assert.equal(evidence(good,null).base,4);assert.equal(evidence(direct,null).base,4);assert.equal(evidence(null,null,()=>false).base,null);
   assert.equal(evidence(null,null,()=>true,'2026-12-16').base,null);assert.equal(evidence(null,null,()=>true,'2026-12-18').base,null);
-  assert.equal(evidence(good,good).base,8);assert.equal(c.calculateHomeworkQuality(evidence(good,good),2,null).total,10);
+  assert.equal(evidence(good,good).base,8);assert.equal(evidence(direct,good).base,8);assert.equal(evidence({...direct,status:'미인증'},good).base,4);assert.equal(evidence({...good,status:'미인증'},good).base,4);assert.equal(c.homeworkScoreValue(c.homeworkQualityWithDefault({homeworkQualityScore:c.calculateHomeworkQuality(none,2)},evidence(direct,null))),6);assert.equal(c.calculateHomeworkQuality(evidence(good,good),2,null).total,10);
   const print={...good,practicePhotos:[],homeworkPracticeException:'print'},arithmetic={...good,practicePhotos:[],homeworkPracticeException:'arithmetic'};
   assert.equal(evidence(print,arithmetic).base,8);
   assert.equal(evidence({...good,timerPhotos:[],practicePhotos:[]},good).base,7);
@@ -39,6 +39,7 @@ const good={status:'제출완료',submittedAt:'2026-12-15T10:00Z',hwPhotos:['hw'
   const baseRaw={recs:{[cls.id]:[{date:lesson,data:{[student.id]:{attendance:'출석'}}}]},subs:[],plans:[],qualityStart:'2026-11-24',qualityEnd:'2027-01-01'};
   const data=c.mrInputForStudent(student,'2026-12',baseRaw);assert.equal(c.homeworkScoreValue(data.records[0].rec),0);assert(!baseRaw.recs[cls.id][0].data[student.id].homeworkQualityScore);
   const partial=c.mrInputForStudent(student,'2026-12',{...baseRaw,subs:[{...good,key:'fake_2026-12-15',studentId:'fake',date:dates[0],classId:cls.id}]});assert.equal(c.homeworkScoreValue(partial.records[0].rec),4);
+  const manual=c.mrInputForStudent(student,'2026-12',{...baseRaw,subs:[{...direct,key:'fake_2026-12-15',studentId:'fake',date:dates[0],classId:cls.id}]});assert.equal(c.homeworkScoreValue(manual.records[0].rec),4);
   const priorMonth=c.mrInputForStudent(student,'2026-12',{...baseRaw,subs:[{...good,key:'fake_2026-11-30',studentId:'fake',date:'2026-11-30',classId:cls.id}]});assert.equal(priorMonth.submissions.length,0);
   console.log('PASS: syntax, confirmed no-submission 0 base, 0/0/0/1/2 scores, teacher-direct, partial/unknown/future/historic safeguards, existing scores, print/arithmetic, 2/5-day averages, approved/rejected/pending/all-excluded claims, decimal scores, UI, save, monthly default');
 })().catch(e=>{console.error(e);process.exit(1)});
