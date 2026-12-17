@@ -6,6 +6,8 @@ on:
     paths:
       - index.html
       - tests/homework-verify.test.js
+      - tests/stad-apply-toggle.test.js
+      - tests/stad-month-history.test.js
       - tests/yeopjeon.test.js
       - textbook-page-progress.js
       - tests/textbook-page-progress.test.cjs
@@ -35,6 +37,8 @@ jobs:
         run: node --check tests/homework-verify.test.js
       - name: Run homework verification regression tests
         run: node tests/homework-verify.test.js
+      - name: Run STAD monthly applications and history regression tests
+        run: node tests/stad-apply-toggle.test.js && node tests/stad-month-history.test.js
       - name: Run class coin deduction and rewards regression tests
         run: node tests/yeopjeon.test.js
       - name: Verify textbook page records and lesson plans
