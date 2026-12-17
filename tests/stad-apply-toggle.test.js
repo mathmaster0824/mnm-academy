@@ -16,7 +16,7 @@ const check = (n, ok, d) => { results.push(ok); console.log(`STAD-APPLY ${ok ? '
   const setup = (today, mode, role) => page.evaluate(({ today, mode, role }) => {
     document.getElementById('loginScreen').style.display = 'none'; document.getElementById('appShell').style.display = 'block';
     session = role === 'student' ? { mode: 'student', studentId: 'stu_A' } : { mode: 'director' };
-    window.todayISO = () => today;
+    window.todayISO = () => today; window.academicTodayISO = () => today; currentSubState={};
     db.students = [{ id: 'stu_A', name: '가짜A', code: '1', classId: 'c', status: 'active', grade: '중1' }];
     db.stadSettings = { enabled: true, infoText: '안내', zoomLink: 'z', ...(mode ? { applyMode: mode } : {}) };
     window.__store.stadSettings = { main: JSON.parse(JSON.stringify(db.stadSettings)) };
@@ -35,7 +35,7 @@ const check = (n, ok, d) => { results.push(ok); console.log(`STAD-APPLY ${ok ? '
   check('수동 열기, 11/2: 신청 버튼 표시', (await applyBtn()) === 1);
   await page.evaluate(() => applyForStad('stu_A')); await page.waitForTimeout(150);
   const a = await apps();
-  check('수동 열기: 학생 신청이 이번 달(11월) 참여 대기(pending)로 저장', Object.values(a).length === 1 && Object.values(a)[0].status === 'pending' && Object.values(a)[0].month === '2026-11', JSON.stringify(a));
+  check('수동 열기: 학생 신청이 다음 달(12월) 참여 대기(pending)로 저장', Object.values(a).length === 1 && Object.values(a)[0].status === 'pending' && Object.values(a)[0].month === '2026-12', JSON.stringify(a));
   await setup('2026-11-25', '', 'student');
   await page.evaluate(() => applyForStad('stu_A')); await page.waitForTimeout(150);
   check('자동 기간(11/25) 신청은 기존대로 다음 달(12월) 참여', Object.values(await apps())[0]?.month === '2026-12');
@@ -45,6 +45,27 @@ const check = (n, ok, d) => { results.push(ok); console.log(`STAD-APPLY ${ok ? '
   await page.evaluate(() => applyForStad('stu_A')); await page.waitForTimeout(150);
   check('수동 닫기: 직접 호출해도 거절되고 저장 안 됨', Object.keys(await apps()).length === 0 && dialogs.some((d) => d.includes('신청 기간이 아니')));
 
+  await setup('2026-12-17', 'open', 'student');
+  check('12월 17일 수동 오픈: 1월 신청 버튼 표시', (await page.locator('#stadNextApplication').innerText()).includes('2027년 01월'));
+  await page.evaluate(() => applyForStad('stu_A')); await page.waitForTimeout(150);
+  check('12월 수동 모집: 2027년 1월 문서만 생성', Object.keys(await apps()).join(',')==='stu_A_2027-01');
+  await setup('2027-01-31', '', 'student');
+  check('자동 말일 모집: 1/31 → 2월, 12/31 → 다음해 1월',await page.evaluate(()=>stadTargetMonth()==='2027-02'&&stadTargetMonth('2026-12-31')==='2027-01'));
+  await setup('2026-12-17', 'open', 'student');
+  await page.evaluate(()=>{
+    db.stadApplications={'stu_A_2026-11':{studentId:'stu_A',month:'2026-11',status:'approved'},'stu_A_2027-01':{studentId:'stu_A',month:'2027-01',status:'approved'}};
+    render();
+  });
+  check('11월 참여 이력 + 1월 사전 승인: 12월 출석/정산 비활성, 1월 확정 표시', (await page.locator('#stadNextApplication').innerText()).includes('참여 확정') && !(await page.locator('#mainArea').innerText()).includes('오늘의 계획'));
+  await page.evaluate(()=>{db.stadApplications['stu_A_2026-12']={studentId:'stu_A',month:'2026-12',status:'approved'};delete db.stadApplications['stu_A_2027-01'];render();});
+  check('이번 달 참여자도 별도로 다음 달 신청 가능', (await applyBtn())===1 && (await page.locator('#mainArea').innerText()).includes('오늘의 계획'));
+  await setup('2026-12-17','open','director');
+  const admin=await page.evaluate(()=>{
+    db.stadApplications={'stu_A_2026-11':{studentId:'stu_A',month:'2026-11',status:'approved'},'stu_A_2027-01':{studentId:'stu_A',month:'2027-01',status:'approved'}};
+    window.__store.stadApplications=JSON.parse(JSON.stringify(db.stadApplications));
+    render();return {text:document.getElementById('mainArea').textContent,next:document.getElementById('stadNextApplications').textContent,stored:JSON.stringify(window.__store.stadApplications)};
+  });
+  check('운영 휴무 12월: 11월 기록은 오류 표시/이동 없음, 1월 승인 명단 분리',!admin.text.includes('다른 달로 등록된 기록')&&!admin.text.includes('이번 달로 옮기기')&&admin.next.includes('참여 확정 1명')&&admin.stored.includes('stu_A_2026-11')&&admin.text.includes('이번 달 승인된 참여자가 없어요'));
   // 원장 버튼
   await setup('2026-11-02', '', 'director');
   check('원장 화면에 열기/닫기 버튼 표시', (await page.locator('[data-stad-mode="open"]').count()) === 1 && (await page.locator('[data-stad-mode="closed"]').count()) === 1);

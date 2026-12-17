@@ -2006,7 +2006,7 @@ function weekDates(weekStart){
    휴대폰은 앱 탭을 며칠씩 열어 둔 채로 쓰기 때문에, 고친 버전이 올라가도 예전 화면이 계속 돌 수 있다.
    예전 화면은 지금 보안 규칙과 맞지 않아 저장이 막힐 수 있으므로, 새 버전이 올라오면 새로 고침을 안내한다.
    (배포할 때마다 APP_BUILD 값을 바꾼다) */
-const APP_BUILD='2026-12-03d';
+const APP_BUILD='2026-12-17-stad1';
 let newVersionReady=false, versionCheckAt=0;
 async function checkAppVersion(force){
   if(location.protocol==='file:') return false;
@@ -4711,11 +4711,8 @@ function stadAppKey(stuId, month){ return `${stuId}_${month}`; }
 function stadDailyKey(stuId, date){ return `${stuId}_${date}`; }
 // 20일~말일 신청기간에 신청하면 "다음 달" 참여로 등록되므로, 신청 저장 시엔 이 함수로 대상 달을 구한다.
 function stadTargetMonth(dateISO){
-  // 원장이 수동으로 '신청 열기'를 눌러 받는 신청은 이번 달 참여로 등록한다(중간 합류). 자동 기간(20일~말일)은 다음 달.
-  if(stadApplyMode()==='open') return (dateISO||STAD_TODAY()).slice(0,7);
-  const d = new Date((dateISO||STAD_TODAY())+'T00:00:00');
-  d.setMonth(d.getMonth()+1);
-  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;
+  // 수동 열기와 자동 모집 모두 다음 달 참여 신청이다. 1일 기준으로 이동해 말일 월넘김 오류도 방지한다.
+  return stadNextMonth((dateISO||STAD_TODAY()).slice(0,7));
 }
 function stadApplicationFor(stuId, month){ return db.stadApplications[stadAppKey(stuId, month||STAD_MONTH())] || null; }
 function stadDailyFor(stuId, date){ return db.stadDaily[stadDailyKey(stuId, date||STAD_TODAY())] || null; }
@@ -4800,8 +4797,9 @@ function stadMonthStats(stuId, month){
   return { morning, evening, total: morning+evening, possibleDays, rate };
 }
 const STAD_BANK_INFO = '카카오뱅크 3333-29-2008780 (예금주: 백지하) 계좌로 참여비 2만원을 입금해주세요. 입금완료시 신청완료입니다.';
-async function applyForStad(stuId){
-  const month = stadTargetMonth(); // 신청기간(20일~말일)에 신청 = 다음 달 참여
+async function applyForStad(stuId,expectedMonth){
+  const month = stadTargetMonth(); // 자동/수동 열기 모두 다음 달 참여
+  if(expectedMonth&&expectedMonth!==month){alert('신청 대상 월이 바뀌었어요. 새로 신청해 주세요.');return;}
   if(!isStadApplyOpen()){ alert('지금은 신청 기간이 아니에요.'); return; }
   const existing = stadApplicationFor(stuId, month);
   if(existing && existing.status!=='rejected'){ alert('이미 신청했어요.'); return; }
@@ -4811,22 +4809,13 @@ async function applyForStad(stuId){
   if(ok) render();
 }
 function confirmApplyForStad(stuId){
-  openConfirm('STAD 신청', STAD_BANK_INFO+' 신청하시겠어요?', async ()=>{ await applyForStad(stuId); });
+  const month=stadTargetMonth();
+  openConfirm(month.replace('-','년 ')+'월 STAD 신청', STAD_BANK_INFO+' '+month.replace('-','년 ')+'월 참여를 신청하시겠어요?', async ()=>{ await applyForStad(stuId,month); });
 }
 async function approveStadApplication(stuId, month, paymentConfirmed){
   await fsSet('stadApplications', stadAppKey(stuId, month), {
     studentId: stuId, month, status:'approved', paymentConfirmed: !!paymentConfirmed, approvedAt: new Date().toISOString()
   });
-}
-// 신청 달 계산 버그로 다른 달에 잘못 저장된 승인 기록을 이번 달로 옮긴다 (기록 자체를 새 문서로 옮기고 옛 문서는 지움).
-async function fixStadApplicationMonth(stuId, oldMonth){
-  const newMonth = STAD_MONTH();
-  const oldKey = stadAppKey(stuId, oldMonth);
-  const newKey = stadAppKey(stuId, newMonth);
-  const data = db.stadApplications[oldKey];
-  if(!data){ alert('기록을 찾을 수 없어요.'); return; }
-  const ok = await fsSet('stadApplications', newKey, {...data, month:newMonth});
-  if(ok){ await fsDelete('stadApplications', oldKey); render(); }
 }
 function rejectStadApplication(stuId, month){
   openConfirm('신청을 반려할까요?', '학생에게 신청이 반려됐다고 표시되고, 다시 신청할 수 있어요.', async ()=>{
@@ -4834,7 +4823,7 @@ function rejectStadApplication(stuId, month){
   });
 }
 function cancelStadApproval(stuId, month){
-  openConfirm('참여를 취소할까요?', '이번 달 STAD 참여가 취소되고, 신청 목록에서도 빠져요.', async ()=>{
+  openConfirm('참여를 취소할까요?', month+' STAD 참여가 취소되고, 해당 월 신청 목록에서도 빠져요.', async ()=>{
     await fsDelete('stadApplications', stadAppKey(stuId, month));
   });
 }
@@ -4957,7 +4946,7 @@ async function toggleStadSettlementApproval(stuId, date){
 }
 async function setStadApplyMode(mode){
   if(!['open','closed','auto'].includes(mode)) return;
-  const label={open:'신청을 열어요. 학생들이 바로 STAD를 신청할 수 있게 돼요.',closed:'신청을 닫아요. 학생 화면에서 신청 버튼이 사라져요.',auto:'자동(매월 20일~말일)으로 되돌려요.'}[mode];
+  const label={open:stadTargetMonth().replace('-','년 ')+'월 참여 신청을 열어요. 학생들이 바로 신청할 수 있게 돼요.',closed:'신청을 닫아요. 학생 화면에서 신청 버튼이 사라져요.',auto:'자동(매월 20일~말일)으로 되돌려요.'}[mode];
   if(!confirm(label+'\n계속할까요?')) return;
   const ok = await fsSet('stadSettings','main',{applyMode:mode}, true);
   if(ok){ db.stadSettings={...(db.stadSettings||{}),applyMode:mode}; render(); }
@@ -4993,6 +4982,7 @@ function renderStadInfoBox(){
 function renderStadAdmin(){
   const s = db.stadSettings || {};
   const month = STAD_MONTH();
+  const targetMonth = stadTargetMonth();
   const win = stadCurrentApplyWindow();
   const infoText = s.infoText || STAD_INFO_DEFAULT;
   const zoomLink = s.zoomLink || '';
@@ -5004,12 +4994,18 @@ function renderStadAdmin(){
   const approved = allApps.filter(a=>a.status==='approved' && a.month===month).map(a=>({...a, s: studentById(a.studentId)})).filter(x=>x.s);
   approved.sort((a,b)=>(a.s.name||'').localeCompare(b.s.name||''));
 
-  // 2026-10-01: 신청 달 계산 버그로 인해 이번 달이 아닌 다른 달로 잘못 승인되어 있는 기록을 찾아
-  // 원장님이 한 번에 확인하고 바로잡을 수 있게 하는 복구용 섹션.
-  const misTagged = allApps.filter(a=>a.status==='approved' && a.month!==month)
-    .map(a=>({...a, s: studentById(a.studentId)})).filter(x=>x.s)
+  const nextApproved = allApps.filter(a=>a.status==='approved'&&a.month===targetMonth).map(a=>({...a,s:studentById(a.studentId)})).filter(x=>x.s)
     .sort((a,b)=>(a.s.name||'').localeCompare(b.s.name||''));
-
+  const targetPending = pending.filter(a=>a.month===targetMonth);
+  const otherPending = pending.filter(a=>a.month!==targetMonth);
+  const pendingRow=x=>`<div class="row between" style="padding:8px 0;border-bottom:1px solid var(--line);flex-wrap:wrap;gap:8px;">
+        <div><b>${escapeHtml(x.s.name)}</b> <span class="muted" style="font-size:11px;">${x.month} 참여 신청${x.appliedAt?' · 신청일 '+fmtDate(x.appliedAt.slice(0,10)):''}</span></div>
+        <div class="row" style="gap:6px;">
+          <label style="font-size:11px;"><input type="checkbox" id="stadPay_${x.studentId}_${x.month}"> 입금확인</label>
+          <button class="btn sm gold" onclick="approveStadApplication('${x.studentId}','${x.month}', document.getElementById('stadPay_${x.studentId}_${x.month}').checked)">승인</button>
+          <button class="btn sm outline" onclick="rejectStadApplication('${x.studentId}','${x.month}')">반려</button>
+        </div>
+      </div>`;
   const selMonth = stadAdminMonth();
   const selApproved = allApps.filter(a=>a.status==='approved' && a.month===selMonth).map(a=>({...a, s: studentById(a.studentId)})).filter(x=>x.s)
     .sort((a,b)=>(a.s.name||'').localeCompare(b.s.name||''));
@@ -5023,18 +5019,18 @@ function renderStadAdmin(){
 
   return `
   <h1 class="page-title">⏰ STAD 관리</h1>
-  <p class="page-sub">신청 기간(매월 20일~말일)은 자동으로 열려요. 승인 → 아침 출석체크 → 저녁 정산검토 → 월말 집계 순서로 관리하시면 돼요.</p>
+  <p class="page-sub">다음 달 참여 신청은 매월 20일~말일 자동으로 열려요. 수동으로 미리 열어도 다음 달 신청으로 등록됩니다.</p>
 
   <div class="card">
     <h3 style="margin-top:0;">① 줌 주소 · 안내문구 설정</h3>
-    <div class="muted" style="font-size:11.5px;margin-bottom:8px;">신청 기간은 <b>매월 20일 ~ 말일</b>로 자동 반복돼요. 따로 날짜를 입력하실 필요 없어요.</div>
+    <div class="muted" style="font-size:11.5px;margin-bottom:8px;">다음 달 참여 신청 기간은 <b>매월 20일 ~ 말일</b>로 자동 반복돼요. 수동 열기는 다음 달 조기 모집에 사용하세요.</div>
     <label style="font-size:12px;display:block;margin-bottom:6px;">아침 줌(Zoom) 주소<br>
       <input type="text" id="stadZoomLink" value="${escapeHtml(zoomLink)}" placeholder="https://zoom.us/j/..." style="width:100%;margin-top:4px;">
     </label>
     <textarea id="stadInfoText" rows="8" style="width:100%;font-size:12.5px;">${escapeHtml(infoText)}</textarea>
     <div class="muted" style="font-size:11px;margin:4px 0 8px;">이 안내문구가 학생 STAD 페이지에 그대로 보여요.</div>
     <button class="btn sm gold" onclick="saveStadSettings()">저장</button>
-    <div class="muted" style="font-size:11px;margin-top:8px;">${isStadApplyOpen()?`✅ 지금 신청 기간이에요 (${fmtDate(win.open)} ~ ${fmtDate(win.close)})`:`⏸️ 지금은 신청 기간이 아니에요 · 다음 신청 기간: ${fmtDate(win.open)} ~ ${fmtDate(win.close)}`}</div>
+    <div class="muted" style="font-size:11px;margin-top:8px;">${stadApplyMode()==='open'?`✅ 수동으로 신청을 받고 있어요 · 자동 신청 기간: ${fmtDate(win.open)} ~ ${fmtDate(win.close)}`:isStadApplyOpen()?`✅ 자동 신청 기간이에요 (${fmtDate(win.open)} ~ ${fmtDate(win.close)})`:`⏸️ 지금은 신청을 받지 않아요 · 기본 자동 신청 기간: ${fmtDate(win.open)} ~ ${fmtDate(win.close)}`}</div>
     <div id="stadApplySwitch" style="margin-top:10px;padding-top:10px;border-top:1px dashed var(--line);">
       <div style="font-size:12.5px;font-weight:700;margin-bottom:6px;">신청 받기 스위치 <span style="font-weight:400;color:#8a8674;">· 지금: ${stadApplyMode()==='open'?'🟢 수동으로 열어둠':stadApplyMode()==='closed'?'🔴 수동으로 닫아둠':'⚙️ 자동(매월 20일~말일)'}</span></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -5046,27 +5042,12 @@ function renderStadAdmin(){
     </div>
   </div>
 
-  ${misTagged.length ? `<div class="card" style="border-color:var(--red);">
-    <h3 style="margin-top:0;color:var(--red);">⚠️ 이번 달(${month}) 참여자인데 다른 달로 등록된 기록 (${misTagged.length}명)</h3>
-    <div class="muted" style="font-size:11.5px;margin-bottom:8px;">예전 버그로 신청한 달이 잘못 저장됐을 수 있어요. 정말 이번 달 참여자가 맞으면 "이번 달로 옮기기"를 눌러주세요.</div>
-    ${misTagged.map(x=>`
-      <div class="row between" style="padding:6px 0;border-bottom:1px solid var(--line);flex-wrap:wrap;gap:8px;">
-        <div><b>${x.s.name}</b> <span class="muted" style="font-size:11px;">현재 ${x.month}로 등록됨</span></div>
-        <button class="btn sm gold" onclick="fixStadApplicationMonth('${x.studentId}','${x.month}')">이번 달(${month})로 옮기기</button>
-      </div>`).join('')}
-  </div>` : ''}
-
-  <div class="card">
-    <h3 style="margin-top:0;">② 승인 대기 (${pending.length}명)</h3>
-    ${pending.length ? pending.map(x=>`
-      <div class="row between" style="padding:8px 0;border-bottom:1px solid var(--line);flex-wrap:wrap;gap:8px;">
-        <div><b>${x.s.name}</b> <span class="muted" style="font-size:11px;">${x.month} 참여 신청 · 신청일 ${fmtDate(x.appliedAt.slice(0,10))}</span></div>
-        <div class="row" style="gap:6px;">
-          <label style="font-size:11px;"><input type="checkbox" id="stadPay_${x.studentId}_${x.month}"> 입금확인</label>
-          <button class="btn sm gold" onclick="approveStadApplication('${x.studentId}','${x.month}', document.getElementById('stadPay_${x.studentId}_${x.month}').checked)">승인</button>
-          <button class="btn sm outline" onclick="rejectStadApplication('${x.studentId}','${x.month}')">반려</button>
-        </div>
-      </div>`).join('') : `<div class="empty">대기 중인 신청이 없어요.</div>`}
+  <div class="card" id="stadNextApplications">
+    <h3 style="margin-top:0;">② ${targetMonth.replace('-','년 ')}월 참여 신청</h3>
+    <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px;"><span class="badge yellow">승인 대기 ${targetPending.length}명</span><span class="badge green">참여 확정 ${nextApproved.length}명</span></div>
+    ${targetPending.length?targetPending.map(pendingRow).join(''):'<div class="empty" style="padding:10px 0;">대기 중인 신청이 없어요.</div>'}
+    ${nextApproved.length? `<div style="margin-top:10px;font-size:12px;font-weight:700;">다음 달 참여 확정</div>${nextApproved.map(x=>`<div class="row between" style="padding:6px 0;font-size:12px;"><div><b>${escapeHtml(x.s.name)}</b> <span class="muted">${x.paymentConfirmed?'· 입금확인됨':''}</span></div><button class="btn sm outline" onclick="cancelStadApproval('${x.studentId}','${targetMonth}')">참여 취소</button></div>`).join('')}`:''}
+    ${otherPending.length?`<details style="margin-top:12px;"><summary>다른 달 신청 대기 ${otherPending.length}명 (기존 기록)</summary>${otherPending.map(pendingRow).join('')}</details>`:''}
   </div>
 
   <div class="card">
@@ -5126,18 +5107,26 @@ function renderStadAdmin(){
   </div>` : ''}
   `;
 }
+function renderStadNextApplication(stuId){
+  const month=stadTargetMonth(), label=month.replace('-','년 ')+'월';
+  const app=stadApplicationFor(stuId,month), applyOpen=isStadApplyOpen();
+  const status=app?.status;
+  let detail='';
+  if(status==='approved') detail='<div class="badge green">✅ 참여 확정</div><div class="muted" style="font-size:12px;margin-top:5px;">해당 월부터 STAD에 참여할 수 있어요.</div>';
+  else if(status==='pending') detail=`<div class="badge yellow">⏳ 신청 완료 · 원장님 승인 대기중</div><div class="muted" style="font-size:12px;margin-top:5px;">${escapeHtml(STAD_BANK_INFO)}</div>`;
+  else {
+    const rejected=status==='rejected'?'<div class="badge red">신청 반려</div><div class="muted" style="font-size:12px;margin-bottom:8px;">선생님께 문의하거나 신청 기간에 다시 신청해 주세요.</div>':'';
+    detail=rejected+(applyOpen?`<button class="btn gold" style="width:100%;padding:12px;" onclick="confirmApplyForStad('${stuId}')">${label} STAD 신청하기</button>`:`<div class="muted" style="font-size:12px;">신청을 받지 않는 기간이에요. 기본 자동 신청 기간: ${fmtDate(stadCurrentApplyWindow().open)} ~ ${fmtDate(stadCurrentApplyWindow().close)}</div>`);
+  }
+  return `<div class="card" id="stadNextApplication"><h3 style="margin-top:0;">${label} 참여 신청</h3>${detail}</div>`;
+}
 function renderStadPage(){
   const stuId=session.studentId;
-  const curMonth=STAD_MONTH();
-  const month=isStadParticipant(stuId,curMonth)?curMonth:(isStadApplyOpen()?stadTargetMonth():curMonth);
-  const app=stadApplicationFor(stuId,month), participant=isStadParticipant(stuId,month);
-  if(!participant){
-    let statusBox='';
-    if(app&&app.status==='pending') statusBox=`<div class="card" style="border-color:var(--gold);"><b>⏳ 신청 완료 · 원장님 승인 대기중</b><div class="muted" style="font-size:12px;margin-top:4px;">${escapeHtml(STAD_BANK_INFO)}</div></div>`;
-    else if(app&&app.status==='rejected') statusBox=`<div class="card" style="border-color:var(--red);"><b>❌ 신청이 반려됐어요</b><div class="muted" style="font-size:12px;margin-top:4px;">궁금한 점은 선생님께 문의해주세요. 신청 기간이면 다시 신청할 수 있어요.</div></div>`;
-    const applyOpen=isStadApplyOpen();
-    return `<h1 class="page-title">⏰ STAD</h1>${renderStadInfoBox()}${statusBox}<div class="card">${applyOpen?(!app||app.status==='rejected'?`<button class="btn gold" style="width:100%;padding:12px;" onclick="confirmApplyForStad('${stuId}')">STAD 신청하기</button>`:`<div class="muted" style="font-size:12px;">이미 신청했어요.</div>`):`<div class="muted" style="font-size:12px;">다음 신청 기간: ${fmtDate(stadCurrentApplyWindow().open)} ~ ${fmtDate(stadCurrentApplyWindow().close)}</div>`}</div>`;
-  }
+  const month=STAD_MONTH();
+  const participant=isStadParticipant(stuId,month);
+  const applicationCard=renderStadNextApplication(stuId);
+  // 이번 달 참여 여부와 다음 달 신청은 별개다. 다음 달 승인을 받아도 오늘의 출석/정산은 열지 않는다.
+  if(!participant)return `<h1 class="page-title">⏰ STAD</h1>${renderStadInfoBox()}${applicationCard}`;
 
   const today=STAD_TODAY(), daily=stadDailyFor(stuId,today)||{}, items=stadItemsFromDaily(daily), st=stadMonthStats(stuId,month), todoOpen=stadTodoWindowOpen();
   const hasPlan=items.length>0;
@@ -5150,6 +5139,7 @@ function renderStadPage(){
   const stars=n=>'★'.repeat(Number(n||0))+'☆'.repeat(Math.max(0,5-Number(n||0)));
 
   return `<h1 class="page-title">⏰ STAD</h1>
+  ${applicationCard}
   <div class="card"><div class="row" style="gap:8px;flex-wrap:wrap;"><span class="badge yellow">✅ 이번 달 참여중</span><span class="badge gray">아침출석 ${st.morning}회 · 저녁정산 ${st.evening}회 · 합계 ${st.total}개</span><span class="badge gray">출석률 ${st.rate}%</span></div></div>
 
   <div class="card">
