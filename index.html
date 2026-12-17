@@ -3242,8 +3242,9 @@ function buildDailyReportText(s, date, r, dayGroup, clsId){
     ? `${hwApproved.length}/${hwDates.length} 제출${hwPending.length ? ` · 검토대기 ${hwPending.map(d=>d.slice(5).replace('-','/')).join(', ')}` : ''}${hwMissing.length ? ` · 미제출·재제출 필요 ${hwMissing.map(d=>d.slice(5).replace('-','/')).join(', ')}` : (hwApproved.length===hwDates.length ? ' · 전체 제출' : '')}`
     : '확인할 숙제 날짜 없음';
 
-  // v97: 완성도는 수업 중 원장이 기록한 값만 사용한다(제출 비율로 자동 추정하지 않음).
-  const hwQualityTxt = homeworkScoreValue(r)!==null ? homeworkQualityDisplay(r) : HW_QUALITY_GUIDE[r.homeworkCompletionLevel] ? `${r.homeworkCompletionLevel} — ${HW_QUALITY_GUIDE[r.homeworkCompletionLevel]}` : '미평가';
+  // Confirmed total absence defaults to 0; existing teacher assessments remain immutable until re-evaluation.
+  const qualityRec=homeworkQualityWithDefault(r,homeworkScoreEvidence(hwDates,subOf,s.id,undefined,date));
+  const hwQualityTxt = homeworkScoreValue(qualityRec)!==null ? homeworkQualityDisplay(qualityRec) : HW_QUALITY_GUIDE[r.homeworkCompletionLevel] ? `${r.homeworkCompletionLevel} — ${HW_QUALITY_GUIDE[r.homeworkCompletionLevel]}` : '미평가';
   const lessonDetailTxt = String(r.lessonDetail||'').replace(/\s*\n+\s*/g,' ').trim();
   const lessonDetailLine = lessonDetailTxt ? `\n· 수업 상세: ${lessonDetailTxt}` : '';
   const textbookLines = (window.textbookPageProgress?.dailyLines(r.textbookProgress) || []).join('\n');
@@ -3736,12 +3737,15 @@ async function toggleTeacherFocus(clsId,date,stuId){
 }
 
 // New quality scores are explicit snapshots; never convert historical grades.
-function homeworkScoreEvidence(dates,lookup,stuId){
+const HOMEWORK_ZERO_BASE_START='2026-12-17';
+function homeworkScoreEvidence(dates,lookup,stuId,known=homeworkRecordKnown,lessonDate=todayISO()){
   const rows=dates.map(date=>({date,sub:lookup(date)}));
   const incomplete=rows.filter(x=>isLegacyHomeworkDate(x.date)||!homeworkSubmittedByStudent(x.sub)||!submissionIsApproved(x.sub,x.date)).map(x=>x.date);
   const practiceMissing=rows.filter(x=>homeworkSubmittedByStudent(x.sub)&&submissionIsApproved(x.sub,x.date)&&homeworkPracticeState(x.sub)==='missing').map(x=>x.date);
   const timerMissing=rows.filter(x=>homeworkSubmittedByStudent(x.sub)&&submissionIsApproved(x.sub,x.date)&&['missing','not-measured'].includes(homeworkTimerState(x.sub))).map(x=>x.date);
-  return {base:rows.length&&!incomplete.length?8-Number(!!practiceMissing.length)-Number(!!timerMissing.length):null,practiceMissing,timerMissing,incomplete,dates:[...dates]};
+  // Only confirmed absence of every online submission earns a zero base; unresolved history is not absence.
+  const noSubmission=lessonDate>=HOMEWORK_ZERO_BASE_START&&lessonDate<=todayISO()&&rows.length>0&&rows.every(x=>x.date<todayISO()&&!isLegacyHomeworkDate(x.date)&&known(x.date,stuId)&&!homeworkSubmittedByStudent(x.sub));
+  return {base:noSubmission?0:rows.length&&!incomplete.length?8-Number(!!practiceMissing.length)-Number(!!timerMissing.length):null,noSubmission,practiceMissing,timerMissing,incomplete,dates:[...dates]};
 }
 function homeworkScoreValue(rec){
   const score=rec?.homeworkQualityScore;
@@ -3754,31 +3758,36 @@ function homeworkQualityDisplay(rec){
 const HOMEWORK_QUALITY_ADJUSTMENTS=[{value:-5,label:'엉망 (-5점)'},{value:-2,label:'중간 (-2점)'},{value:1,label:'기본 (+1점)'},{value:2,label:'굿 (+2점)'}];
 function calculateHomeworkQuality(evidence,adjustment,manualBase){
   const base=evidence.base===null?manualBase:evidence.base;
-  if(!Number.isInteger(base)||base<0||base>8||!HOMEWORK_QUALITY_ADJUSTMENTS.some(item=>item.value===adjustment))return null;
+  if(!Number.isInteger(base)||base<0||base>8||!(HOMEWORK_QUALITY_ADJUSTMENTS.some(item=>item.value===adjustment)||(adjustment===0&&evidence.noSubmission&&base===0)))return null;
   // Manual base represents the certification subtotal after evidence deductions.
   return {version:1,base,baseMode:evidence.base===null?'manual':'automatic',adjustment,total:Math.max(0,Math.min(10,base+adjustment)),practiceMissing:evidence.practiceMissing,timerMissing:evidence.timerMissing,incomplete:evidence.incomplete,dates:evidence.dates};
+}
+function homeworkQualityWithDefault(rec,evidence){
+  // A provisional zero is derived, not written over an existing assessment or historical grade.
+  if(!evidence.noSubmission||homeworkScoreValue(rec)!==null||rec?.homeworkCompletionLevel)return rec;
+  return {...rec,homeworkQualityScore:calculateHomeworkQuality(evidence,0,null)};
 }
 async function saveHomeworkQuality(clsId,date,stuId,button){
   if(session?.mode!=='director')return;
   const cls=classById(clsId);if(!cls)return;
   const wrap=button.closest('[data-homework-quality]'),raw=wrap.querySelector('[data-quality-adjust]').value;
   const manual=wrap.querySelector('[data-quality-base]')?.value||'';
-  if(raw===''){alert('실제 숙제 확인 결과를 선택해 주세요.');return;}
-  const evidence=homeworkScoreEvidence(homeworkDateRangeDates(cls.dayGroup,date),d=>subForClass(stuId,clsId,d),stuId);
-  const value=calculateHomeworkQuality(evidence,Number(raw),manual===''?null:Number(manual));
+  const evidence=homeworkScoreEvidence(homeworkDateRangeDates(cls.dayGroup,date),d=>subForClass(stuId,clsId,d),stuId,undefined,date);
+  if(raw===''&&!evidence.noSubmission){alert('실제 숙제 확인 결과를 선택해 주세요.');return;}
+  const value=calculateHomeworkQuality(evidence,raw===''?0:Number(raw),manual===''?null:Number(manual));
   if(!value){alert('인증 기록이 불완전한 경우 기본점수를 직접 확인해 주세요.');return;}
   button.disabled=true;
   await updateClassRec(clsId,date,stuId,'homeworkQualityScore',{...value,evaluatedAt:new Date().toISOString()});
 }
 function renderHomeworkQualityEditor(cls,s,date,rec,evidence){
-  const score=homeworkScoreValue(rec),prior=rec.homeworkQualityScore;
+  const score=homeworkScoreValue(homeworkQualityWithDefault(rec,evidence)),prior=rec.homeworkQualityScore;
   return `<div data-homework-quality style="margin-top:8px;font-size:11px;">
     <b>숙제 완성도 ${score===null?'미평가':score+'/10점'}</b>${score===null&&rec.homeworkCompletionLevel?' · 기존 등급 '+escapeHtml(rec.homeworkCompletionLevel):''}
-    <div>인증 기본점수: ${evidence.base===null?'확인 필요':evidence.base+' / 8점'}${evidence.practiceMissing.length?' · 풀이 누락 -1':''}${evidence.timerMissing.length?' · 타이머 누락 -1':''}</div>
+    <div>인증 기본점수: ${evidence.base===null?'확인 필요':evidence.base+' / 8점'}${evidence.noSubmission?' · 전부 미제출':''}${evidence.practiceMissing.length?' · 풀이 누락 -1':''}${evidence.timerMissing.length?' · 타이머 누락 -1':''}</div>
     ${evidence.base===null?`<label>인증 미확인·미제출 ${evidence.incomplete.length}일 · 직접 확인한 기본점수<select data-quality-base><option value="">선택</option>${Array.from({length:9},(_,i)=>i).map(n=>`<option value="${n}" ${prior?.baseMode==='manual'&&prior.base===n?'selected':''}>${n}점</option>`).join('')}</select></label>`:''}
-    <label>실제 숙제 확인<select data-quality-adjust><option value="">선택</option>${HOMEWORK_QUALITY_ADJUSTMENTS.map(item=>`<option value="${item.value}" ${prior?.adjustment===item.value?'selected':''}>${item.label}</option>`).join('')}</select></label>
+    <label>실제 숙제 확인<select data-quality-adjust><option value="">${evidence.noSubmission?'미확인 (0점)':'선택'}</option>${HOMEWORK_QUALITY_ADJUSTMENTS.map(item=>`<option value="${item.value}" ${prior?.adjustment===item.value?'selected':''}>${item.label}</option>`).join('')}</select></label>
     <button type="button" class="btn sm gold" onclick="saveHomeworkQuality('${cls.id}','${date}','${s.id}',this)">점수 확정</button>
-    <div style="color:#8a8674;">정상 9점 · 우수 10점 · 프린트 예외는 풀이 누락 감점 제외. 확정점수는 재평가 전까지 유지됩니다.</div>
+    <div style="color:#8a8674;">정상 9점 · 우수 10점 · 프린트·연산 예외는 풀이 감점 제외. ${evidence.noSubmission?'미제출은 기본 0점이며 실제 확인 점수만 반영합니다. ':''}확정점수는 재평가 전까지 유지됩니다.</div>
   </div>`;
 }
 function renderClassRow(cls, s, date, rec, hwText, bookNames, focusRecommended=false){
@@ -3808,7 +3817,7 @@ function renderClassRow(cls, s, date, rec, hwText, bookNames, focusRecommended=f
   const verifyMsgs = canVerify ? hwDateRange.map(d=>{ const u=hwVerifyUi[hwVerifyUiKey(s.id,cls.id,d)]; return u&&u.state!=='saving'&&u.msg?`<div data-hwverify-msg="${d}" style="font-size:10px;margin-top:3px;color:${u.state==='error'?'var(--red)':'var(--green)'};">${DAY_LABEL[DAY_KEYS[new Date(d+'T00:00:00').getDay()]]} ${u.msg}</div>`:''; }).join('') : '';
   const submittedCount = hwDateRange.filter(d=>homeworkCountsAsCompleted(subForClass(s.id,cls.id,d),d)).length;
   const totalRangeDays = hwDateRange.length;
-  const hwEvidence=homeworkScoreEvidence(hwDateRange,d=>subForClass(s.id,cls.id,d),s.id);
+  const hwEvidence=homeworkScoreEvidence(hwDateRange,d=>subForClass(s.id,cls.id,d),s.id,undefined,date);
   const noTimerDays=hwDateRange.filter(d=>!isLegacyHomeworkDate(d)&&homeworkTimerState(subForClass(s.id,cls.id,d))==='not-measured');
   const status = studentStatus(s.id);
   const nameBg = status==='STOP' ? '#fbe6e2' : status==='SLOW' ? '#fdf2df' : '';
@@ -13331,19 +13340,33 @@ async function mrFetchMonthData(ym){
     recs[c.id]=snap.docs.map(d=>({date:d.id.slice(-10),data:d.data()}));
     await Promise.all(weeks.map(async w=>{ const doc=await fsdb.collection('weeklyPlans').doc(c.id+'_'+w).get(); if(doc.exists) plans.push({clsId:c.id,weekStart:w,plan:doc.data()}); }));
   }));
-  const ss=await fsdb.collection('submissions').where('date','>=',r.start).where('date','<',r.endEx).get();
+  // Include the preceding lesson's homework dates at month boundaries, from the server (not a partial cache).
+  const qualityStart=mrAddDays(r.start,-7);
+  const ss=await fsdb.collection('submissions').where('date','>=',qualityStart).where('date','<',r.endEx).get({source:'server'});
   const subs=ss.docs.map(d=>({key:d.id,date:d.data().date||d.id.slice(-10),...d.data()}));
-  return {recs,plans,subs};
+  return {recs,plans,subs,qualityStart,qualityEnd:r.endEx};
 }
 function mrInputForStudent(s,ym,raw){
   const classIds=new Set(classesForStudent(s.id).map(c=>c.id));
   const records=[];
   Object.keys(raw.recs).forEach(cid=>raw.recs[cid].forEach(x=>{ if(x.data&&x.data[s.id]){ classIds.add(cid); records.push({clsId:cid,date:x.date,rec:x.data[s.id]}); } }));
   const classes=[...classIds].map(classById).filter(Boolean).map(c=>({id:c.id,name:c.name}));
-  const submissions=raw.subs.filter(x=>{
+  const ownSubs=raw.subs.filter(x=>{
     const sid=x.studentId||'';
     return sid===s.id || (!sid && x.key.startsWith(s.id+'_'));
-  }).map(x=>({date:x.date,classId:x.classId||'',sub:x}));
+  });
+  // The report uses the same provisional zero as the class card without altering saved class records.
+  if(raw.qualityStart&&raw.qualityEnd)for(const row of records){
+    const cls=classById(row.clsId);if(!cls)continue;
+    const dates=homeworkDateRangeDates(cls.dayGroup,row.date);
+    const lookup=d=>{
+      const matches=ownSubs.filter(x=>x.date===d&&(x.classId===row.clsId||(!x.classId&&(x.key===s.id+'_'+d||x.key===hwSlotId(s.id,row.clsId)+'_'+d))));
+      return matches.find(homeworkSubmittedByStudent)||matches[0];
+    };
+    row.rec=homeworkQualityWithDefault(row.rec,homeworkScoreEvidence(dates,lookup,s.id,d=>d>=raw.qualityStart&&d<raw.qualityEnd,row.date));
+  }
+  // Extra lookback records are only used for the quality default, never counted as this month's submissions.
+  const submissions=ownSubs.filter(x=>x.date.slice(0,7)===ym).map(x=>({date:x.date,classId:x.classId||'',sub:x}));
   return {month:ym,today:todayISO(),student:{id:s.id,name:s.name,grade:s.grade},classes,records,
     plans:raw.plans.filter(p=>classIds.has(p.clsId)),submissions,
     kmm:(db.kmm||[]).filter(k=>k.studentId===s.id).map(k=>({date:k.date,score:k.score,range:k.range||''})),
