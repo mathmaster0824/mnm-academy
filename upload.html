@@ -39,6 +39,12 @@
   .err{color:#ff9d8a;}
   .badge{display:inline-block;background:var(--gold);color:var(--navy);font-size:11px;font-weight:700;padding:2px 8px;border-radius:6px;margin-left:6px;}
   .hint{font-size:12px;color:#8a8674;margin-top:-10px;margin-bottom:14px;}
+  .status{font-size:13px;line-height:1.5;margin:8px 0;color:var(--navy2);overflow-wrap:anywhere;}
+  .status[data-state="error"]{color:#a62f26;}
+  .status[data-state="ok"]{color:#207b3a;}
+  .link{display:inline-block;color:var(--navy2);font-weight:600;text-decoration:underline;margin:6px 10px 6px 0;}
+  .btn-small{font-size:13px;padding:10px;max-width:220px;display:inline-block;}
+  [hidden]{display:none!important;}
 </style>
 </head>
 <body>
@@ -47,9 +53,15 @@
 <div class="sub">썸네일 생성 → 유튜브 업로드 → 썸네일 지정 → 학원 프로그램 등록을 한번에</div>
 
 <div class="card" id="loginBox">
+  <label>수학훈련소 원장 로그인</label>
+  <div id="academyStatus" class="status" role="status">로그인 상태 확인 중...</div>
+  <a href="index.html" target="_blank" rel="noopener" class="link">수학훈련소 원장 로그인 열기</a>
+  <button type="button" class="btn btn-navy btn-small" id="btnRetryCourses">로그인·과정 다시 확인</button>
+  <hr style="border:0;border-top:1px solid var(--line);margin:15px 0;">
   <label>1. 구글 계정 연결 (유튜브 업로드 권한)</label>
   <button class="btn btn-navy" id="btnGoogleLogin">구글 로그인 / 권한 허용</button>
-  <div class="hint" id="loginStatus">아직 연결 안 됨</div>
+  <div class="status" id="loginStatus" role="status">아직 연결 안 됨</div>
+  <div class="status" id="launchStatus" role="status"></div>
 </div>
 
 <div class="card">
@@ -76,7 +88,8 @@
   </select>
 
   <label>6. 학년학기 (과정)</label>
-  <select id="courseSelect" onchange="onCourseChange()"><option value="">불러오는 중...</option></select>
+  <select id="courseSelect" onchange="onCourseChange()" disabled><option value="">로그인 확인 중...</option></select>
+  <div class="status" id="courseStatus" role="status"></div>
 
   <div id="bookWrap" style="display:none;">
     <label>교재명 (유형 영상은 필수)</label>
@@ -84,7 +97,7 @@
   </div>
 
   <label>단원 (선택, 넣으면 더 정확하게 분류돼요)</label>
-  <select id="unitSelect"><option value="">단원 선택 (학년학기 먼저)</option></select>
+  <select id="unitSelect" disabled><option value="">단원 선택 (학년학기 먼저)</option></select>
 
   <div class="hint">여기서 선택한 정보로 학원 프로그램 "영상 보관함"에 자동 등록돼요. 학생 배정은 학원 프로그램에서 직접 하시면 됩니다.</div>
 
@@ -97,6 +110,8 @@
 </div>
 
 <button class="btn btn-gold" id="btnRun" disabled>🚀 자동 처리 시작</button>
+<button class="btn btn-navy" id="btnDiscardJob" type="button" hidden>현재 작업 종료 (유튜브 영상은 삭제하지 않음)</button>
+<div id="jobStatus" class="status" role="status"></div>
 
 <div class="card" style="margin-top:16px;">
   <label>진행 상황</label>
@@ -125,13 +140,29 @@ const firebaseConfig = {
   messagingSenderId: "943375843047",
   appId: "1:943375843047:web:116ce75ba8d15cb126ec42"
 };
-firebase.initializeApp(firebaseConfig);
-const fsdb = firebase.firestore();
-const fauth = firebase.auth();
-
+// 원장 인증은 수학훈련소와 동일한 계정·권한을 그대로 사용한다.
+const DIRECTOR_UID = 'bcCt2VfFy2dyS786zXGpH0fuHIi2';
+let fsdb = null, fauth = null;
 let db = { courses: [] };
-let accessToken = null;
+let accessToken = null, tokenExpiresAt = 0;
+let courseReady = false, courseRequest = 0, launchApplied = false, running = false;
 const uploadLaunch = new URLSearchParams(location.search);
+const JOB_STORAGE = 'mnm_video_upload_pending_v2';
+let job = restoreJob();
+const el = id => document.getElementById(id);
+function status(id, message, state=''){
+  const node = el(id); node.textContent = message; node.dataset.state = state;
+}
+function director(user=fauth?.currentUser){ return !!user && !user.isAnonymous && user.uid === DIRECTOR_UID; }
+function tokenReady(){ return !!accessToken && Date.now() + 5000 < tokenExpiresAt; }
+function setSelect(id, placeholder, values=[]){
+  const select = el(id); select.replaceChildren();
+  const add = (value, label) => { const o = document.createElement('option'); o.value = value; o.textContent = label; select.appendChild(o); };
+  add('', placeholder); values.forEach(x=>add(x.value,x.label));
+}
+function deadline(promise, ms, message){
+  let timer; return Promise.race([promise,new Promise((_,reject)=>{ timer=setTimeout(()=>reject(new Error(message)),ms); })]).finally(()=>clearTimeout(timer));
+}
 
 const logBox = document.getElementById('logBox');
 function log(msg, cls){
@@ -144,79 +175,120 @@ function log(msg, cls){
 function clearLog(){ logBox.innerHTML=''; }
 
 /* ---------------- Firebase 데이터 불러오기 ---------------- */
-async function loadData(){
-  await (async()=>{ /* 원장 전용 화면: 원장 화면(index.html)에서 로그인한 Firebase 계정을 그대로 쓴다 */
-    const u = await new Promise(r=>{ const off=fauth.onAuthStateChanged(x=>{ off(); r(x); }); });
-    if(!u || u.isAnonymous){ alert('원장 전용 화면이에요. M&m 수학훈련소에서 원장으로 로그인한 뒤 다시 열어주세요.'); throw new Error('director login required'); }
-  })();
-  const courseSnap = await fsdb.collection('courses').get();
-  db.courses = courseSnap.docs.map(d=>({id:d.id, ...d.data()}));
-  renderCourseSelect();
-  applyUploadLaunchParams();
-}
+const COURSE_ORDER = ['초2-1','초2-2','초3-1','초3-2','초4-1','초4-2','초5-1','초5-2','초6-1','초6-2',
+  '중1-1','중1-2','중2-1','중2-2','중3-1','중3-2','공수1','공수2','대수','미적분1','확통'];
+const REQUIRED_COURSES = COURSE_ORDER.slice(4);
 function uploadCourseKey(value){
-  let key=String(value||'').replace(/\\[[^\\]]*\\]/g,'').replace(/학기/g,'').replace(/[\\s·]/g,'').toLowerCase();
-  if(key==='공통수학1') key='공수1';
-  return key;
-}
-function applyUploadLaunchParams(){
-  const lessonId=uploadLaunch.get('lessonId');
-  if(!lessonId) return;
-  const title=uploadLaunch.get('title')||'';
-  const titleInput=document.getElementById('titleText');
-  const thumbnailTitle=uploadLaunch.get('thumbTitle')||'';
-  if(title) titleInput.value=title;
-  if(thumbnailTitle) document.getElementById('thumbTitleText').value=thumbnailTitle;
-  document.getElementById('videoType').value=uploadLaunch.get('type')||'개념';
-  onVideoTypeChange();
-  const wanted=uploadCourseKey(uploadLaunch.get('planCourse'));
-  const course=db.courses.find(c=>uploadCourseKey(c.name)===wanted);
-  if(course){
-    document.getElementById('courseSelect').value=course.id;
-    onCourseChange();
-    const unit=uploadLaunch.get('unit')||'';
-    const unitSel=document.getElementById('unitSelect');
-    const match=[...unitSel.options].find(o=>o.value===unit || (unit&&uploadCourseKey(o.value)===uploadCourseKey(unit)));
-    if(match) unitSel.value=match.value;
-  }
-  drawThumbnail();
-  document.getElementById('loginStatus').textContent=thumbnailTitle?'유튜브 제목과 썸네일 대표 제목을 수업 목록에서 불러왔어요. 영상 파일을 선택하고 확인해주세요.':'수업 제목을 불러왔어요. 썸네일 대표 제목을 확인하고 영상 파일을 선택해주세요.';
+  let key=String(value||'').replace(/\[[^\]]*\]/g,'').replace(/학기/g,'').replace(/[\s·]/g,'').toLowerCase();
+  const aliases={'공통수학1':'공수1','공통수학2':'공수2','미적':'미적분1','미적1':'미적분1','미적분':'미적분1','확률과통계':'확통'};
+  return aliases[key]||key;
 }
 function renderCourseSelect(){
-  const sel = document.getElementById('courseSelect');
-  const ORDER = ['[초등] 초2-1학기','[초등] 초2-2학기','[초등] 초3-1학기','[초등] 초3-2학기','[초등] 초4-1학기','[초등] 초4-2학기',
-    '[초등] 초5-1학기','[초등] 초5-2학기','[초등] 초6-1학기','[초등] 초6-2학기',
-    '[중등] 중1-1학기','[중등] 중1-2학기','[중등] 중2-1학기','[중등] 중2-2학기','[중등] 중3-1학기','[중등] 중3-2학기',
-    '[고등] 공수 1','[고등] 공수 2','[고등] 대수','[고등] 미적분','[고등] 확통'];
-  const sorted = [...db.courses].sort((a,b)=> ORDER.indexOf(a.name) - ORDER.indexOf(b.name));
-  sel.innerHTML = '<option value="">학년학기 선택</option>' + sorted.map(c=>`<option value="${c.id}">${c.name}</option>`).join('');
+  const selected = job?.courseId || el('courseSelect').value;
+  const rank=c=>{ const i=COURSE_ORDER.indexOf(uploadCourseKey(c.name)); return i<0?COURSE_ORDER.length:i; };
+  const sorted=[...db.courses].sort((a,b)=>rank(a)-rank(b)||a.name.localeCompare(b.name,'ko'));
+  setSelect('courseSelect','학년학기 선택',sorted.map(c=>({value:c.id,label:c.name})));
+  if(sorted.some(c=>c.id===selected)) el('courseSelect').value=selected;
+  onCourseChange();
 }
+function clearCourses(placeholder){
+  courseReady=false; db.courses=[];
+  setSelect('courseSelect',placeholder); setSelect('unitSelect','학년학기 먼저 선택');
+  el('courseSelect').disabled=true; el('unitSelect').disabled=true; checkReady();
+}
+async function loadData(user=fauth?.currentUser){
+  const request=++courseRequest;
+  if(!director(user)){
+    clearCourses('원장 로그인 필요');
+    status('academyStatus','원장 로그인이 필요합니다. 위 링크에서 기존 원장 계정으로 로그인한 뒤 다시 확인해주세요.','error');
+    status('courseStatus','원장 로그인 확인 전에는 과정을 불러오거나 업로드할 수 없습니다.','error');
+    return;
+  }
+  status('academyStatus','수학훈련소 원장 계정 연결됨','ok');
+  const oldCourse=el('courseSelect').value, oldUnit=el('unitSelect').value;
+  courseReady=false; checkReady(); status('courseStatus','교육과정 불러오는 중...');
+  el('courseSelect').disabled=true; el('unitSelect').disabled=true;
+  try{
+    const snap=await deadline(fsdb.collection('courses').get({source:'server'}),15000,'교육과정 서버 응답이 지연됐습니다.');
+    if(request!==courseRequest || !director()) return;
+    db.courses=snap.docs.map(d=>({...d.data(),id:d.id})).filter(c=>c.id && typeof c.name==='string' && c.name.trim());
+    if(!db.courses.length) throw new Error('수학훈련소에 등록된 교육과정이 없습니다.');
+    courseReady=true;
+    renderCourseSelect();
+    if(!job && oldCourse && db.courses.some(c=>c.id===oldCourse)){
+      el('courseSelect').value=oldCourse; onCourseChange();
+      if([...el('unitSelect').options].some(o=>o.value===oldUnit)) el('unitSelect').value=oldUnit;
+    }
+    const keys=new Set(db.courses.map(c=>uploadCourseKey(c.name)));
+    const missing=REQUIRED_COURSES.filter(k=>!keys.has(k));
+    status('courseStatus',missing.length?`기본 17개 중 ${17-missing.length}개 확인 · 미등록: ${missing.join(', ')}. 실제 등록된 과정만 선택할 수 있습니다.`:`기본 17개 과정 모두 확인 · 전체 ${db.courses.length}개 연결됨`,missing.length?'error':'ok');
+    if(job) restoreJobFields(); else if(!launchApplied) { applyUploadLaunchParams(); launchApplied=true; }
+  }catch(e){
+    if(request!==courseRequest) return;
+    clearCourses('과정 불러오기 실패');
+    const message=e?.code==='permission-denied'?'원장 계정의 과정 조회 권한을 확인해주세요.':(e?.message||'교육과정을 불러오지 못했습니다.');
+    status('courseStatus',message+' 위의 다시 확인 버튼을 눌러주세요.','error');
+  }finally{ if(request===courseRequest) checkReady(); }
+}
+function initAcademy(){
+  try{
+    if(!fsdb){ firebase.initializeApp(firebaseConfig); fsdb=firebase.firestore(); fauth=firebase.auth(); }
+    fauth.onAuthStateChanged(user=>loadData(user),e=>{
+      ++courseRequest; clearCourses('로그인 확인 실패');
+      status('academyStatus','로그인 확인 실패: '+(e?.code||'연결 오류'), 'error');
+    });
+  }catch(e){
+    clearCourses('연결 실패'); status('academyStatus','수학훈련소 연결 모듈을 불러오지 못했습니다. 인터넷을 확인하고 새로고침해주세요.','error');
+  }
+}
+el('btnRetryCourses').addEventListener('click',()=>{ if(fauth) loadData(); else location.reload(); });
+// 영상 보관함(index.html)의 UNIT_LIST_OVERRIDES와 같은 단원명을 저장한다.
 const MIDDLE_SCHOOL_UNITS = {
-  '[중등] 중1-1학기': ['소인수분해','정수와 유리수','문자와 식','그래프'],
-  '[중등] 중1-2학기': ['기본도형','평면도형','입체도형','통계'],
-  '[중등] 중2-1학기': ['유리수','식의 계산','부등식','연립방정식','일차함수'],
-  '[중등] 중2-2학기': ['삼각형','사각형','닮음','피타고라스','확률'],
-  '[중등] 중3-1학기': ['실수와 그 계산','다항식의 곱셈과 인수분해','이차방정식','이차함수'],
-  '[중등] 중3-2학기': ['삼각비','원','산포도'],
+  '중1-1':['1. 소인수분해','2. 정수와 유리수','3. 문자와 식','4. 그래프'],
+  '중1-2':['1. 기본도형','2. 평면도형','3. 입체도형','4. 통계'],
+  '중2-1':['1. 유리수','2. 식의 계산','3. 부등식','4. 연립방정식','5. 일차함수'],
+  '중2-2':['1. 삼각형','2. 사각형','3. 닮음','4. 피타고라스','5. 확률'],
+  '중3-1':['1. 제곱근','2. 인수분해','3. 이차방정식','4. 이차함수'],
+  '중3-2':['1. 삼각비','2. 원','3. 산포도'],
 };
 function courseUnitsList(courseId){
-  const course = db.courses.find(c=>c.id===courseId);
-  if(!course) return [];
-  if(MIDDLE_SCHOOL_UNITS[course.name]) return MIDDLE_SCHOOL_UNITS[course.name];
-  if(!course.steps) return [];
-  const seen = new Set(); const units = [];
-  course.steps.forEach(s=>{
-    const stepName = typeof s==='string' ? s : String(s?.name||'');
-    const unit = stepName.split('>')[0].trim();
-    if(unit && !seen.has(unit)){ seen.add(unit); units.push(unit); }
+  const course=db.courses.find(c=>c.id===courseId); if(!course) return [];
+  const override=MIDDLE_SCHOOL_UNITS[uploadCourseKey(course.name)]; if(override) return override;
+  const units=new Set();
+  (Array.isArray(course.steps)?course.steps:[]).forEach(s=>{
+    const name=typeof s==='string'?s:String(s?.name||'');
+    const unit=name.split('>')[0].trim(); if(unit) units.add(unit);
   });
-  return units;
+  return [...units];
+}
+function normalizedUnit(value){
+  const key=String(value||'').replace(/^\s*(?:Unit\s*)?\d+\s*\.?\s*/i,'').replace(/[\s·]/g,'');
+  const aliases={'실수와그계산':'제곱근','다항식의곱셈과인수분해':'인수분해','기본도형과작도':'기본도형','수와식':'유리수'};
+  return aliases[key]||key;
+}
+function matchUnit(wanted){
+  if(!wanted) return '';
+  const options=[...el('unitSelect').options];
+  return options.find(o=>o.value===wanted)?.value || options.find(o=>o.value && normalizedUnit(o.value)===normalizedUnit(wanted))?.value || '';
 }
 function onCourseChange(){
-  const courseId = document.getElementById('courseSelect').value;
-  const units = courseId ? courseUnitsList(courseId) : [];
-  const sel = document.getElementById('unitSelect');
-  sel.innerHTML = `<option value="">${courseId?'단원 선택':'단원 선택 (학년학기 먼저)'}</option>` + units.map(u=>`<option value="${u}">${u}</option>`).join('');
+  const courseId=el('courseSelect').value, units=courseUnitsList(courseId);
+  setSelect('unitSelect',courseId?(units.length?'단원 선택':'등록된 단원 없음'):'학년학기 먼저 선택',units.map(u=>({value:u,label:u})));
+  checkReady();
+}
+function applyUploadLaunchParams(){
+  const lessonId=uploadLaunch.get('lessonId'); if(!lessonId) return;
+  const title=uploadLaunch.get('title')||'', thumbnailTitle=uploadLaunch.get('thumbTitle')||'';
+  if(title) el('titleText').value=title;
+  if(thumbnailTitle) el('thumbTitleText').value=thumbnailTitle;
+  el('videoType').value=uploadLaunch.get('type')==='유형'?'유형':'개념'; onVideoTypeChange();
+  const wanted=uploadCourseKey(uploadLaunch.get('planCourse'));
+  const course=db.courses.find(c=>uploadCourseKey(c.name)===wanted);
+  const unit=uploadLaunch.get('unit')||'';
+  if(course){ el('courseSelect').value=course.id; onCourseChange(); el('unitSelect').value=matchUnit(unit); }
+  drawThumbnail();
+  status('launchStatus',!course?'수업 제목을 불러왔지만 일치하는 과정이 없습니다. 과정을 직접 선택해주세요.':(unit && !el('unitSelect').value?'수업 정보를 불러왔습니다. 단원을 직접 확인해주세요.':'수업 정보를 불러왔습니다. 영상 파일과 썸네일을 확인해주세요.'));
+  checkReady();
 }
 function onVideoTypeChange(){
   const type = document.getElementById('videoType').value;
@@ -228,7 +300,7 @@ const ctx = canvas.getContext('2d');
 const baseImg = document.getElementById('baseThumb');
 let baseImgReady = false;
 baseImg.onload = ()=>{ baseImgReady = true; drawThumbnail(); };
-if(baseImg.complete) { baseImgReady = true; }
+if(baseImg.complete && baseImg.naturalWidth>0) { baseImgReady = true; }
 
 function drawThumbnail(){
   const title = document.getElementById('thumbTitleText').value || '대표 제목을 입력하세요';
@@ -289,124 +361,197 @@ document.getElementById('thumbTitleText').addEventListener('input', drawThumbnai
 drawThumbnail();
 
 /* ---------------- 구글 로그인 (YouTube 업로드 권한) ---------------- */
-let tokenClient;
+let tokenClient=null;
+function invalidateToken(){
+  accessToken=null; tokenExpiresAt=0;
+  status('loginStatus','유튜브 업로드 권한이 만료됐습니다. 구글 계정을 다시 연결해주세요.','error');
+  checkReady();
+}
 function initGoogleAuth(){
-  tokenClient = google.accounts.oauth2.initTokenClient({
-    client_id: GOOGLE_CLIENT_ID,
-    scope: 'https://www.googleapis.com/auth/youtube.upload',
-    callback: (resp)=>{
-      if(resp.error){ log('로그인 실패: '+resp.error, 'err'); return; }
-      accessToken = resp.access_token;
-      document.getElementById('loginStatus').textContent = '✅ 연결됨';
-      checkReady();
-    }
-  });
+  if(tokenClient) return true;
+  try{
+    if(typeof google==='undefined' || !google.accounts?.oauth2) throw new Error('Google 인증 모듈이 로드되지 않았습니다.');
+    if(GOOGLE_CLIENT_ID.includes('여기에')) throw new Error('Google 인증 설정을 확인해주세요.');
+    tokenClient=google.accounts.oauth2.initTokenClient({
+      client_id:GOOGLE_CLIENT_ID, scope:'https://www.googleapis.com/auth/youtube.upload',
+      callback:resp=>{
+        if(resp.error || !resp.access_token){ status('loginStatus','구글 계정 연결 실패: '+(resp.error||'권한 확인 필요'),'error'); checkReady(); return; }
+        accessToken=resp.access_token; tokenExpiresAt=Date.now()+Number(resp.expires_in||3600)*1000;
+        status('loginStatus','유튜브 업로드 권한 연결됨','ok'); checkReady();
+      },
+      error_callback:e=>{ status('loginStatus','구글 계정 연결을 완료하지 못했습니다. 팝업 허용 여부를 확인하고 다시 연결해주세요. ('+(e?.type||'연결 오류')+')','error'); checkReady(); }
+    }); return true;
+  }catch(e){ status('loginStatus',e.message+' 다시 연결 버튼을 눌러주세요.','error'); return false; }
 }
-document.getElementById('btnGoogleLogin').addEventListener('click', ()=>{
-  if(GOOGLE_CLIENT_ID.includes('여기에')){
-    alert('먼저 README.md 안내대로 구글 클라이언트 ID를 코드에 입력해주세요.');
-    return;
-  }
-  tokenClient.requestAccessToken();
+el('btnGoogleLogin').addEventListener('click',()=>{
+  if(!initGoogleAuth()) return;
+  try{ tokenClient.requestAccessToken(); }catch(e){ status('loginStatus','구글 계정 연결 창을 열지 못했습니다. '+e.message,'error'); }
 });
-
 function checkReady(){
-  const f = document.getElementById('videoFile').files[0];
-  document.getElementById('btnRun').disabled = !(accessToken && f);
+  const selected=job?.courseId||el('courseSelect').value;
+  const validCourse=courseReady && db.courses.some(c=>c.id===selected);
+  const locked=!!job || running;
+  ['videoFile','titleText','thumbTitleText','videoType','bookInput','privacy'].forEach(id=>{ el(id).disabled=locked; });
+  el('courseSelect').disabled=!courseReady || locked;
+  el('unitSelect').disabled=!courseReady || locked || !selected || !courseUnitsList(selected).length;
+  el('btnRetryCourses').disabled=running;
+  el('btnGoogleLogin').disabled=running;
+  const canResume=job?.videoId ? (job.thumbDone||tokenReady()) : (tokenReady() && !!(job?.file||el('videoFile').files[0]));
+  el('btnRun').disabled=running || !director() || !validCourse || !canResume;
+  el('btnRun').textContent=running?'처리 중...':job?'남은 단계 이어서 처리':'🚀 자동 처리 시작';
+  el('btnDiscardJob').hidden=!job || running;
+  if(job && !validCourse && courseReady) status('jobStatus','이 작업의 교육과정이 현재 목록에 없습니다. 등록 전에 기존 과정을 확인해주세요.','error');
 }
-document.getElementById('videoFile').addEventListener('change', checkReady);
-
+el('videoFile').addEventListener('change',checkReady);
+/* ---------------- 업로드 작업의 중복 방지 및 복구 ---------------- */
+function restoreJob(){
+  try{
+    const saved=JSON.parse(sessionStorage.getItem(JOB_STORAGE)||'null');
+    if(saved && typeof saved.videoId==='string' && /^[A-Za-z0-9_-]{11}$/.test(saved.videoId) && typeof saved.courseId==='string' && typeof saved.title==='string') return saved;
+  }catch(e){} return null;
+}
+function persistJob(){
+  if(!job?.videoId) return;
+  try{
+    const {file,sessionUrl,...saved}=job;
+    sessionStorage.setItem(JOB_STORAGE,JSON.stringify(saved));
+  }catch(e){ log('⚠️ 이 탭에서만 이어서 처리할 수 있습니다. 완료되기 전에는 새로고침하지 마세요.','err'); }
+}
+function clearSavedJob(){ try{ sessionStorage.removeItem(JOB_STORAGE); }catch(e){} }
+function restoreJobFields(){
+  if(!job) return;
+  el('titleText').value=job.title; el('thumbTitleText').value=job.thumbnailTitle; el('videoType').value=job.videoType; el('bookInput').value=job.book||'';
+  el('privacy').value=job.privacy||'unlisted'; onVideoTypeChange();
+  el('courseSelect').value=job.courseId; onCourseChange(); el('unitSelect').value=matchUnit(job.unit);
+  drawThumbnail();
+  status('jobStatus',job.videoId?'기존 업로드 작업을 이어서 처리합니다. 영상은 재업로드하지 않습니다.':'현재 업로드 작업이 남아 있습니다. 같은 작업을 이어서 처리합니다.');
+}
+el('btnDiscardJob').addEventListener('click',()=>{
+  if(!job||running) return;
+  if(!confirm('현재 작업을 종료할까요? 유튜브에 이미 올라간 영상은 삭제되지 않습니다. 중복 방지를 위해 유튜브 스튜디오를 먼저 확인해주세요.')) return;
+  job=null; clearSavedJob(); el('videoFile').value=''; status('jobStatus','작업을 종료했습니다. 기존 영상은 삭제하지 않았습니다.'); checkReady();
+});
+window.addEventListener('beforeunload',e=>{ if(running || (job && !job.videoId && job.sessionUrl)){ e.preventDefault(); e.returnValue=''; } });
 /* ---------------- 유튜브 업로드 (resumable) ---------------- */
-async function uploadToYoutube(file, title, privacy){
-  log('▶ 유튜브 업로드 시작...', 'step');
-  const metadata = {
-    snippet: { title: title, description: 'M&m 수학훈련소 개념 영상', categoryId: '27' },
-    status: { privacyStatus: privacy }
-  };
-  const initRes = await fetch('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status', {
-    method: 'POST',
-    headers: {
-      'Authorization': 'Bearer ' + accessToken,
-      'Content-Type': 'application/json',
-      'X-Upload-Content-Type': file.type || 'video/*',
-      'X-Upload-Content-Length': file.size
-    },
-    body: JSON.stringify(metadata)
-  });
-  if(!initRes.ok){ throw new Error('업로드 시작 실패: '+initRes.status+' '+await initRes.text()); }
-  const uploadUrl = initRes.headers.get('Location');
-
-  log('▶ 영상 전송 중... (파일 크기에 따라 시간이 걸려요)', 'step');
-  const putRes = await fetch(uploadUrl, {
-    method: 'PUT',
-    headers: { 'Content-Type': file.type || 'video/*' },
-    body: file
-  });
-  if(!putRes.ok){ throw new Error('영상 전송 실패: '+putRes.status+' '+await putRes.text()); }
-  const data = await putRes.json();
-  log('✅ 유튜브 업로드 완료 (videoId: '+data.id+')', 'ok');
+async function apiFetch(stage,url,options){
+  if(!tokenReady()){ invalidateToken(); throw new Error(stage+': 유튜브 계정을 다시 연결해주세요.'); }
+  let res;
+  try{ res=await fetch(url,{...options,headers:{...options.headers,'Authorization':'Bearer '+accessToken}}); }
+  catch(e){ throw new Error(stage+': 네트워크 연결 또는 브라우저 전송 오류 (Failed to fetch). 같은 작업을 이어서 시도해주세요.'); }
+  if(res.status===401){ invalidateToken(); throw new Error(stage+': 유튜브 인증 만료. 계정을 다시 연결해주세요.'); }
+  return res;
+}
+async function apiError(stage,res){
+  let detail='';
+  try{ const data=await res.json(); detail=data?.error?.errors?.[0]?.reason||data?.error?.message||''; }catch(e){}
+  return new Error(`${stage}: HTTP ${res.status}${detail?' · '+String(detail).slice(0,180):''}`);
+}
+function resumeOffset(res,total){
+  const range=res.headers.get('Range'); if(!range) return 0;
+  const match=/^bytes=0-(\d+)$/i.exec(range);
+  if(!match || Number(match[1])+1>total) throw new Error('영상 전송: 서버가 반환한 진행 위치를 확인할 수 없습니다. 새 업로드를 시작하지 말고 이어서 확인해주세요.');
+  return Number(match[1])+1;
+}
+async function uploadedVideoId(res){
+  const data=await res.json();
+  if(!/^[A-Za-z0-9_-]{11}$/.test(data?.id||'')) throw new Error('영상 전송 결과에서 유튜브 영상 ID를 확인하지 못했습니다. 재업로드하지 않고 현재 작업을 이어서 확인해주세요.');
   return data.id;
 }
-
+async function uploadToYoutube(j){
+  const file=j.file, mime=file.type||'video/mp4'; let start=0;
+  if(!j.sessionUrl){
+    log('▶ 유튜브 업로드 세션 시작...', 'step');
+    const metadata={snippet:{title:j.title,description:'M&m 수학훈련소 개념 영상',categoryId:'27'},status:{privacyStatus:j.privacy}};
+    const res=await apiFetch('업로드 시작','https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status',{
+      method:'POST',headers:{'Content-Type':'application/json','X-Upload-Content-Type':mime,'X-Upload-Content-Length':String(file.size)},body:JSON.stringify(metadata)
+    });
+    if(!res.ok) throw await apiError('업로드 시작',res);
+    const url=res.headers.get('Location');
+    if(!url) throw new Error('업로드 시작: 유튜브 전송 주소(Location)를 브라우저에서 읽을 수 없습니다. 권한·네트워크 상태를 확인해주세요.');
+    const dest=new URL(url); if(dest.protocol!=='https:' || !/(^|\.)googleapis\.com$/i.test(dest.hostname)) throw new Error('업로드 시작: 유효하지 않은 유튜브 전송 주소입니다.');
+    j.sessionUrl=dest.href;
+  }else{
+    log('▶ 기존 유튜브 전송 상태 확인...', 'step');
+    const res=await apiFetch('전송 상태 확인',j.sessionUrl,{method:'PUT',headers:{'Content-Range':`bytes */${file.size}`}});
+    if(res.ok) return uploadedVideoId(res);
+    if(res.status===404||res.status===410) throw new Error('기존 업로드 세션이 만료됐습니다. 유튜브 스튜디오에서 영상 등록 여부를 확인한 뒤 작업을 종료하고 다시 시작해주세요.');
+    if(res.status!==308) throw await apiError('전송 상태 확인',res);
+    start=resumeOffset(res,file.size);
+  }
+  for(let tries=0;tries<3;tries++){
+    if(start>=file.size) throw new Error('영상 전송 완료 응답을 확인하지 못했습니다. 기존 작업을 이어서 상태를 다시 확인해주세요.');
+    log(`▶ 영상 전송 중... (${Math.round(start/file.size*100)}%부터)`, 'step');
+    const res=await apiFetch('영상 전송',j.sessionUrl,{method:'PUT',headers:{'Content-Type':mime,'Content-Range':`bytes ${start}-${file.size-1}/${file.size}`},body:file.slice(start,file.size,mime)});
+    if(res.ok) return uploadedVideoId(res);
+    if(res.status!==308) throw await apiError('영상 전송',res);
+    const next=resumeOffset(res,file.size);
+    if(next<=start) throw new Error('영상 전송이 중단됐습니다. 기존 작업을 이어서 시도해주세요.');
+    start=next;
+  }
+  throw new Error('영상 전송이 아직 완료되지 않았습니다. 기존 작업을 이어서 시도해주세요.');
+}
 async function setThumbnail(videoId){
   log('▶ 썸네일 지정 중...', 'step');
-  const blob = await new Promise(res=> canvas.toBlob(res, 'image/jpeg', 0.92));
-  const res = await fetch(`https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=${videoId}`, {
-    method: 'POST',
-    headers: { 'Authorization': 'Bearer '+accessToken, 'Content-Type': 'image/jpeg' },
-    body: blob
-  });
-  if(!res.ok){ throw new Error('썸네일 지정 실패: '+res.status+' '+await res.text()); }
-  log('✅ 썸네일 지정 완료', 'ok');
+  let blob;
+  for(const quality of [0.92,0.8,0.65]){
+    blob=await new Promise(res=>canvas.toBlob(res,'image/jpeg',quality));
+    if(blob && blob.size<=2*1024*1024) break;
+  }
+  if(!blob || blob.size>2*1024*1024) throw new Error('썸네일 이미지 생성 실패 또는 2MB 초과.');
+  const res=await apiFetch('썸네일 지정',`https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=${encodeURIComponent(videoId)}`,{method:'POST',headers:{'Content-Type':'image/jpeg'},body:blob});
+  if(!res.ok) throw await apiError('썸네일 지정',res);
+  log('✅ 썸네일 지정 완료','ok');
 }
-
 /* ---------------- 학원 프로그램(Firestore) 등록 ---------------- */
-async function registerToAcademy(title, thumbnailTitle, url, courseId, videoType, book, unit){
+async function registerToAcademy(j){
+  if(!director()) throw new Error('영상 보관함 등록: 원장 계정으로 다시 로그인해주세요.');
   log('▶ 학원 프로그램 영상 보관함에 등록 중...', 'step');
-  const vidRef = fsdb.collection('videos').doc();
-  const lessonId=uploadLaunch.get('lessonId');
-  const record={title,thumbnailTitle,url,courseId:courseId||'',videoType:videoType||'개념',series:lessonId?'본질잡다':'',book:book||'',unit:unit||''};
-  if(lessonId){
-    record.planLessonId=lessonId;
-    record.planCourse=uploadLaunch.get('planCourse')||'';
-    record.planCode=uploadLaunch.get('planCode')||'';
-    record.planPage=uploadLaunch.get('planPage')||'';
-    record.deskCreatedAt=new Date().toISOString();
+  const url=`https://youtu.be/${j.videoId}`;
+  const record={title:j.title,thumbnailTitle:j.thumbnailTitle,url,courseId:j.courseId,videoType:j.videoType,series:j.lessonId?'본질잡다':'',book:j.book||'',unit:j.unit||''};
+  if(j.lessonId) Object.assign(record,{planLessonId:j.lessonId,planCourse:j.planCourse||'',planCode:j.planCode||'',planPage:j.planPage||'',deskCreatedAt:j.deskCreatedAt});
+  const videos=fsdb.collection('videos');
+  // 이전에 무작위 ID로 등록된 동일 영상도 덮어쓰지 않고 재사용한다.
+  const existing=await videos.where('url','==',url).limit(1).get({source:'server'});
+  function verifyExisting(data){
+    if(data.url!==url || data.courseId!==j.courseId || data.unit!==(j.unit||'') || data.videoType!==j.videoType) throw new Error('이미 등록된 영상과 분류가 다릅니다. 영상 보관함에서 기존 기록을 확인해주세요. 덮어쓰지 않았습니다.');
   }
-  await vidRef.set(record);
-  log('✅ 영상 보관함 등록 완료 — 학원 프로그램에서 학생 배정하시면 됩니다', 'ok');
+  if(!existing.empty){ verifyExisting(existing.docs[0].data()); log('✅ 이미 등록된 영상입니다. 중복 등록하지 않았습니다.','ok'); return; }
+  // 동일 유튜브 ID의 새 기록은 언제나 같은 문서 ID를 사용해 재시도 중복을 방지한다.
+  const ref=videos.doc('yt_'+j.videoId);
+  await fsdb.runTransaction(async tx=>{ const snap=await tx.get(ref); if(snap.exists) verifyExisting(snap.data()); else tx.set(ref,record); });
+  log('✅ 영상 보관함 등록 완료 — 학원 프로그램에서 학생 배정하시면 됩니다','ok');
 }
-
 /* ---------------- 전체 실행 ---------------- */
-document.getElementById('btnRun').addEventListener('click', async ()=>{
-  const file = document.getElementById('videoFile').files[0];
-  const title = document.getElementById('titleText').value.trim();
-  const thumbnailTitle = document.getElementById('thumbTitleText').value.trim();
-  const courseId = document.getElementById('courseSelect').value;
-  const videoType = document.getElementById('videoType').value;
-  const book = document.getElementById('bookInput').value.trim();
-  const unit = document.getElementById('unitSelect').value;
-  const privacy = document.getElementById('privacy').value;
-  if(!file || !title || !thumbnailTitle){ alert('영상 파일, 유튜브 영상 제목, 썸네일 대표 제목을 확인해주세요.'); return; }
-  if(videoType==='유형' && !book){ alert('유형 영상은 교재명도 입력해주세요.'); return; }
-
-  document.getElementById('btnRun').disabled = true;
-  clearLog();
-  try{
-    const videoId = await uploadToYoutube(file, title, privacy);
-    await setThumbnail(videoId);
-    const url = `https://youtu.be/${videoId}`;
-    await registerToAcademy(title, thumbnailTitle, url, courseId, videoType, book, unit);
-    log('\n🎉 전체 완료! 링크: '+url, 'ok');
-  }catch(e){
-    log('❌ 오류: '+e.message, 'err');
-  }finally{
-    document.getElementById('btnRun').disabled = false;
+el('btnRun').addEventListener('click',async()=>{
+  if(running || !director() || !courseReady) return;
+  if(!job){
+    const file=el('videoFile').files[0], title=el('titleText').value.trim(), thumbnailTitle=el('thumbTitleText').value.trim();
+    const courseId=el('courseSelect').value, videoType=el('videoType').value, unit=el('unitSelect').value;
+    const book=videoType==='유형'?el('bookInput').value.trim():'';
+    if(!file || !file.size || !title || !thumbnailTitle || !courseId){ alert('영상 파일, 영상 제목, 썸네일 제목, 학년학기를 확인해주세요.'); return; }
+    if(videoType==='유형'&&!book){ alert('유형 영상은 교재명도 입력해주세요.'); return; }
+    if(!tokenReady()){ invalidateToken(); return; }
+    job={file,title,thumbnailTitle,courseId,videoType,book,unit,privacy:el('privacy').value,lessonId:uploadLaunch.get('lessonId')||'',planCourse:uploadLaunch.get('planCourse')||'',planCode:uploadLaunch.get('planCode')||'',planPage:uploadLaunch.get('planPage')||'',deskCreatedAt:new Date().toISOString(),thumbDone:false,videoId:null,sessionUrl:null};
+    clearLog();
   }
+  if(!db.courses.some(c=>c.id===job.courseId)){ status('jobStatus','교육과정이 확인되지 않아 업로드를 중단했습니다.','error'); return; }
+  running=true; status('jobStatus','처리 중입니다. 이 페이지를 닫지 마세요.'); checkReady();
+  try{
+    if(!job.videoId){ job.videoId=await uploadToYoutube(job); persistJob(); log('✅ 유튜브 업로드 완료: https://youtu.be/'+job.videoId,'ok'); }
+    if(!job.thumbDone){ await setThumbnail(job.videoId); job.thumbDone=true; persistJob(); }
+    await registerToAcademy(job);
+    const url='https://youtu.be/'+job.videoId;
+    log('\n🎉 전체 완료! 링크: '+url,'ok'); status('jobStatus','영상 업로드·썸네일·영상 보관함 등록이 모두 완료됐습니다.','ok');
+    job=null; clearSavedJob(); el('videoFile').value='';
+  }catch(e){
+    log('❌ 오류: '+(e?.message||'알 수 없는 오류'),'err');
+    status('jobStatus',job?.videoId?'유튜브 업로드는 완료됐습니다. 영상은 다시 올리지 않고 남은 단계만 이어서 처리할 수 있습니다.':'현재 작업을 유지했습니다. 오류를 확인하고 남은 단계 이어서 처리를 눌러주세요.','error');
+  }finally{ running=false; checkReady(); }
 });
-
-initGoogleAuth();
-loadData();
+// Google 인증 로드 실패가 교육과정 불러오기를 막지 않도록 독립 실행.
+if(job){ restoreJobFields(); status('jobStatus','이전에 중단된 업로드 작업을 복구했습니다. 영상은 재업로드하지 않습니다.'); }
+initAcademy(); initGoogleAuth(); checkReady();
 </script>
 </body>
 </html>
+
