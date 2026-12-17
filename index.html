@@ -3784,6 +3784,7 @@ function calculateHomeworkQuality(evidence,adjustment){
   return {version:1,base,baseMode:'daily-average',adjustment,total:Math.round(Math.max(0,Math.min(10,base+adjustment))*10)/10,practiceMissing:evidence.practiceMissing,timerMissing:evidence.timerMissing,incomplete:evidence.incomplete,dates:evidence.dates,dailyScores:evidence.rows};
 }
 function homeworkQualityWithDefault(rec,evidence){
+  if(evidence.allExcluded&&evidence.lessonDate>=HOMEWORK_ZERO_BASE_START)return {...rec,homeworkQualityScore:null,homeworkCompletionLevel:''};
   if(evidence.lessonDate<HOMEWORK_ZERO_BASE_START||homeworkScoreValue(rec)!==null||rec?.homeworkCompletionLevel||evidence.base===null)return rec;
   return {...rec,homeworkQualityScore:calculateHomeworkQuality({...evidence,defaultPreview:true},0)};
 }
