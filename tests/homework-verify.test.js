@@ -364,7 +364,7 @@ const LESSON = '2026-10-14', MON = '2026-10-12', TUE = '2026-10-13';
     const timerDialog=document.getElementById('homeworkTimerDialog');
     const timerPrompted=!!timerDialog&&timerDialog.open;
     timerDialog.querySelector('[data-not-measured]').click();
-    for(let i=0;i<100&&!window.__store.submissions[key];i++)await new Promise(r=>setTimeout(r,10));
+    for(let i=0;i<100&&(!window.__store.submissions[key]||db.submissions[key]?.homeworkPracticeException!=='arithmetic');i++)await new Promise(r=>setTimeout(r,10));
     const saved=window.__store.submissions[key];
     session={mode:'director'};
     currentSubState={hwPracticeFilter:'arithmetic',hwHistoryDate:date};
