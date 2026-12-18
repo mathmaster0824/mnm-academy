@@ -4707,10 +4707,10 @@ function renderStudentWeekendPage(){
 /* ---------------- STAD (Save Time And Do) ---------------- */
 // 2026-09-08: 원장님과 설계 후 신규 추가.
 // - 매달 신청기간에만 신청 가능 → 원장이 입금확인 후 승인해야 그 달 참여 확정
-// - 아침 6:20 줌 출석은 원장이 수동 체크 (자동판정 금지 원칙에 따라 시스템이 임의 판단하지 않음)
+// - 오전 7시 전 유효한 To-do list 저장 성공 시 아침 출석 자동 인증. 원장은 예외를 수동 수정할 수 있음.
 // - to-do list 작성은 오전 7시까지, 저녁 정산 제출은 그날 자정까지 (학생 쪽 버튼만 잠김, 원장 화면은 언제나 가능)
 // - 엽전은 원장이 실물로 지급 → 앱은 월말 집계(아침출석+저녁정산승인 합계, 출석률)만 보여줌
-const STAD_MONTH = ()=> academicTodayISO().slice(0,7);
+const STAD_MONTH = ()=> todayISO().slice(0,7); // STAD는 실제 날짜와 참여 월을 일치시킴
 const STAD_TODAY = ()=> todayISO(); // 정산 마감은 진짜 자정이라 심야보정(academicTodayISO) 없이 실제 날짜 그대로 씀
 function stadAppKey(stuId, month){ return `${stuId}_${month}`; }
 function stadDailyKey(stuId, date){ return `${stuId}_${date}`; }
@@ -4877,7 +4877,7 @@ async function submitStadTodo(stuId){
   if(!isStadParticipant(stuId)){ alert('이번 달 STAD 참여자가 아니에요.'); return; }
   const items=collectStadTodoItems();
   if(!items.length){ alert('오늘 할 일을 한 가지 이상 적어주세요.'); return; }
-  if(items.some(x=>!x.expectedMinutes)){ alert('각 할 일의 예상 소요시간을 분 단위로 적어주세요.'); return; }
+  if(items.some(x=>!Number.isFinite(x.expectedMinutes)||x.expectedMinutes<=0||x.expectedMinutes>1440)){ alert('각 할 일의 예상 소요시간을 1~1440분 범위로 적어주세요.'); return; }
   const date=STAD_TODAY(), key=stadDailyKey(stuId,date), existing=db.stadDaily[key]||{};
   const previous=stadItemsFromDaily(existing);
   const prevMap=new Map(previous.map(x=>[x.task,x]));
@@ -4885,7 +4885,11 @@ async function submitStadTodo(stuId){
     const old=prevMap.get(x.task);
     return old?{...x,completed:!!old.completed,actualMinutes:Number(old.actualMinutes||0)||0}:x;
   });
-  const ok=await fsSet('stadDaily',key,{...existing,studentId:stuId,date,todoItems:merged,todoSubmittedAt:new Date().toISOString()});
+  const now=new Date().toISOString();
+  // 같은 날짜에 한 번만 출석 인정. 이미 원장이 수정한 출석(계획 제출 이후)은 재저장으로 덮어쓰지 않음.
+  const manuallyCorrected=existing.attendanceSource==='manual'&&!!existing.todoSubmittedAt;
+  const attendance=existing.attended||manuallyCorrected?{}:{attended:true,attendedAt:now,attendanceSource:'todo'};
+  const ok=await fsSet('stadDaily',key,{studentId:stuId,date,todoItems:merged,todoSubmittedAt:now,...attendance});
   if(ok) render();
 }
 function setStadRating(name,value){
@@ -4943,7 +4947,7 @@ async function submitStadSettlement(stuId){
 async function toggleStadAttendance(stuId, date){
   const key = stadDailyKey(stuId, date);
   const existing = db.stadDaily[key] || {studentId:stuId, date};
-  await fsSet('stadDaily', key, {...existing, attended: !existing.attended, attendedAt:new Date().toISOString()});
+  await fsSet('stadDaily', key, {studentId:stuId,date,attended:!existing.attended,attendedAt:new Date().toISOString(),attendanceSource:'manual'});
 }
 async function toggleStadSettlementApproval(stuId, date){
   // 2026-10-07 이후 사용하지 않음: 학생 정산 제출 즉시 자동 인정.
@@ -4968,7 +4972,7 @@ const STAD_INFO_DEFAULT = `⏰ STAD (Save Time And Do)란?
 
 🌅 아침
 - 6:20까지 줌(Zoom) 접속
-- 오전 7시까지 오늘 할 일과 예상 소요시간 작성
+- 오전 7시 전 오늘 할 일과 예상 소요시간을 저장하면 아침 출석 자동 인증
 - 30분 study 시간
 
 🌙 저녁
@@ -4982,6 +4986,7 @@ function renderStadInfoBox(){
   const text = (db.stadSettings && db.stadSettings.infoText) ? db.stadSettings.infoText : STAD_INFO_DEFAULT;
   return `<div class="card" style="background:#f6f4ec;">
     <div style="white-space:pre-line;font-size:13px;line-height:1.6;">${escapeHtml(text)}</div>
+    ${text!==STAD_INFO_DEFAULT?'<div class="muted" style="font-size:12px;margin-top:9px;">아침 출석: 오전 7시 전 To-do list를 정상 저장하면 자동 인증됩니다.</div>':''}
   </div>`;
 }
 function renderStadAdmin(){
@@ -5057,6 +5062,7 @@ function renderStadAdmin(){
 
   <div class="card">
     <h3 style="margin-top:0;">③ 오늘 아침 계획 · 출석 (${fmtDate(today)}) · 참여자 ${approved.length}명</h3>
+    <div class="muted" style="font-size:12px;margin-bottom:8px;">오전 7시 전 계획 저장 시 출석 자동 인증 · 예외는 원장이 아래 버튼으로 수정할 수 있어요.</div>
     ${approved.length ? approved.map(x=>{
       const d=stadDailyFor(x.studentId,today)||{};
       const attended=!!d.attended;
@@ -5065,7 +5071,7 @@ function renderStadAdmin(){
       return `<div style="padding:9px 0;border-bottom:1px solid var(--line);">
         <div class="row between" style="gap:8px;">
           <div><b>${x.s.name}</b> ${plan.length?`<span class="badge green">계획 ${plan.length}개 · 예상 ${expected}분</span>`:`<span class="badge gray">계획 미제출</span>`}</div>
-          <button class="btn sm ${attended?'gold':'outline'}" onclick="toggleStadAttendance('${x.studentId}','${today}')">${attended?'✓ 출석':'출석 체크'}</button>
+          <button class="btn sm ${attended?'gold':'outline'}" onclick="toggleStadAttendance('${x.studentId}','${today}')">${attended?(d.attendanceSource==='todo'?'✓ 자동 출석':'✓ 출석'):'출석 체크'}</button>
         </div>
         ${plan.length?`<details style="margin-top:6px;"><summary style="cursor:pointer;font-size:11px;color:#6f6958;">오늘 계획 보기</summary><div style="margin-top:6px;font-size:12px;">${plan.map(it=>`• ${escapeHtml(it.task)} <span class="muted">(${it.expectedMinutes||'-'}분)</span>`).join('<br>')}</div></details>`:''}
       </div>`;
@@ -5123,7 +5129,7 @@ function renderStadNextApplication(stuId){
     const rejected=status==='rejected'?'<div class="badge red">신청 반려</div><div class="muted" style="font-size:12px;margin-bottom:8px;">선생님께 문의하거나 신청 기간에 다시 신청해 주세요.</div>':'';
     detail=rejected+(applyOpen?`<button class="btn gold" style="width:100%;padding:12px;" onclick="confirmApplyForStad('${stuId}')">${label} STAD 신청하기</button>`:`<div class="muted" style="font-size:12px;">신청을 받지 않는 기간이에요. 기본 자동 신청 기간: ${fmtDate(stadCurrentApplyWindow().open)} ~ ${fmtDate(stadCurrentApplyWindow().close)}</div>`);
   }
-  return `<div class="card" id="stadNextApplication"><h3 style="margin-top:0;">${label} 참여 신청</h3>${detail}</div>`;
+  return `<div class="card" id="stadNextApplication"><h3 style="margin-top:0;">${label} 참여 신청</h3><div class="muted" style="font-size:12px;margin-bottom:8px;">월 참가비 20,000원 · 입금 확인 후 참여 승인</div>${detail}</div>`;
 }
 function renderStadPage(){
   const stuId=session.studentId;
@@ -5150,9 +5156,9 @@ function renderStadPage(){
   <div class="card">
     <h3 style="margin-top:0;">🌅 오늘의 계획 ${todoOpen?'':'<span class="badge red">7시 마감됨</span>'}</h3>
     ${(db.stadSettings&&db.stadSettings.zoomLink)?`<a href="${escapeHtml(db.stadSettings.zoomLink)}" target="_blank" rel="noopener" class="btn gold" style="display:block;width:100%;padding:12px;text-align:center;text-decoration:none;margin-bottom:12px;">📹 Zoom 입장</a>`:''}
-    <div class="muted" style="font-size:11px;margin-bottom:8px;">할 일과 예상 소요시간을 적어주세요. 계획은 오전 7시까지 수정할 수 있어요.</div>
-    ${todoOpen?`<div id="stadTodoRows">${stadTodoEditorRows(items)}</div><button class="btn sm outline" style="margin-top:8px;" onclick="addStadTodoRow()">+ 할 일 추가</button><button class="btn gold" style="width:100%;margin-top:10px;padding:10px;" onclick="submitStadTodo('${stuId}')">${hasPlan?'계획 수정 저장':'오늘 계획 저장'}</button>`:(hasPlan?readonlyPlan:`<div class="empty">오늘 계획이 등록되지 않았어요.</div>`)}
-    <div class="muted" style="font-size:11px;margin-top:9px;">아침 출석(Zoom 접속 확인): ${daily.attended?'✅ 출석 확인됨':'⏳ 선생님 확인 전'}</div>
+    <div class="muted" style="font-size:11px;margin-bottom:8px;">할 일과 예상 소요시간을 적고 오전 7시 전에 계획을 저장하면 아침 출석이 자동 인증돼요.</div>
+    ${todoOpen?`<div id="stadTodoRows">${stadTodoEditorRows(items)}</div><button class="btn sm outline" style="margin-top:8px;" onclick="addStadTodoRow()">+ 할 일 추가</button><button class="btn gold" style="width:100%;margin-top:10px;padding:10px;" onclick="submitStadTodo('${stuId}')">${hasPlan?'계획 수정 저장':'오늘 계획 저장 · 출석 인증'}</button>`:(hasPlan?readonlyPlan:`<div class="empty">오늘 계획이 등록되지 않았어요.</div>`)}
+    <div class="muted" style="font-size:11px;margin-top:9px;">아침 출석: ${daily.attended?(daily.attendanceSource==='todo'?'✅ To-do list 제출로 자동 인증 완료':'✅ 출석 인증 완료'):(daily.attendanceSource==='manual'?'원장 확인 · 미출석':todoOpen?'⏳ 오늘 계획 저장 시 자동 인증':'❌ 미인증')}</div>
   </div>
 
   <div class="card">
