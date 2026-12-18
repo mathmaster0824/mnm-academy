@@ -2011,7 +2011,7 @@ function weekDates(weekStart){
    휴대폰은 앱 탭을 며칠씩 열어 둔 채로 쓰기 때문에, 고친 버전이 올라가도 예전 화면이 계속 돌 수 있다.
    예전 화면은 지금 보안 규칙과 맞지 않아 저장이 막힐 수 있으므로, 새 버전이 올라오면 새로 고침을 안내한다.
    (배포할 때마다 APP_BUILD 값을 바꾼다) */
-const APP_BUILD='2026-12-19-stad2';
+const APP_BUILD='2026-12-19-bulk-video1';
 let newVersionReady=false, versionCheckAt=0;
 async function checkAppVersion(force){
   if(location.protocol==='file:') return false;
@@ -3179,6 +3179,12 @@ function renderClassDetail(cls){
     ${videoHistory.error?`<div role="status" style="font-size:12px;color:var(--red);margin-top:8px;">이전 동영상 과제를 불러오지 못했어요. <button type="button" class="btn sm outline" onclick="delete currentSubState.videoHistoryLoads['${cls.id}']; render();">다시 불러오기</button></div>`:videoHistory.loading?'<div role="status" style="font-size:12px;margin-top:8px;">이전 미완료 동영상 과제를 확인 중이에요.</div>':''}
   </div>
 
+  <div class="card" id="bulkVideoAssignment">
+    <h3 style="margin-top:0;">🎬 반 전체 동영상 과제 배정</h3>
+    <p style="font-size:12px;color:#8a8674;margin:0 0 8px;">선택한 영상을 이 반 재원생 ${bulkVideoRecipients(cls.id).length}명에게 한 번에 배정합니다. 기존에 배정된 영상과 인증 기록은 그대로 유지됩니다.</p>
+    <div style="max-width:680px;">${renderVideoAssignPicker(cls.id,date,'__class_all__')}</div>
+  </div>
+
   <div class="card">
     <h3 style="margin-top:0;">일괄 적용 (반 전체)</h3>
     <div class="row">
@@ -4006,6 +4012,7 @@ function videoAssignHistoryForStudent(stuId){
   return storedVideoAssignments(stuId).map(({v,date})=>({...v,date})).sort((a,b)=>a.date.localeCompare(b.date));
 }
 function renderVideoAssignPicker(clsId, date, stuId){
+  const bulk=stuId==='__class_all__', recipientCount=bulk?bulkVideoRecipients(clsId).length:0;
   const rowKey = `${clsId}_${date}_${stuId}`;
   currentSubState._vidAssignDraft = currentSubState._vidAssignDraft || {};
   const draft = currentSubState._vidAssignDraft[rowKey] = currentSubState._vidAssignDraft[rowKey] || {type:'개념', courseId:'', book:'', unit:'', checked:{}};
@@ -4034,14 +4041,15 @@ function renderVideoAssignPicker(clsId, date, stuId){
     return (a.title||'').localeCompare(b.title||'');
   });
 
-  const history = videoAssignHistoryForStudent(stuId)
+  const history = (bulk?[]:videoAssignHistoryForStudent(stuId))
     .filter(v=> (v.videoType||'개념')===draft.type)
     .filter(v=> draft.courseId ? v.courseId===draft.courseId : false);
   const lastVid = history[history.length-1] || null;
   const checkedCount = Object.values(draft.checked).filter(Boolean).length;
+  const saving=draft.saving||(bulk&&bulkVideoJobs.has(clsId+'_'+date));
 
   return `<div style="background:#f7f5ee;border-radius:8px;padding:5px;margin-bottom:4px;">
-    ${!draft.courseId ? `<div style="font-size:10.5px;color:#aaa;margin-bottom:5px;">학년학기를 선택하면 마지막으로 부여한 영상을 볼 수 있어요.</div>`
+    ${bulk?'':!draft.courseId ? `<div style="font-size:10.5px;color:#aaa;margin-bottom:5px;">학년학기를 선택하면 마지막으로 부여한 영상을 볼 수 있어요.</div>`
     : lastVid ? `<div style="font-size:10.5px;color:#6f6958;margin-bottom:5px;">📌 마지막 과제: ${fmtDate(lastVid.date)} · ${lastVid.done?'✅':'⬜'} ${escapeHtml(lastVid.title)}
       ${history.length>1 ? `<details style="display:inline;"><summary style="display:inline;cursor:pointer;color:#8a8674;"> · 이전 기록 더보기(${history.length-1}개)</summary>
         <div style="max-height:100px;overflow-y:auto;margin-top:4px;">
@@ -4049,28 +4057,28 @@ function renderVideoAssignPicker(clsId, date, stuId){
         </div>
       </details>` : ''}
     </div>` : `<div style="font-size:10.5px;color:#aaa;margin-bottom:5px;">이 학기로 부여된 영상이 아직 없어요.</div>`}
-    <select style="width:100%;font-size:10.5px;margin-bottom:3px;" onchange="currentSubState._vidAssignDraft['${rowKey}']={type:this.value,courseId:'',book:'',unit:'',checked:{}};render();">
+    <select style="width:100%;font-size:10.5px;margin-bottom:3px;" ${bulk&&saving?'disabled':''} onchange="currentSubState._vidAssignDraft['${rowKey}']={type:this.value,courseId:'',book:'',unit:'',checked:{}};render();">
       <option value="개념" ${draft.type==='개념'?'selected':''}>개념 영상</option>
       <option value="유형" ${draft.type==='유형'?'selected':''}>유형 영상</option>
     </select>
-    <select style="width:100%;font-size:10.5px;margin-bottom:3px;" onchange="currentSubState._vidAssignDraft['${rowKey}'].courseId=this.value;currentSubState._vidAssignDraft['${rowKey}'].book='';currentSubState._vidAssignDraft['${rowKey}'].unit='';currentSubState._vidAssignDraft['${rowKey}'].checked={};render();">
+    <select style="width:100%;font-size:10.5px;margin-bottom:3px;" ${bulk&&saving?'disabled':''} onchange="currentSubState._vidAssignDraft['${rowKey}'].courseId=this.value;currentSubState._vidAssignDraft['${rowKey}'].book='';currentSubState._vidAssignDraft['${rowKey}'].unit='';currentSubState._vidAssignDraft['${rowKey}'].checked={};render();">
       <option value="">① 학년학기 선택</option>
       ${sortedCourses().filter(c=>coursesUsed.includes(c.id)).map(c=>`<option value="${c.id}" ${draft.courseId===c.id?'selected':''}>${c.name}</option>`).join('')}
     </select>
-    ${draft.type==='유형' ? `<select style="width:100%;font-size:10.5px;margin-bottom:3px;" onchange="currentSubState._vidAssignDraft['${rowKey}'].book=this.value;currentSubState._vidAssignDraft['${rowKey}'].unit='';currentSubState._vidAssignDraft['${rowKey}'].checked={};render();" ${!draft.courseId?'disabled':''}>
+    ${draft.type==='유형' ? `<select style="width:100%;font-size:10.5px;margin-bottom:3px;" onchange="currentSubState._vidAssignDraft['${rowKey}'].book=this.value;currentSubState._vidAssignDraft['${rowKey}'].unit='';currentSubState._vidAssignDraft['${rowKey}'].checked={};render();" ${!draft.courseId||(bulk&&saving)?'disabled':''}>
       <option value="">② 교재 선택</option>
       ${bookOptions.map(b=>`<option value="${b}" ${draft.book===b?'selected':''}>${b}</option>`).join('')}
     </select>` : ''}
-    <select style="width:100%;font-size:10.5px;margin-bottom:3px;" onchange="currentSubState._vidAssignDraft['${rowKey}'].unit=this.value;currentSubState._vidAssignDraft['${rowKey}'].checked={};render();" ${!draft.courseId?'disabled':''}>
+    <select style="width:100%;font-size:10.5px;margin-bottom:3px;" onchange="currentSubState._vidAssignDraft['${rowKey}'].unit=this.value;currentSubState._vidAssignDraft['${rowKey}'].checked={};render();" ${!draft.courseId||(bulk&&saving)?'disabled':''}>
       <option value="">${draft.type==='유형'?'③':'②'} 단원 선택</option>
       ${unitOptions.map(u=>`<option value="${u}" ${draft.unit===u?'selected':''}>${u}</option>`).join('')}
     </select>
     ${matches.length ? `<div style="max-height:110px;overflow-y:auto;background:#fff;border-radius:6px;padding:4px 6px;margin-bottom:4px;">
-      ${matches.map(v=>`<label style="display:block;font-size:10.5px;padding:2px 0;"><input type="checkbox" ${draft.checked[v.id]?'checked':''} onchange="toggleVidPick('${rowKey}','${v.id}',this)"> ${escapeHtml(v.title)}</label>`).join('')}
+      ${matches.map(v=>`<label style="display:block;font-size:10.5px;padding:2px 0;"><input type="checkbox" ${draft.checked[v.id]?'checked':''} ${bulk&&saving?'disabled':''} onchange="toggleVidPick('${rowKey}','${v.id}',this)"> ${escapeHtml(v.title)}</label>`).join('')}
     </div>
-    <button class="btn sm gold vid-add-btn" style="width:100%;" onclick="addVideoAssign('${clsId}','${date}','${stuId}')" ${draft.saving?'disabled':''}>${draft.saving?'저장 중…':`선택한 영상 ${checkedCount?`${checkedCount}개 `:''}과제로 추가`}</button>` : `<div style="font-size:10.5px;color:#aaa;">조건에 맞는 영상이 없어요.</div>`}
+    <button class="btn sm gold vid-add-btn" style="width:100%;" ${bulk?`data-bulk-count="${recipientCount}"`:''} onclick="${bulk?`confirmBulkVideoAssign('${clsId}','${date}')`:`addVideoAssign('${clsId}','${date}','${stuId}')`}" ${saving||(bulk&&!recipientCount)?'disabled':''}>${saving?'저장 중…':bulk?`선택한 영상 ${checkedCount}개 · 반 전체 ${recipientCount}명 배정`:`선택한 영상 ${checkedCount?`${checkedCount}개 `:''}과제로 추가`}</button>` : `<div style="font-size:10.5px;color:#aaa;">조건에 맞는 영상이 없어요.</div>`}
     ${draft.notice?`<div role="status" style="font-size:11px;margin-top:4px;">${escapeHtml(draft.notice)}</div>`:''}
-    ${draft.duplicateIds?.length?`<button type="button" class="btn sm outline" data-video-review onclick="confirmVideoReview('${clsId}','${date}','${stuId}')" style="${draft.duplicateIds.some(id=>draft.checked[id])?'':'display:none'}" ${draft.saving?'disabled':''}>선택한 중복 영상 복습으로 재배정</button>`:''}
+    ${!bulk&&draft.duplicateIds?.length?`<button type="button" class="btn sm outline" data-video-review onclick="confirmVideoReview('${clsId}','${date}','${stuId}')" style="${draft.duplicateIds.some(id=>draft.checked[id])?'':'display:none'}" ${draft.saving?'disabled':''}>선택한 중복 영상 복습으로 재배정</button>`:''}
   </div>`;
 }
 // 영상 체크는 화면 전체를 다시 그리지 않고(그러면 목록 스크롤이 맨 위로 돌아간다) 선택값과 버튼 글자만 바꾼다.
@@ -4080,7 +4088,7 @@ function toggleVidPick(rowKey,vidId,el){
   const n=Object.values(draft.checked).filter(Boolean).length;
   const picker=el.closest('div[style*="background:#f7f5ee"]');
   const btn=picker?.querySelector('.vid-add-btn');
-  if(btn) btn.textContent=`선택한 영상 ${n?`${n}개 `:''}과제로 추가`;
+  if(btn) btn.textContent=btn.hasAttribute('data-bulk-count')?`선택한 영상 ${n}개 · 반 전체 ${btn.dataset.bulkCount}명 배정`:`선택한 영상 ${n?`${n}개 `:''}과제로 추가`;
   const review=picker?.querySelector('[data-video-review]');
   if(review) review.style.display=draft.duplicateIds.some(id=>draft.checked[id])?'':'none';
 }
@@ -4091,6 +4099,30 @@ function confirmVideoReview(clsId,date,stuId){
   if(!ids.length || draft.saving) return;
   openConfirm('복습 과제를 다시 배정할까요?',`선택한 영상 ${ids.length}건을 별도 복습 과제로 배정합니다. 기존 인증과 학습 기록은 그대로 보존됩니다.`,
     ()=>addVideoAssign(clsId,date,stuId,ids));
+}
+// 공통 저장 경로: 개별·일괄 배정 모두 학생별 원본/사본 트랜잭션과 기존 증거 보호 규칙을 사용한다.
+async function assignVideosForStudent(key,stuId,vids,assignedAt,review=false){
+  const snap=await fsdb.collection(SR_COL).where('studentId','==',stuId).get({source:'server'});
+  const mirrors=snap.docs.map(doc=>doc.data());
+  const mirroredKeys=new Set(mirrors.map(record=>record.classKey));
+  const prior=mirrors.filter(record=>record.classKey!==key).flatMap(record=>record.rec?.videoAssignments||[]);
+  prior.push(...storedVideoAssignments(stuId).filter(item=>item.key!==key && !mirroredKeys.has(item.key)).map(item=>item.v));
+  const request=vids.map(video=>({video,assignmentId:uid('videoAssignment')}));
+  return saveVideoAssignments(key,stuId,items=>{
+    let added=0;
+    const duplicates=[], seen=[];
+    for(const {video:v,assignmentId} of request){
+      const matches=item=>item.videoId===v.id || item.url===v.url;
+      if(seen.some(matches)) continue;
+      seen.push({videoId:v.id,url:v.url});
+      const exists=items.some(matches)||prior.some(matches);
+      if(exists&&!review){duplicates.push(v.id);continue;}
+      items.push({assignmentId,videoId:v.id,title:v.title,url:v.url,done:false,assignedAt,
+        ...(review?{review:true}:{}),courseId:v.courseId||'',videoType:v.videoType||'개념',unit:v.unit||'',book:v.book||''});
+      added++;
+    }
+    return {added,duplicates};
+  });
 }
 async function addVideoAssign(clsId,date,stuId,reviewIds){
   const rowKey = `${clsId}_${date}_${stuId}`;
@@ -4105,28 +4137,7 @@ async function addVideoAssign(clsId,date,stuId,reviewIds){
   draft.saving=true;
   render();
   try{
-    const assignedAt=new Date().toISOString();
-    const snap=await fsdb.collection(SR_COL).where('studentId','==',stuId).get({source:'server'});
-    const mirrors=snap.docs.map(doc=>doc.data());
-    const mirroredKeys=new Set(mirrors.map(record=>record.classKey));
-    const prior=mirrors.filter(record=>record.classKey!==key).flatMap(record=>record.rec?.videoAssignments||[]);
-    prior.push(...storedVideoAssignments(stuId).filter(item=>item.key!==key && !mirroredKeys.has(item.key)).map(item=>item.v));
-    const request=vids.map(video=>({video,assignmentId:uid('videoAssignment')}));
-    const saved=await saveVideoAssignments(key,stuId,items=>{
-      let added=0;
-      const duplicates=[], seen=[];
-      for(const {video:v,assignmentId} of request){
-        const matches=item=>item.videoId===v.id || item.url===v.url;
-        if(seen.some(matches)) continue;
-        seen.push({videoId:v.id,url:v.url});
-        const exists=items.some(matches)||prior.some(matches);
-        if(exists&&!reviewIds){duplicates.push(v.id);continue;}
-        items.push({assignmentId,videoId:v.id,title:v.title,url:v.url,done:false,assignedAt,
-          ...(reviewIds?{review:true}:{}),courseId:v.courseId||'',videoType:v.videoType||'개념',unit:v.unit||'',book:v.book||''});
-        added++;
-      }
-      return {added,duplicates};
-    });
+    const saved=await assignVideosForStudent(key,stuId,vids,new Date().toISOString(),!!reviewIds);
     ids.forEach(id=>{if(!saved.duplicates.includes(id)) delete draft.checked[id];});
     draft.duplicateIds=saved.duplicates;
     draft.notice=`${reviewIds?'복습 과제':'과제'} ${saved.added}건을 추가했습니다.${saved.duplicates.length?` 이미 부여된 ${saved.duplicates.length}건은 유지했습니다.`:''}`;
@@ -4135,6 +4146,49 @@ async function addVideoAssign(clsId,date,stuId,reviewIds){
     draft.notice='과제를 저장하지 못했어요. 선택을 유지했으니 다시 시도해주세요.';
   }finally{
     draft.saving=false;
+    if(currentSubState===state) render();
+  }
+}
+const bulkVideoJobs=new Set();
+function bulkVideoRecipients(clsId){
+  const cls=classById(clsId);
+  return [...new Set(cls?.studentIds||[])].map(id=>db.students.find(s=>s.id===id)).filter(s=>s&&s.status!=='withdrawn');
+}
+function confirmBulkVideoAssign(clsId,date){
+  if(session?.mode!=='director') return;
+  const key=clsId+'_'+date, state=currentSubState;
+  const draft=state._vidAssignDraft?.[`${key}___class_all__`];
+  if(!draft||draft.saving||bulkVideoJobs.has(key)) return;
+  const ids=Object.keys(draft.checked||{}).filter(id=>draft.checked[id]);
+  const recipients=bulkVideoRecipients(clsId);
+  if(!ids.length){ alert('과제로 낼 영상을 먼저 선택해주세요.'); return; }
+  if(!recipients.length){ alert('배정할 재원생이 없는 반이에요.'); return; }
+  const vids=ids.map(id=>db.videos.find(v=>v.id===id)).filter(Boolean);
+  if(vids.length!==ids.length||vids.some(v=>!v.url)){ alert('일부 영상을 불러오지 못했어요. 선택을 확인해주세요.'); return; }
+  openConfirm('반 전체에 동영상 과제를 배정할까요?',`${classById(clsId)?.name||'선택한 반'} · 수업일 ${fmtDate(date)} · 재원생 ${recipients.length}명에게 영상 ${vids.length}개를 배정합니다. 기존에 부여한 동일 영상은 건너뛰고 학습·인증 기록은 유지합니다.`,
+    ()=>runBulkVideoAssign(clsId,date,vids,recipients,state,draft));
+}
+async function runBulkVideoAssign(clsId,date,vids,recipients,state,draft){
+  const key=clsId+'_'+date;
+  if(session?.mode!=='director'||bulkVideoJobs.has(key)) return;
+  bulkVideoJobs.add(key); draft.saving=true; draft.notice='반 전체 과제를 저장하는 중…';
+  if(currentSubState===state) render();
+  const assignedAt=new Date().toISOString();
+  let added=0, duplicate=0, studentsAdded=0, processed=0;
+  const failed=[], skipped=[];
+  try{
+    // 같은 수업 기록을 여러 학생이 공유하므로 순차 저장하여 트랜잭션 충돌을 피한다.
+    for(const student of recipients){
+      if(!bulkVideoRecipients(clsId).some(s=>s.id===student.id)){skipped.push(student.name);continue;}
+      try{
+        const saved=await assignVideosForStudent(key,student.id,vids,assignedAt);
+        added+=saved.added; duplicate+=saved.duplicates.length; if(saved.added) studentsAdded++; processed++;
+      }catch(e){console.warn('[반 전체 영상 과제 저장]',e?.code||e);failed.push(student.name);}
+    }
+    if(!failed.length){vids.forEach(v=>delete draft.checked[v.id]);}
+    draft.notice=`배정 확인 ${processed}명 · 새 과제 ${added}건 (${studentsAdded}명)${duplicate?` · 기존 과제 ${duplicate}건 유지`:''}${skipped.length?` · 배정 대상 변경 ${skipped.length}명 제외`:''}${failed.length?` · 저장 실패: ${failed.join(', ')}. 선택을 유지했습니다. 다시 배정하면 성공한 과제는 중복되지 않습니다.`:''}`;
+  }finally{
+    bulkVideoJobs.delete(key); draft.saving=false;
     if(currentSubState===state) render();
   }
 }
