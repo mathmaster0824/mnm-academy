@@ -845,7 +845,7 @@ function attachRoleListeners(){
   // STAD 신청정보는 월 단위로 적고 작아서 유지. 일일 기록은 최근 7일만.
   if(isDirector){
     subs.push(fsdb.collection('stadApplications').onSnapshot(snap=>{
-      const m={}; snap.docs.forEach(d=>m[d.id]=d.data()); db.stadApplications=m; scheduleRender();
+      const m={}; snap.docs.forEach(d=>m[d.id]=d.data()); db.stadApplications=m; syncStadApplicationBanner(); scheduleRender();
     },roleListenerError('stadApplications')));
     subs.push(fsdb.collection('stadDaily').where('date','>=',recentStart).onSnapshot(snap=>{
       const m={}; snap.docs.forEach(d=>m[d.id]=d.data()); db.stadDaily=m; scheduleRender();
@@ -1093,6 +1093,7 @@ async function logout(){
   window.MonthlySchedule?.reset(); window.QuickSchoolScores?.reset();
   const wasStudent = session && session.mode==='student';
   session = null;
+  syncStadApplicationBanner();
   backupExport = {};
   try{ localStorage.removeItem('mnm_session'); }catch(e){}
   document.getElementById('appShell').style.display='none';
@@ -2010,7 +2011,7 @@ function weekDates(weekStart){
    휴대폰은 앱 탭을 며칠씩 열어 둔 채로 쓰기 때문에, 고친 버전이 올라가도 예전 화면이 계속 돌 수 있다.
    예전 화면은 지금 보안 규칙과 맞지 않아 저장이 막힐 수 있으므로, 새 버전이 올라오면 새로 고침을 안내한다.
    (배포할 때마다 APP_BUILD 값을 바꾼다) */
-const APP_BUILD='2026-12-17-stad1';
+const APP_BUILD='2026-12-19-stad2';
 let newVersionReady=false, versionCheckAt=0;
 async function checkAppVersion(force){
   if(location.protocol==='file:') return false;
@@ -2034,7 +2035,37 @@ function showUpdateBanner(){
   d.innerHTML='🔄 앱이 새 버전으로 바뀌었어요. 여기를 눌러 새로 고침해 주세요.<br><span style="font-weight:400;font-size:13px;opacity:.85;">작성 중인 숙제 사진은 그대로 남아요</span>';
   d.onclick=reloadForUpdate;
   document.body.appendChild(d);
+  syncStadApplicationBanner(); // 새 버전 안내와 STAD 알림이 서로 가리지 않게 배치
 }
+// 원장 모드에서 승인 대기 신청을 계속 표시. 기존 실시간 구독 재사용(추가 Firestore 조회 없음).
+function stadPendingApplicationCount(){
+  if(!session||session.mode!=='director') return 0;
+  return Object.values(db.stadApplications||{}).filter(a=>a&&a.status==='pending'&&studentById(a.studentId)).length;
+}
+function openStadPendingApplications(){
+  if(!session||session.mode!=='director') return;
+  goto('stadAdmin');
+  const card=document.getElementById('stadNextApplications');
+  if(card){ const existing=card.querySelector('details'); if(existing) existing.open=true; card.scrollIntoView({behavior:'smooth',block:'start'}); }
+}
+function syncStadApplicationBanner(){
+  let banner=document.getElementById('stadApplicationBanner');
+  const count=stadPendingApplicationCount();
+  // 이미 STAD 관리 화면이면 신청 목록 자체가 보이므로 하단 안내는 숨김.
+  if(!count||currentView==='stadAdmin'){ if(banner) banner.remove(); return; }
+  if(!banner){
+    banner=document.createElement('button');
+    banner.id='stadApplicationBanner'; banner.type='button'; banner.setAttribute('aria-live','polite');
+    banner.style.cssText='position:fixed;left:12px;right:12px;bottom:14px;z-index:9998;background:#145346;color:#F7F4EC;border:0;border-radius:14px;padding:13px 16px;font-family:inherit;font-size:15px;font-weight:700;box-shadow:0 6px 24px rgba(0,0,0,.22);cursor:pointer;text-align:center;line-height:1.5;';
+    banner.onclick=openStadPendingApplications;
+    document.body.appendChild(banner);
+  }
+  const message=`🔔 STAD 참여 신청 ${count}건이 승인 대기 중이에요. 확인하기 →`;
+  if(banner.textContent!==message) banner.textContent=message;
+  const update=document.getElementById('updateBanner');
+  banner.style.bottom=update?`${Math.ceil(update.getBoundingClientRect().height)+24}px`:'14px';
+}
+window.addEventListener('resize',syncStadApplicationBanner);
 function reloadForUpdate(){
   if(homeworkUploadState.active){ alert('사진 업로드가 끝난 뒤 눌러주세요.'); return; }
   try{ saveActiveHomeworkDraft(); }catch(e){}
@@ -2258,6 +2289,7 @@ async function loadOwnClassRecords(stuId, classIds, startDate){
 
 /* ---------------- RENDER DISPATCH ---------------- */
 function render(){
+  syncStadApplicationBanner();
   if(!session) { buildNav(); return; }
   try{ renderInner(); navTrack(); }
   catch(err){
@@ -5052,7 +5084,7 @@ function renderStadAdmin(){
     </div>
   </div>
 
-  <div class="card" id="stadNextApplications">
+  <div class="card" id="stadNextApplications" style="scroll-margin-top:80px;">
     <h3 style="margin-top:0;">② ${targetMonth.replace('-','년 ')}월 참여 신청</h3>
     <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px;"><span class="badge yellow">승인 대기 ${targetPending.length}명</span><span class="badge green">참여 확정 ${nextApproved.length}명</span></div>
     ${targetPending.length?targetPending.map(pendingRow).join(''):'<div class="empty" style="padding:10px 0;">대기 중인 신청이 없어요.</div>'}
