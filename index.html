@@ -6761,9 +6761,25 @@ function renderDonut(agg){
 }
 
 /* ---------------- 숙제 확인 게시판 (원장용, 전체 학생 한 화면) ---------------- */
+// 서술노트/풀이연습장 과제는 프린트·연산 예외보다 우선한다. 기록이 없어도 일반 인증은 가능하다.
+function homeworkPracticePlanRequiresPhoto(text){
+  if(typeof text!=='string')return false;
+  const normalized=text.normalize('NFKC').replace(/[\s·ㆍ_.-]/g,'');
+  return /서술(?:형)?노트|서술형|풀이(?:과정|연습장|노트)/.test(normalized);
+}
+function homeworkPracticePlanContext(stuId,date){
+  const baseId=baseStudentId(stuId),clsId=hwSlotParts(stuId)?.clsId||primaryClassId(baseId)||'';
+  return {baseId,clsId,key:clsId?clsId+'_'+weekStartISO(date):'',day:DAY_KEYS[new Date(date+'T00:00:00').getDay()]};
+}
+function homeworkPracticeRequiredFromPlan(ctx,plan){return homeworkPracticePlanRequiresPhoto(plan?.[ctx.baseId]?.[ctx.day]);}
+function homeworkPracticeRequiredForDate(stuId,date){
+  const ctx=homeworkPracticePlanContext(stuId,date);
+  return homeworkPracticeRequiredFromPlan(ctx,db.weeklyPlans[ctx.key]);
+}
 function homeworkPracticeState(sub){
   if(!homeworkSubmittedByStudent(sub))return 'direct';
   if(Array.isArray(sub.practicePhotos)&&sub.practicePhotos.some(Boolean))return 'attached';
+  if(sub.homeworkPracticeRequired===true)return 'missing';
   if(sub.homeworkPracticeException==='print')return 'print';
   if(sub.homeworkPracticeException==='arithmetic')return 'arithmetic';
   return 'missing';
@@ -6836,6 +6852,7 @@ function renderHomeworkReview(){
     const s = studentById(r.studentId);
     const cls = s ? classForStudent(r.studentId) : null;
     const hwContent = s ? homeworkContentForDate(baseStudentId(r.studentId), (r.classId||cls?.id||s.classId), r.date) : '';
+    const noteCheck=homeworkSubmittedByStudent(r)&&homeworkPracticePlanRequiresPhoto(hwContent)&&!r.practicePhotos?.some(Boolean);
     if(homeworkNoClaim(r)){
       const cid=r.classId||cls?.id||'';
       const claim=homeworkClaimState(r,homeworkClaimDecision(r.studentId,cid,r.date));
@@ -6848,6 +6865,7 @@ function renderHomeworkReview(){
         </div>
         <div class="row">
           ${renderHomeworkPracticeBadge(r)} ${renderHomeworkTimerBadge(r)}
+          ${noteCheck?'<span class="badge red">서술노트·풀이과정 사진 확인 필요</span>':''}
           ${(()=>{
             const st=submissionReviewState(r,r.date);
             const badge=st==='approved'?'green':st==='pending'?'yellow':'red';
@@ -6869,7 +6887,7 @@ function renderHomeworkReview(){
       <div style="margin-top:6px;font-size:12px;color:#8a8674;">숙제 사진</div>
       <div class="thumbs">${(r.hwPhotos||[]).map((p,i)=>`<img src="${photoSrc(p,true)}" onclick="openLightboxSet('sub','${r.key}','hwPhotos',${i})">`).join('') || '-'}</div>
       ${(r.hwPhotos||[]).length>1 ? `<button class="btn sm outline" style="margin-top:6px;" onclick="downloadAllPhotos(db.submissions['${r.key}'].hwPhotos, '${s?s.name:'student'}_${r.date}_숙제', this)">📥 숙제 사진 모두 받기</button>` : ''}
-      <div style="margin-top:6px;font-size:12px;color:#8a8674;">풀이연습장 사진</div>
+      <div style="margin-top:6px;font-size:12px;color:#8a8674;">풀이과정 사진 (풀이연습장·서술노트)</div>
       <div class="thumbs">${(r.practicePhotos||[]).map((p,i)=>`<img src="${photoSrc(p,true)}" onclick="openLightboxSet('sub','${r.key}','practicePhotos',${i})">`).join('') || '-'}</div>
       ${(r.practicePhotos||[]).length>1 ? `<button class="btn sm outline" style="margin-top:6px;" onclick="downloadAllPhotos(db.submissions['${r.key}'].practicePhotos, '${s?s.name:'student'}_${r.date}_풀이연습장', this)">📥 풀이연습장 사진 모두 받기</button>` : ''}
       <div style="margin-top:6px;font-size:12px;color:#8a8674;">타이머 사진</div>
@@ -6993,7 +7011,7 @@ function renderSubmissionReadonly(sub,stuId,date){
   </div>
   <div style="margin-top:8px;font-size:12px;color:#8a8674;">숙제 사진</div>
   <div class="thumbs">${(sub.hwPhotos||[]).map((p,i)=>`<img src="${photoSrc(p,true)}" onclick="openLightboxSet('sub','${stuId}_${date}','hwPhotos',${i})">`).join('') || '-'}</div>
-  <div style="margin-top:8px;font-size:12px;color:#8a8674;">풀이연습장 사진</div>
+  <div style="margin-top:8px;font-size:12px;color:#8a8674;">풀이과정 사진 (풀이연습장·서술노트)</div>
   <div class="thumbs">${(sub.practicePhotos||[]).map((p,i)=>`<img src="${photoSrc(p,true)}" onclick="openLightboxSet('sub','${stuId}_${date}','practicePhotos',${i})">`).join('') || '-'}</div>
   <div style="margin-top:8px;font-size:12px;color:#8a8674;">타이머 사진</div>
   <div class="thumbs">${(sub.timerPhotos||[]).map((p,i)=>`<img src="${photoSrc(p,true)}" onclick="openLightboxSet('sub','${stuId}_${date}','timerPhotos',${i})">`).join('') || '-'}</div>
@@ -7343,6 +7361,7 @@ function renderSubmissionForm(stuId,date,sub){
     saveDraftLocal(stuId, date);
   }
   const draft = currentSubState._draftSub;
+  const practiceRequired=homeworkPracticeRequiredForDate(stuId,date);
   return `
   <div style="font-size:12px;color:#8a8674;margin-bottom:4px;">숙제 사진</div>
   <div class="row">
@@ -7357,7 +7376,8 @@ function renderSubmissionForm(stuId,date,sub){
     <label class="btn sm outline" style="cursor:${homeworkUploadState.active?'wait':'pointer'};opacity:${homeworkUploadState.active?'.55':'1'};">🖼️ 갤러리에서 선택<input type="file" accept="image/*" multiple ${homeworkUploadState.active?'disabled':''} onchange="uploadSubPhoto(this,'timerPhotos')" style="display:none;"></label>
   </div>
   <div class="thumbs">${draft.timerPhotos.map((p,i)=>`<div class="thumb-wrap"><img src="${photoSrc(p,true)}" onclick="openLightboxSet('draft','timerPhotos','',${i})"><button class="thumb-x" onclick="removeDraftPhoto('timerPhotos',${i})">✕</button></div>`).join('')}</div>
-  <div id="homeworkPracticeUpload" style="font-size:12px;color:#8a8674;margin:10px 0 4px;">풀이연습장 사진 <span style="color:var(--red);font-weight:700;">(프린트·연산 과제 외 필수)</span></div>
+  <div id="homeworkPracticeUpload" style="font-size:12px;color:#8a8674;margin:10px 0 4px;">풀이과정 사진 (풀이연습장·서술노트) <span style="color:var(--red);font-weight:700;">${practiceRequired?'(이 날짜 필수)':'(프린트·연산만 있는 경우 외 필수)'}</span></div>
+  <div style="font-size:11px;color:#8a8674;margin-bottom:5px;">서술노트를 작성했으면 반드시 이 칸에 사진을 첨부해 주세요. 숙제 사진 칸만 첨부한 것으로는 풀이과정 인증이 되지 않아요.</div>
   <div class="row">
     <label class="btn sm outline" style="cursor:${homeworkUploadState.active?'wait':'pointer'};opacity:${homeworkUploadState.active?'.55':'1'};">📷 카메라로 촬영<input type="file" accept="image/*" capture="environment" ${homeworkUploadState.active?'disabled':''} onchange="uploadSubPhoto(this,'practicePhotos')" style="display:none;"></label>
     <label class="btn sm outline" style="cursor:${homeworkUploadState.active?'wait':'pointer'};opacity:${homeworkUploadState.active?'.55':'1'};">🖼️ 갤러리에서 선택<input type="file" accept="image/*" multiple ${homeworkUploadState.active?'disabled':''} onchange="uploadSubPhoto(this,'practicePhotos')" style="display:none;"></label>
@@ -7525,16 +7545,17 @@ function selectSubmissionClass(clsId){
   if(currentSubState._draftSub && !confirm('작성 중인 내용은 반별로 따로 저장돼요. 반을 바꿀까요?')) return;
   currentSubState.subClassId=clsId; currentSubState._draftSub=null; currentSubState._draftSubKey=null; render();
 }
-function promptHomeworkPractice(stuId,date,draft){
+function promptHomeworkPractice(stuId,date,draft,practiceRequired=false){
   if(document.getElementById('homeworkPracticeDialog'))return;
   const dialog=document.createElement('dialog');
   dialog.id='homeworkPracticeDialog';dialog.setAttribute('aria-labelledby','homeworkPracticeTitle');
   dialog.style.cssText='width:min(90vw,420px);border:1px solid var(--line);border-radius:12px;padding:20px;color:var(--ink);';
-  dialog.innerHTML='<h3 id="homeworkPracticeTitle">풀이과정이 누락되었습니다.</h3><p>풀이연습장 사진을 첨부해 주세요. 프린트 및 연산 과제는 풀이과정 없이 인증할 수 있습니다.</p><div style="display:grid;gap:8px;"><button type="button" class="btn gold" data-print>프린트 과제입니다 · 인증하기</button><button type="button" class="btn gold" data-arithmetic>연산 과제입니다 · 인증하기</button><button type="button" class="btn outline" data-back autofocus>돌아가기 · 풀이과정 첨부하기</button></div>';
+  dialog.innerHTML='<h3 id="homeworkPracticeTitle">풀이과정이 누락되었습니다.</h3><p>'+(practiceRequired?'이 날짜 숙제에는 서술노트 또는 풀이과정이 필요한 과제가 포함되어 있어요. 프린트·연산 예외를 선택할 수 없습니다.':'서술노트 또는 풀이연습장 사진을 첨부해주세요. 오늘 숙제가 전부 풀이과정이 필요 없는 프린트나 연산 과제인 경우에만 예외를 선택할 수 있어요. 서술노트가 하나라도 있으면 예외를 선택하면 안 됩니다.')+'</p><div style="display:grid;gap:8px;">'+(practiceRequired?'':'<button type="button" class="btn outline" data-print>프린트 과제만 있습니다 (서술노트 없음)</button><button type="button" class="btn outline" data-arithmetic>연산 과제만 있습니다 (서술노트 없음)</button>')+'<button type="button" class="btn gold" data-back autofocus>돌아가기 · 서술노트/풀이과정 첨부하기</button></div>';
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});
   dialog.querySelector('[data-back]').onclick=()=>{dialog.close();document.getElementById('homeworkPracticeUpload')?.scrollIntoView({block:'center'});};
-  dialog.querySelector('[data-print]').onclick=()=>{dialog.close();if(currentSubState._draftSub===draft&&currentSubState._draftSubKey===stuId+'_'+date)void submitHomework(stuId,date,'print');};
-  dialog.querySelector('[data-arithmetic]').onclick=()=>{dialog.close();if(currentSubState._draftSub===draft&&currentSubState._draftSubKey===stuId+'_'+date)void submitHomework(stuId,date,'arithmetic');};
+  const print=dialog.querySelector('[data-print]'),arithmetic=dialog.querySelector('[data-arithmetic]');
+  if(print)print.onclick=()=>{dialog.close();if(currentSubState._draftSub===draft&&currentSubState._draftSubKey===stuId+'_'+date)void submitHomework(stuId,date,'print');};
+  if(arithmetic)arithmetic.onclick=()=>{dialog.close();if(currentSubState._draftSub===draft&&currentSubState._draftSubKey===stuId+'_'+date)void submitHomework(stuId,date,'arithmetic');};
   document.body.append(dialog);dialog.showModal();
 }
 function promptHomeworkTimer(stuId,date,draft,confirmedPracticeException){
@@ -7583,13 +7604,35 @@ async function submitHomework(stuId,date,confirmedPracticeException='',confirmed
     return;
   }
   const hasPractice=draft.practicePhotos.some(Boolean);
+  const planCtx=homeworkPracticePlanContext(stuId,date);
+  let practiceRequired=homeworkPracticeRequiredFromPlan(planCtx,db.weeklyPlans[planCtx.key]);
   const practiceException=confirmedPracticeException===true?'print':(['print','arithmetic'].includes(confirmedPracticeException)?confirmedPracticeException:'');
-  if(!hasPractice&&!practiceException){promptHomeworkPractice(stuId,date,draft);return;}
+  if(!hasPractice&&(practiceRequired||!practiceException)){promptHomeworkPractice(stuId,date,draft,practiceRequired);return;}
   if(!hasPractice&&practiceException&&!draft.hwPhotos.some(Boolean)){
     alert((practiceException==='arithmetic'?'연산':'프린트')+' 과제 사진을 첨부한 뒤 인증해 주세요.');return;
   }
   const hasTimer=draft.timerPhotos.some(Boolean);
   if(!hasTimer&&!confirmedNoTimer){promptHomeworkTimer(stuId,date,draft,practiceException);return;}
+  // 예외 제출 직전에 서버의 해당 학생·반·날짜 주간계획만 조회한다. 아직 계획이 비어 있으면 정상 예외를 허용한다.
+  // 오래된 캐시 또는 다른 기기에서 입력한 서술노트 숙제를 이유 없이 예외 처리하는 것을 방지한다.
+  if(!hasPractice&&practiceException&&planCtx.key){
+    try{
+      const snap=await fsdb.collection('weeklyPlans').doc(planCtx.key).get({source:'server'});
+      if(currentSubState._draftSub!==draft||currentSubState._draftSubKey!==key)return;
+      const plan=snap.exists?snap.data():{};
+      db.weeklyPlans[planCtx.key]=plan;
+      practiceRequired=homeworkPracticeRequiredFromPlan(planCtx,plan);
+    }catch(e){
+      console.warn('[풀이과정 필수 과제 확인 실패]',e?.code||e);
+      alert('과제 예외 여부를 확인하지 못했어요. 사진은 그대로 남아 있습니다. 잠시 후 다시 시도하거나 풀이과정 사진을 첨부해 주세요.');
+      return;
+    }
+    if(practiceRequired){promptHomeworkPractice(stuId,date,draft,true);return;}
+    // 서버 확인을 기다리는 동안 사진을 편집했거나 업로드를 시작했다면 다시 제출하도록 한다.
+    if(homeworkUploadState.active||draft.practicePhotos.some(Boolean)||!draft.hwPhotos.some(Boolean)||draft.timerPhotos.some(Boolean)!==hasTimer){
+      alert('첨부 내용이 변경되었습니다. 사진을 확인한 후 다시 제출해주세요.');return;
+    }
+  }
   const {errorTypes: _legacyErrorTypes, ...submissionDraft} = draft || {};
   const payload = {
     ...submissionDraft,
@@ -7600,6 +7643,7 @@ async function submitHomework(stuId,date,confirmedPracticeException='',confirmed
     status:HW_AUTO_SUBMITTED,
     noHomeworkRequest:false,
     homeworkPracticeException:hasPractice?'':practiceException,
+    homeworkPracticeRequired:practiceRequired,
     homeworkTimerException:hasTimer?'':'not-measured',
     reviewCount:homeworkReviewCount(existing),
     reviewReason:'',

@@ -372,6 +372,45 @@ const LESSON = '2026-10-14', MON = '2026-10-12', TUE = '2026-10-13';
     return {noEmpty,timerPrompted,exception:saved?.homeworkPracticeException, timer:saved?.homeworkTimerException,status:saved?.status,classified:homeworkPracticeState(saved)==='arithmetic',badge:renderHomeworkPracticeBadge(saved).includes('연산 과제'),filter:html.includes('연산 과제 1건'),score:homeworkScoreEvidence([date],()=>({...saved,timerPhotos:['timer.jpg'],homeworkTimerException:''}),sid).base};
   });
   check('연산 예외: 과제 사진 필수, 타이머 확인 유지, 예외 기록과 원장 분류, 풀이 감점 없음',arithmeticFlow.noEmpty&&arithmeticFlow.timerPrompted&&arithmeticFlow.exception==='arithmetic'&&arithmeticFlow.timer==='not-measured'&&arithmeticFlow.status==='제출완료'&&arithmeticFlow.classified&&arithmeticFlow.badge&&arithmeticFlow.filter&&arithmeticFlow.score===8,JSON.stringify(arithmeticFlow));
+  const noteFlow=await page.evaluate(async()=>{
+    const sid='stu_note_test',cid='cls_note_test',date='2026-12-17',key=sid+'_'+date,planKey=cid+'_'+weekStartISO(date);
+    const oldSession=session,oldState=currentSubState,oldStudents=db.students,oldClasses=db.classes,oldRender=window.render;
+    const dismiss=async()=>{const d=document.getElementById('homeworkPracticeDialog');if(d){d.close();d.remove();}await new Promise(r=>setTimeout(r,20));};
+    try{
+      db.students=[...db.students,{id:sid,name:'서술노트 시험 학생',classId:cid,status:'active'}];
+      db.classes=[...db.classes,{id:cid,studentIds:[sid],dayGroup:'mon-wed'}];
+      session={mode:'student',studentId:sid};
+      window.render=()=>{};
+      const plan={[sid]:{thu:'연산 2쪽 + 서술 노트 3문제'}};
+      await fsdb.collection('weeklyPlans').doc(planKey).set(plan);
+      db.weeklyPlans[planKey]=plan;
+      currentSubState={_draftSubKey:key,_draftSub:{hwPhotos:['hw.jpg'],practicePhotos:[],timerPhotos:['timer.jpg']}};
+      await submitHomework(sid,date);
+      let d=document.getElementById('homeworkPracticeDialog');
+      const mandatory=!!d&&d.open&&d.textContent.includes('서술노트')&&!d.querySelector('[data-print]')&&!d.querySelector('[data-arithmetic]');
+      await dismiss();
+      await submitHomework(sid,date,'arithmetic',true);
+      const directBlocked=!window.__store.submissions[key]&&!!document.getElementById('homeworkPracticeDialog');
+      await dismiss();
+      // 로컬에는 기록이 없고 서버에만 실제 숙제가 등록된 경우도 예외를 허용하지 않는다.
+      db.weeklyPlans[planKey]={};
+      await submitHomework(sid,date,'print',true);
+      d=document.getElementById('homeworkPracticeDialog');
+      const serverBlocked=!window.__store.submissions[key]&&!!d&&!d.querySelector('[data-print]')&&currentSubState._draftSub.hwPhotos[0]==='hw.jpg';
+      await dismiss();
+      currentSubState._draftSub.practicePhotos=['note.jpg'];
+      await submitHomework(sid,date);
+      const saved=window.__store.submissions[key];
+      return {mandatory,directBlocked,serverBlocked,attached:saved?.status==='제출완료'&&saved.homeworkPracticeRequired===true&&saved.practicePhotos?.[0]==='note.jpg'&&homeworkPracticeState(saved)==='attached',
+        forcedMissing:homeworkPracticeState({...saved,practicePhotos:[],homeworkPracticeException:'print'})==='missing',
+        legacyPrint:homeworkPracticeState({status:'제출완료',submittedAt:'2026-12-14T10:00:00Z',homeworkPracticeException:'print',practicePhotos:[],hwPhotos:['p']})==='print',
+        labels:homeworkPracticePlanRequiresPhoto('서술형 노트')&&homeworkPracticePlanRequiresPhoto('풀이 연습장')&&!homeworkPracticePlanRequiresPhoto('연산 프린트 2쪽')&&!homeworkPracticePlanRequiresPhoto('')};
+    }finally{
+      await dismiss();delete db.weeklyPlans[planKey];delete db.submissions[key];await fsdb.collection('weeklyPlans').doc(planKey).delete();await fsdb.collection('submissions').doc(key).delete();
+      db.students=oldStudents;db.classes=oldClasses;session=oldSession;currentSubState=oldState;window.render=oldRender;
+    }
+  });
+  check('서술노트: 프린트·연산 포함 과제도 풀이 사진 필수, 서버 확인 및 사진 첨부, 기존 예외 보존',Object.values(noteFlow).every(Boolean),JSON.stringify(noteFlow));
   const quality=await page.evaluate(async()=>{
     const dates=['2026-12-14','2026-12-15'];
     const good={status:'제출완료',submittedAt:'2026-12-14T10:00:00Z',hwPhotos:['hw'],practicePhotos:['p'],timerPhotos:['t']};
