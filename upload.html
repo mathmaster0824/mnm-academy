@@ -110,11 +110,13 @@
 </div>
 
 <button class="btn btn-gold" id="btnRun" disabled>🚀 자동 처리 시작</button>
+<button class="btn btn-navy" id="btnPauseUpload" type="button" hidden>영상 전송 일시 중단 · 이어서 처리 가능</button>
 <button class="btn btn-navy" id="btnDiscardJob" type="button" hidden>현재 작업 종료 (유튜브 영상은 삭제하지 않음)</button>
 <div id="jobStatus" class="status" role="status"></div>
 
 <div class="card" style="margin-top:16px;">
   <label>진행 상황</label>
+  <div id="transferProgress" hidden style="margin-bottom:12px;"><progress id="transferBar" value="0" max="100" style="width:100%;height:18px;accent-color:var(--gold);"></progress><div id="transferLabel" class="status" role="status" style="font-variant-numeric:tabular-nums;"></div></div>
   <div class="log" id="logBox">대기 중...</div>
 </div>
 
@@ -429,18 +431,77 @@ function restoreJobFields(){
 el('btnDiscardJob').addEventListener('click',()=>{
   if(!job||running) return;
   if(!confirm('현재 작업을 종료할까요? 유튜브에 이미 올라간 영상은 삭제되지 않습니다. 중복 방지를 위해 유튜브 스튜디오를 먼저 확인해주세요.')) return;
-  job=null; clearSavedJob(); el('videoFile').value=''; status('jobStatus','작업을 종료했습니다. 기존 영상은 삭제하지 않았습니다.'); checkReady();
+  job=null; clearSavedJob(); resetTransferProgress(); el('videoFile').value=''; status('jobStatus','작업을 종료했습니다. 기존 영상은 삭제하지 않았습니다.'); checkReady();
 });
 window.addEventListener('beforeunload',e=>{ if(running || (job && !job.videoId && job.sessionUrl)){ e.preventDefault(); e.returnValue=''; } });
 /* ---------------- 유튜브 업로드 (resumable) ---------------- */
+const UPLOAD_CHUNK_BYTES=8*1024*1024;
+const UPLOAD_IDLE_MS=90000;
+const UPLOAD_API_MS=45000;
+let activeUploadAbort=null;
+function transferError(message,retryable=false){
+  const e=new Error(message); e.retryable=retryable; return e;
+}
+function isRetryableStatus(code){ return code===408||code===429||code>=500&&code<=599; }
+function updateTransferProgress(bytes,total,message,complete=false){
+  const box=el('transferProgress'), bar=el('transferBar'), label=el('transferLabel');
+  box.hidden=false;
+  const n=Math.max(0,Math.min(total,bytes));
+  const percent=total?Math.floor(n/total*100):0;
+  bar.value=complete?100:Math.min(99,percent);
+  label.textContent=message+' · '+(complete?100:percent)+'% ('+(n/1048576).toFixed(1)+' / '+(total/1048576).toFixed(1)+' MB)';
+}
+function resetTransferProgress(){ el('transferProgress').hidden=true; el('transferBar').value=0; el('transferLabel').textContent=''; }
 async function apiFetch(stage,url,options){
   if(!tokenReady()){ invalidateToken(); throw new Error(stage+': 유튜브 계정을 다시 연결해주세요.'); }
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),UPLOAD_API_MS);
   let res;
-  try{ res=await fetch(url,{...options,headers:{...options.headers,'Authorization':'Bearer '+accessToken}}); }
-  catch(e){ throw new Error(stage+': 네트워크 연결 또는 브라우저 전송 오류 (Failed to fetch). 같은 작업을 이어서 시도해주세요.'); }
+  try{ res=await fetch(url,{...options,signal:controller.signal,headers:{...options.headers,'Authorization':'Bearer '+accessToken}}); }
+  catch(e){ throw transferError(stage+': '+(controller.signal.aborted?'45초간 응답이 없어 중단했습니다.':'네트워크 연결 또는 브라우저 전송 오류 (Failed to fetch).')+' 같은 작업을 이어서 시도해주세요.',true); }
+  finally{ clearTimeout(timer); }
   if(res.status===401){ invalidateToken(); throw new Error(stage+': 유튜브 인증 만료. 계정을 다시 연결해주세요.'); }
   return res;
 }
+function uploadChunk(j,start,end,mime){
+  if(!tokenReady()){ invalidateToken(); return Promise.reject(new Error('영상 전송: 유튜브 계정을 다시 연결해주세요.')); }
+  return new Promise((resolve,reject)=>{
+    const xhr=new XMLHttpRequest(); let timer=null, settled=false, lastLoaded=-1;
+    function finish(error,result){
+      if(settled) return; settled=true; clearTimeout(timer);
+      activeUploadAbort=null; el('btnPauseUpload').hidden=true;
+      error?reject(error):resolve(result);
+    }
+    function stop(message,retryable){
+      finish(transferError(message,retryable));
+      try{ xhr.abort(); }catch(e){}
+    }
+    function arm(){ clearTimeout(timer); timer=setTimeout(()=>stop('영상 전송: 90초 동안 진행 또는 서버 응답이 없어 연결을 중단했습니다.',true),UPLOAD_IDLE_MS); }
+    try{
+      xhr.open('PUT',j.sessionUrl,true);
+      xhr.setRequestHeader('Authorization','Bearer '+accessToken);
+      xhr.setRequestHeader('Content-Type',mime);
+      xhr.setRequestHeader('Content-Range',`bytes ${start}-${end-1}/${j.file.size}`);
+      xhr.upload.addEventListener('progress',e=>{
+        if(settled) return;
+        if(e.loaded>lastLoaded){lastLoaded=e.loaded;arm();}
+        const bytes=Math.min(end,start+e.loaded);
+        updateTransferProgress(bytes,j.file.size,bytes>=j.file.size?'전송 완료 · 유튜브 응답 확인 중':'영상 전송 중');
+      });
+      xhr.onload=()=>{
+        if(xhr.status===401){invalidateToken();finish(new Error('영상 전송: 유튜브 인증 만료. 계정을 다시 연결해주세요.'));return;}
+        if(xhr.status===0){finish(transferError('영상 전송: 서버 응답을 받지 못했습니다.',true));return;}
+        finish(null,{status:xhr.status,ok:xhr.status>=200&&xhr.status<300,headers:{get:k=>xhr.getResponseHeader(k)},json:async()=>JSON.parse(xhr.responseText)});
+      };
+      xhr.onerror=()=>finish(transferError('영상 전송: 네트워크 연결 또는 브라우저 전송 오류.',true));
+      xhr.onabort=()=>finish(transferError('영상 전송이 중단되었습니다. 같은 작업을 이어서 처리할 수 있습니다.',false));
+      activeUploadAbort=()=>stop('영상 전송을 일시 중단했습니다. 남은 단계 이어서 처리를 누르면 재개할 수 있습니다.',false);
+      el('btnPauseUpload').hidden=false;
+      arm(); xhr.send(j.file.slice(start,end,mime));
+    }catch(e){finish(transferError('영상 전송을 시작하지 못했습니다. 같은 작업을 이어서 시도해주세요.',true));}
+  });
+}
+el('btnPauseUpload').addEventListener('click',()=>{if(activeUploadAbort)activeUploadAbort();});
 async function apiError(stage,res){
   let detail='';
   try{ const data=await res.json(); detail=data?.error?.errors?.[0]?.reason||data?.error?.message||''; }catch(e){}
@@ -457,8 +518,16 @@ async function uploadedVideoId(res){
   if(!/^[A-Za-z0-9_-]{11}$/.test(data?.id||'')) throw new Error('영상 전송 결과에서 유튜브 영상 ID를 확인하지 못했습니다. 재업로드하지 않고 현재 작업을 이어서 확인해주세요.');
   return data.id;
 }
+async function checkUploadPosition(j){
+  const res=await apiFetch('전송 상태 확인',j.sessionUrl,{method:'PUT',headers:{'Content-Range':`bytes */${j.file.size}`}});
+  if(res.ok) return {videoId:await uploadedVideoId(res)};
+  if(res.status===404||res.status===410) throw new Error('기존 업로드 세션이 만료됐습니다. 유튜브 스튜디오에서 영상 등록 여부를 확인한 뒤 작업을 종료하고 다시 시작해주세요.');
+  if(res.status!==308){const e=await apiError('전송 상태 확인',res);e.retryable=isRetryableStatus(res.status);throw e;}
+  return {offset:resumeOffset(res,j.file.size)};
+}
 async function uploadToYoutube(j){
   const file=j.file, mime=file.type||'video/mp4'; let start=0;
+  updateTransferProgress(0,file.size,'유튜브 연결 중');
   if(!j.sessionUrl){
     log('▶ 유튜브 업로드 세션 시작...', 'step');
     const metadata={snippet:{title:j.title,description:'M&m 수학훈련소 개념 영상',categoryId:'27'},status:{privacyStatus:j.privacy}};
@@ -472,23 +541,37 @@ async function uploadToYoutube(j){
     j.sessionUrl=dest.href;
   }else{
     log('▶ 기존 유튜브 전송 상태 확인...', 'step');
-    const res=await apiFetch('전송 상태 확인',j.sessionUrl,{method:'PUT',headers:{'Content-Range':`bytes */${file.size}`}});
-    if(res.ok) return uploadedVideoId(res);
-    if(res.status===404||res.status===410) throw new Error('기존 업로드 세션이 만료됐습니다. 유튜브 스튜디오에서 영상 등록 여부를 확인한 뒤 작업을 종료하고 다시 시작해주세요.');
-    if(res.status!==308) throw await apiError('전송 상태 확인',res);
-    start=resumeOffset(res,file.size);
+    const position=await checkUploadPosition(j);
+    if(position.videoId){updateTransferProgress(file.size,file.size,'유튜브 업로드 확인 완료',true);return position.videoId;}
+    start=position.offset;
   }
-  for(let tries=0;tries<3;tries++){
-    if(start>=file.size) throw new Error('영상 전송 완료 응답을 확인하지 못했습니다. 기존 작업을 이어서 상태를 다시 확인해주세요.');
-    log(`▶ 영상 전송 중... (${Math.round(start/file.size*100)}%부터)`, 'step');
-    const res=await apiFetch('영상 전송',j.sessionUrl,{method:'PUT',headers:{'Content-Type':mime,'Content-Range':`bytes ${start}-${file.size-1}/${file.size}`},body:file.slice(start,file.size,mime)});
-    if(res.ok) return uploadedVideoId(res);
-    if(res.status!==308) throw await apiError('영상 전송',res);
-    const next=resumeOffset(res,file.size);
-    if(next<=start) throw new Error('영상 전송이 중단됐습니다. 기존 작업을 이어서 시도해주세요.');
-    start=next;
+  let failures=0, needsProbe=false;
+  log(`▶ 영상 전송 중... (${Math.floor(start/file.size*100)}%부터 · 분할 전송)`, 'step');
+  while(true){
+    try{
+      if(needsProbe || start>=file.size){
+        const position=await checkUploadPosition(j);
+        if(position.videoId){updateTransferProgress(file.size,file.size,'유튜브 업로드 확인 완료',true);return position.videoId;}
+        if(position.offset>=file.size) throw transferError('영상 전송 완료 응답을 확인하지 못했습니다. 기존 작업의 상태를 다시 확인합니다.',true);
+        start=position.offset; needsProbe=false;
+      }
+      const end=Math.min(start+UPLOAD_CHUNK_BYTES,file.size);
+      updateTransferProgress(start,file.size,'영상 전송 중');
+      const res=await uploadChunk(j,start,end,mime);
+      if(res.ok){const id=await uploadedVideoId(res);updateTransferProgress(file.size,file.size,'유튜브 업로드 확인 완료',true);return id;}
+      if(res.status!==308){const e=await apiError('영상 전송',res);e.retryable=isRetryableStatus(res.status);throw e;}
+      const next=resumeOffset(res,file.size);
+      if(next<=start) throw transferError('영상 전송이 중단되었거나 서버 진행 위치를 읽지 못했습니다.',true);
+      start=next; failures=0;
+      updateTransferProgress(start,file.size,start>=file.size?'유튜브 응답 확인 중':'유튜브 전송 확인');
+    }catch(e){
+      if(!e.retryable || ++failures>2) throw e;
+      needsProbe=true;
+      log(`⚠️ 전송 연결 재확인 (${failures}/2) · 기존 업로드를 이어서 처리합니다.`,'step');
+      updateTransferProgress(start,file.size,'연결 재확인 중');
+      await new Promise(resolve=>setTimeout(resolve,1000*2**(failures-1)));
+    }
   }
-  throw new Error('영상 전송이 아직 완료되지 않았습니다. 기존 작업을 이어서 시도해주세요.');
 }
 async function setThumbnail(videoId){
   log('▶ 썸네일 지정 중...', 'step');
@@ -532,7 +615,7 @@ el('btnRun').addEventListener('click',async()=>{
     if(videoType==='유형'&&!book){ alert('유형 영상은 교재명도 입력해주세요.'); return; }
     if(!tokenReady()){ invalidateToken(); return; }
     job={file,title,thumbnailTitle,courseId,videoType,book,unit,privacy:el('privacy').value,lessonId:uploadLaunch.get('lessonId')||'',planCourse:uploadLaunch.get('planCourse')||'',planCode:uploadLaunch.get('planCode')||'',planPage:uploadLaunch.get('planPage')||'',deskCreatedAt:new Date().toISOString(),thumbDone:false,videoId:null,sessionUrl:null};
-    clearLog();
+    clearLog(); resetTransferProgress();
   }
   if(!db.courses.some(c=>c.id===job.courseId)){ status('jobStatus','교육과정이 확인되지 않아 업로드를 중단했습니다.','error'); return; }
   running=true; status('jobStatus','처리 중입니다. 이 페이지를 닫지 마세요.'); checkReady();
@@ -546,7 +629,7 @@ el('btnRun').addEventListener('click',async()=>{
   }catch(e){
     log('❌ 오류: '+(e?.message||'알 수 없는 오류'),'err');
     status('jobStatus',job?.videoId?'유튜브 업로드는 완료됐습니다. 영상은 다시 올리지 않고 남은 단계만 이어서 처리할 수 있습니다.':'현재 작업을 유지했습니다. 오류를 확인하고 남은 단계 이어서 처리를 눌러주세요.','error');
-  }finally{ running=false; checkReady(); }
+  }finally{ running=false; activeUploadAbort=null; el('btnPauseUpload').hidden=true; checkReady(); }
 });
 // Google 인증 로드 실패가 교육과정 불러오기를 막지 않도록 독립 실행.
 if(job){ restoreJobFields(); status('jobStatus','이전에 중단된 업로드 작업을 복구했습니다. 영상은 재업로드하지 않습니다.'); }
