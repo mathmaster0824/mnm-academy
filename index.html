@@ -2011,7 +2011,7 @@ function weekDates(weekStart){
    휴대폰은 앱 탭을 며칠씩 열어 둔 채로 쓰기 때문에, 고친 버전이 올라가도 예전 화면이 계속 돌 수 있다.
    예전 화면은 지금 보안 규칙과 맞지 않아 저장이 막힐 수 있으므로, 새 버전이 올라오면 새로 고침을 안내한다.
    (배포할 때마다 APP_BUILD 값을 바꾼다) */
-const APP_BUILD='2026-12-19-bulk-video1';
+const APP_BUILD='2026-12-21-question-review1';
 let newVersionReady=false, versionCheckAt=0;
 async function checkAppVersion(force){
   if(location.protocol==='file:') return false;
@@ -2704,7 +2704,7 @@ function renderDashboard(){
   let pendingHw=0, pendingQ=0, autoUnseenQ=0;
   Object.values(db.submissions).forEach(s=>{ if(submissionIsPending(s)) pendingHw++; });
   // 문항별로 분리된 원래 질문(splitQuestionIds)은 질문 게시판에서 숨겨지므로 개수에도 넣지 않는다. (게시판과 같은 기준)
-  db.questions.forEach(q=>{ if(q.splitQuestionIds?.length) return; if(q.status==='대기') pendingQ++; if(questionAutoUnseen(q)) autoUnseenQ++; });
+  db.questions.forEach(q=>{ if(!questionActive(q)) return; if(q.status==='대기') pendingQ++; if(questionAutoUnseen(q)) autoUnseenQ++; });
   const stadMonth = STAD_MONTH();
   const stadToday = STAD_TODAY();
   const stadApprovedToday = Object.values(db.stadApplications||{}).filter(a=>a.status==='approved' && a.month===stadMonth)
@@ -5831,9 +5831,9 @@ function renderSolLibPickerForQuestion(qId){
 async function attachSolutionPhotoToAnswer(qId, solId){
   const q = db.questions.find(x=>x.id===qId);
   const sol = db.solutionPhotos.find(x=>x.id===solId);
-  if(!q || !sol) return;
+  if(!questionActive(q) || !sol) return;
   const answerPhotos = [...(q.answerPhotos||[]), sol.photo];
-  await fsUpdate('questions', qId, {answerPhotos});
+  await updateActiveQuestion(qId,{answerPhotos});
 }
 
 function renderStudents(){
@@ -8171,10 +8171,10 @@ function renderQnaStudentSection(stuId, directorView){
     </div>`;
   }).join('');
   const history=myQs.length?myQs.map(q=>{
-    if(session.mode==='student'&&currentSubState.editingQId===q.id) return renderQuestionEditForm(q);
+    if(session.mode==='student'&&questionActive(q)&&currentSubState.editingQId===q.id) return renderQuestionEditForm(q);
     const statusText=q.status==='대기'?'선생님 확인 대기':q.status;
     const waitingNote=q.status==='대기'?`<div style="font-size:11px;color:#7a5b00;margin-top:5px;">${q.solutionLibraryLookupFailed?'보관함을 자동 확인하지 못해 선생님이 출처를 확인하고 있어요.':'보관함에서 연결할 풀이를 찾지 못해 선생님 확인 대기 중이에요.'}</div>`:'';
-    return `<div style="padding:10px 0;border-bottom:1px solid var(--line);"><div class="row between"><span style="font-size:12px;color:#9c9880;">${fmtDate(q.date)}</span><span class="badge ${q.status==='답변완료'?'green':'yellow'}">${statusText}</span></div>${waitingNote}${questionSourceLabel(q)?`<div style="font-size:11px;color:#6b6858;margin-top:5px;"><b>출처</b> · ${escapeHtml(questionSourceLabel(q))}</div>`:''}<div style="margin:6px 0;">${q.text}</div><div class="thumbs">${(q.photos||[]).map((p,i)=>`<img src="${photoSrc(p,true)}" onclick="openLightboxSet('q','${q.id}','photos',${i})">`).join('')}</div>${q.answerText||(q.answerPhotos&&q.answerPhotos.length)?`<div style="margin-top:8px;background:#f6f4ec;padding:8px 10px;border-radius:8px;"><div style="font-size:12px;color:#8a8674;">선생님 답변</div><div>${q.answerText||''}</div><div class="thumbs">${(q.answerPhotos||[]).map((p,i)=>`<img src="${photoSrc(p,true)}" onclick="openLightboxSet('q','${q.id}','answerPhotos',${i})">`).join('')}</div></div>`:''}${session.mode==='student'?`<button class="btn sm outline" style="margin-top:6px;" onclick="editQuestion('${q.id}')">수정</button>`:''}</div>`;
+    return `<div style="padding:10px 0;border-bottom:1px solid var(--line);"><div class="row between"><span style="font-size:12px;color:#9c9880;">${fmtDate(q.date)}</span><span class="badge ${q.status==='답변완료'?'green':'yellow'}">${statusText}</span></div>${waitingNote}${questionClosed(q)?questionClosedNotice(q,true):''}${questionSourceLabel(q)?`<div style="font-size:11px;color:#6b6858;margin-top:5px;"><b>출처</b> · ${escapeHtml(questionSourceLabel(q))}</div>`:''}<div style="margin:6px 0;">${q.text}</div><div class="thumbs">${(q.photos||[]).map((p,i)=>`<img src="${photoSrc(p,true)}" onclick="openLightboxSet('q','${q.id}','photos',${i})">`).join('')}</div>${!questionClosed(q)&&(q.answerText||(q.answerPhotos&&q.answerPhotos.length))?`<div style="margin-top:8px;background:#f6f4ec;padding:8px 10px;border-radius:8px;"><div style="font-size:12px;color:#8a8674;">선생님 답변</div><div>${q.answerText||''}</div><div class="thumbs">${(q.answerPhotos||[]).map((p,i)=>`<img src="${photoSrc(p,true)}" onclick="openLightboxSet('q','${q.id}','answerPhotos',${i})">`).join('')}</div></div>`:''}${session.mode==='student'&&questionActive(q)?`<div class="row" style="margin-top:6px;gap:6px;"><button class="btn sm outline" onclick="editQuestion('${q.id}')">수정</button>${studentCanCancelQuestion(q)?`<button class="btn sm outline" onclick="confirmCancelStudentQuestion('${q.id}')">질문 취소</button>`:''}</div>`:''}</div>`;
   }).join(''):`<div class="empty">등록된 질문이 없어요.</div>`;
   return `<div class="card"><h3 style="margin-top:0;">💬 질문 게시판</h3>${session.mode==='student'?`<div style="font-size:12px;color:#6f6958;margin-bottom:8px;line-height:1.5;">한 번에 한 문제만 등록해주세요. 번호도 하나만 입력하세요. 사진에는 질문할 문제 하나만 담아주세요. 같은 문제의 풀이 사진은 여러 장 첨부할 수 있어요. 등록하면 교재·페이지는 유지됩니다. 교재 목록에 없는 책은 ‘목록에 없는 교재’를 선택해 이름을 적어주세요. 보관함에서 같은 출처의 풀이를 찾지 못하면 선생님 확인 대기로 전달됩니다.</div>${compose}<div class="row" style="margin-top:8px;"><button class="btn sm gold" onclick="submitQuestion('${stuId}')">이 문제 등록</button>${drafts.length>1?`<span style="font-size:12px;">이전에 작성한 질문 ${drafts.length-1}개는 이번 문제 등록 후 차례로 표시됩니다.</span>`:''}</div><hr style="border:none;border-top:1px solid var(--line);margin:14px 0;">`:''}${history}</div>`;
 }
@@ -8228,11 +8228,11 @@ async function submitSingleQuestion(stuId){
   }
   let saved=0;
   for(let i=0;i<prepared.length;i++){
-    const item=drafts[i],payload=prepared[i],matchedSolutionPhotos=payload.answerPhotos;
+    const item=drafts[i],payload=prepared[i];
     const ok=await fsAdd('questions',payload);
     if(!ok) break;
     // 학생 질문은 질문 게시판에만 보관한다. 교사가 답변을 등록할 때만 문제저장소와 연결한다.
-    if(matchedSolutionPhotos.length) syncAnsweredQuestionToProblemRepo(ok,payload.answerText,matchedSolutionPhotos).catch(e=>console.error(e));
+    // 자동답변은 즉시 보여주되 원장이 확인한 질문만 문제저장소에 연결한다.
     item._saved=true; saved++;
   }
   if(saved){
@@ -8245,6 +8245,7 @@ async function submitSingleQuestion(stuId){
 }
 function editQuestion(qId){
   const q = db.questions.find(x=>x.id===qId);
+  if(session?.mode!=='student'||q?.studentId!==session.studentId||!questionActive(q))return;
   currentSubState.editingQId = qId;
   currentSubState._editQDraft = {text:q.text, photos:[...(q.photos||[])]};
   render();
@@ -8260,7 +8261,7 @@ async function uploadEditQPhoto(inputEl){
 }
 async function removeEditQPhoto(idx){
   const removed=currentSubState._editQDraft?.photos?.[idx];
-  if(removed) await deleteStoredPhoto(removed);
+  // 기존 질문·분리 문항과 사진을 공유할 수 있어 R2 원본은 유지한다.
   const ta = document.getElementById('editQText'); if(ta) currentSubState._editQDraft.text = ta.value;
   currentSubState._editQDraft.photos.splice(idx,1);
   render();
@@ -8269,29 +8270,87 @@ async function saveEditQuestion(qId){
   const text = document.getElementById('editQText').value.trim();
   const photos = currentSubState._editQDraft.photos;
   const q = db.questions.find(x=>x.id===qId);
+  if(!q||!questionActive(q)||session?.mode!=='student'||q.studentId!==session.studentId)return;
   const patch = {text, photos};
   if(q.status==='답변완료'){ patch.status='대기'; }
   if(embeddedPhotoLimitExceeded({...q, ...patch}, 900)){ alert('사진 용량이 너무 커요. ✕ 버튼으로 사진을 몇 장 지워주세요.'); return; }
-  const ok = await fsUpdate('questions', qId, patch);
+  const ok = await updateActiveQuestion(qId,patch,{student:true});
   if(ok){ currentSubState.editingQId = null; currentSubState._editQDraft = null; render(); }
 }
 
 /* ---------------- QNA DIRECTOR ---------------- */
 // 학습보관함에서 출처가 정확히 일치해 학생에게 자동으로 답변된 질문(원장이 직접 답한 게 아님). 새 필드 없이 자동 답변 문구로 구분한다.
 const AUTO_ANSWER_TEXT_PREFIX='학습보관함에서 출처가 정확히 일치하는 풀이를 연결했어요';
+const QUESTION_REJECT_REASONS=['잘못된 문제 사진','교재·페이지·문제번호 오류','중복 질문','질문 내용 불충분','기타'];
+function questionClosed(q){return !!q&&['반려','취소'].includes(q.status);}
+function questionActive(q){return !!q&&!questionClosed(q)&&!q.splitQuestionIds?.length;}
+function studentCanCancelQuestion(q){return questionActive(q)&&(q.status==='대기'||(questionIsAutoAnswered(q)&&!q.autoAnswerSeen));}
+function questionClosedNotice(q,student=false){
+  const reason=q.questionCloseReason||'잘못 등록한 질문';
+  const note=q.questionCloseNote||'';
+  return `<div style="margin-top:8px;padding:9px 10px;background:#f6f2ed;border:1px solid var(--line);border-radius:8px;font-size:12px;"><b>${q.status==='반려'?'반려 사유':'취소 사유'}</b> · ${escapeHtml(reason)}${note?`<div style="margin-top:4px;">${escapeHtml(note)}</div>`:''}${student?'<div style="margin-top:5px;">필요하면 정확한 문제와 풀이 사진으로 새 질문을 등록해주세요.</div>':''}</div>`;
+}
+function renderQuestionReject(q){
+  return `<details style="margin-top:8px;"><summary style="cursor:pointer;color:var(--red);font-weight:700;">질문 반려</summary><div style="margin-top:7px;display:grid;gap:6px;"><select id="qRejectReason_${q.id}"><option value="">반려 사유 선택</option>${QUESTION_REJECT_REASONS.map(r=>`<option value="${escapeHtml(r)}">${escapeHtml(r)}</option>`).join('')}</select><input id="qRejectNote_${q.id}" placeholder="학생에게 전달할 메모 (선택)" maxlength="300"><button class="btn sm danger" onclick="confirmRejectQuestion('${q.id}')">반려 처리</button></div></details>`;
+}
+// 서버의 최신 상태를 확인한 뒤 수정한다. 다른 탭에서 종료한 질문을 오래된 화면이 되살리지 않도록 한다.
+async function updateActiveQuestion(qId,patch,{student=false}={}){
+  try{
+    const ref=fsdb.collection('questions').doc(qId);
+    const fresh=await fsdb.runTransaction(async tx=>{
+      const snap=await tx.get(ref),q=snap.data();
+      if(!snap.exists||!questionActive(q))throw Error('이미 반려·취소되었거나 분리된 질문입니다.');
+      if(student?(session?.mode!=='student'||session.studentId!==q.studentId):session?.mode!=='director')throw Error('질문 수정 권한이 없어요.');
+      tx.set(ref,patch,{merge:true});return {...q,...patch};
+    });
+    const local=db.questions.find(x=>x.id===qId);if(local)Object.assign(local,fresh);
+    return true;
+  }catch(e){alert(e?.message||'질문 저장에 실패했어요. 다시 시도해주세요.');return false;}
+}
+function confirmRejectQuestion(qId){
+  if(session?.mode!=='director')return;
+  const q=db.questions.find(x=>x.id===qId);if(!questionActive(q))return;
+  const reason=document.getElementById('qRejectReason_'+qId)?.value||'';
+  const note=(document.getElementById('qRejectNote_'+qId)?.value||'').trim().slice(0,300);
+  if(!QUESTION_REJECT_REASONS.includes(reason)){alert('반려 사유를 선택해주세요.');return;}
+  openConfirm('질문을 반려할까요?',reason+' · 답변 대기 및 질문 집계에서 제외되고 학생에게 안내됩니다. 기존 기록과 이미 보관된 공유 자료는 삭제하지 않습니다.',()=>closeQuestion(qId,'반려',reason,note));
+}
+function confirmCancelStudentQuestion(qId){
+  const q=db.questions.find(x=>x.id===qId);
+  if(session?.mode!=='student'||q?.studentId!==session.studentId||!studentCanCancelQuestion(q))return;
+  openConfirm('이 질문을 취소할까요?','잘못 올린 질문을 취소하고 필요하면 새로 등록할 수 있어요. 선생님 답변 대기 목록에서 제외됩니다.',()=>closeQuestion(qId,'취소','학생이 질문을 취소함',''));
+}
+async function closeQuestion(qId,status,reason,note){
+  const director=status==='반려';
+  if(director?session?.mode!=='director':status!=='취소'||session?.mode!=='student')return false;
+  if(director&&!QUESTION_REJECT_REASONS.includes(reason))return false;
+  try{
+    const ref=fsdb.collection('questions').doc(qId);
+    const fresh=await fsdb.runTransaction(async tx=>{
+      const snap=await tx.get(ref),q=snap.data();
+      if(!snap.exists||!questionActive(q))throw Error('이미 처리되었거나 문항별로 분리된 질문이에요.');
+      if(director?session?.mode!=='director':session?.mode!=='student'||session.studentId!==q.studentId||!studentCanCancelQuestion(q))throw Error('이미 선생님이 확인·답변한 질문입니다. 선생님에게 반려를 요청해주세요.');
+      const patch={status,questionCloseReason:reason,questionCloseNote:note||'',questionClosedAt:new Date().toISOString(),questionClosedBy:director?'director':'student',questionPreviousStatus:q.status||'대기'};
+      tx.set(ref,patch,{merge:true});return {...q,...patch};
+    });
+    const local=db.questions.find(x=>x.id===qId);if(local)Object.assign(local,fresh);
+    if(currentSubState.editingQId===qId){currentSubState.editingQId=null;currentSubState._editQDraft=null;}
+    render();return true;
+  }catch(e){alert(e?.message||'질문 처리에 실패했어요. 새로고침 후 다시 시도해주세요.');return false;}
+}
 function questionIsAutoAnswered(q){ return !!q && q.status==='답변완료' && String(q.answerText||'').startsWith(AUTO_ANSWER_TEXT_PREFIX); }
 function questionAutoUnseen(q){ return questionIsAutoAnswered(q) && !q.autoAnswerSeen; }
 async function markAutoAnswerSeen(qId){
-  const q=db.questions.find(x=>x.id===qId); if(!q) return;
-  const ok=await fsUpdate('questions',qId,{autoAnswerSeen:true,autoAnswerSeenAt:new Date().toISOString()});
-  if(ok){ q.autoAnswerSeen=true; render(); }
+  const q=db.questions.find(x=>x.id===qId); if(!questionAutoUnseen(q)) return;
+  const ok=await updateActiveQuestion(qId,{autoAnswerSeen:true,autoAnswerSeenAt:new Date().toISOString()});
+  if(ok){ q.autoAnswerSeen=true; render(); if(q.answerPhotos?.length)syncAnsweredQuestionToProblemRepo(qId,q.answerText,q.answerPhotos).catch(e=>console.error(e)); }
 }
 async function markAllAutoAnswersSeen(){
   const list=db.questions.filter(questionAutoUnseen);
   if(!list.length) return;
   if(!confirm(`자동 답변된 질문 ${list.length}건을 모두 "확인했어요"로 표시할까요?\n(질문·답변 내용은 바뀌지 않아요)`)) return;
   const iso=new Date().toISOString();
-  for(const q of list){ const ok=await fsUpdate('questions',q.id,{autoAnswerSeen:true,autoAnswerSeenAt:iso}); if(ok) q.autoAnswerSeen=true; }
+  for(const q of list){ const ok=await updateActiveQuestion(q.id,{autoAnswerSeen:true,autoAnswerSeenAt:iso}); if(ok){ q.autoAnswerSeen=true; if(q.answerPhotos?.length)syncAnsweredQuestionToProblemRepo(q.id,q.answerText,q.answerPhotos).catch(e=>console.error(e)); } }
   render();
 }
 
@@ -8309,6 +8368,7 @@ async function splitQuestionForDirector(qId){
       const snap=await tx.get(ref);if(!snap.exists)throw new Error('질문을 찾지 못했습니다.');
       const q=snap.data(),numbers=questionProblemNumbers(q);
       if(q.splitQuestionIds?.length)return;
+      if(['반려','취소'].includes(q.status))throw Error('반려·취소된 질문입니다.');
       if(numbers.length<2)throw new Error('문제 번호를 확인해주세요.');
       if(q.answerText||(q.answerPhotos||[]).length)throw new Error('기존 답변이 있는 질문은 자동 분리하지 않습니다. 답변이 어느 문항의 것인지 먼저 확인해야 합니다.');
       const ids=numbers.map(n=>qId+'_item_'+n),refs=ids.map(id=>fsdb.collection('questions').doc(id));
@@ -8332,19 +8392,21 @@ async function splitQuestionForDirector(qId){
 
 function renderQnaDirector(){
   const filter = currentSubState.qnaFilter || 'pending';
-  const directorQuestions=db.questions.filter(q=>!q.splitQuestionIds?.length);
+  const directorQuestions=db.questions.filter(questionActive);
+  const archivedQuestions=db.questions.filter(q=>questionClosed(q)&&!q.splitQuestionIds?.length);
   const autoUnseenCount = directorQuestions.filter(questionAutoUnseen).length;
   const todoCount = directorQuestions.filter(q=>q.status==='대기'||questionAutoUnseen(q)).length;
   // 기본 목록 "답변·확인 대기" = 답변이 필요한 질문 + 자동으로 답변된 뒤 아직 확인 안 한 질문
-  const list = directorQuestions.filter(q=> filter==='all' ? true : (q.status==='대기'||questionAutoUnseen(q))).sort((a,b)=>b.date.localeCompare(a.date));
+  const list = (filter==='closed'?archivedQuestions:directorQuestions.filter(q=>filter==='all'||q.status==='대기'||questionAutoUnseen(q))).sort((a,b)=>b.date.localeCompare(a.date));
   return `
   <h1 class="page-title">질문 게시판</h1>
   <p class="page-sub">모든 학생의 질문을 한 화면에서 확인하고 답변해주세요.</p>
   <div class="tabs2">
-    <button class="${filter!=='all'?'active':''}" data-qna-tab="todo" onclick="currentSubState.qnaFilter='pending';render();">답변·확인 대기${todoCount?` (${todoCount})`:''}</button>
+    <button class="${filter==='pending'?'active':''}" data-qna-tab="todo" onclick="currentSubState.qnaFilter='pending';render();">답변·확인 대기${todoCount?` (${todoCount})`:''}</button>
     <button class="${filter==='all'?'active':''}" onclick="currentSubState.qnaFilter='all';render();">전체</button>
+    <button class="${filter==='closed'?'active':''}" onclick="currentSubState.qnaFilter='closed';render();">반려·취소${archivedQuestions.length?` (${archivedQuestions.length})`:''}</button>
   </div>
-  ${filter!=='all' && autoUnseenCount?`<div style="font-size:12px;color:#6b6858;margin:8px 0;line-height:1.6;">🤖 표시가 있는 질문은 학습보관함에서 문제 출처가 정확히 일치해 <b>자동으로 답변된 질문</b>이에요. 내용을 보시고 <b>"확인했어요"</b>를 누르거나 직접 답변을 올리면 이 목록에서 빠져요. <button class="btn sm outline" data-qna-allseen onclick="markAllAutoAnswersSeen()">자동답변 ${autoUnseenCount}건 모두 확인했어요</button></div>`:''}
+  ${filter==='pending' && autoUnseenCount?`<div style="font-size:12px;color:#6b6858;margin:8px 0;line-height:1.6;">🤖 표시가 있는 질문은 학습보관함에서 문제 출처가 정확히 일치해 <b>자동으로 답변된 질문</b>이에요. 내용을 보시고 <b>"확인했어요"</b>를 누르거나 직접 답변을 올리면 이 목록에서 빠져요. <button class="btn sm outline" data-qna-allseen onclick="markAllAutoAnswersSeen()">자동답변 ${autoUnseenCount}건 모두 확인했어요</button></div>`:''}
   ${list.length? list.map(q=>{
     const s=studentById(q.studentId);
     const autoA=questionIsAutoAnswered(q);
@@ -8356,8 +8418,9 @@ function renderQnaDirector(){
       <div>${q.text}</div>
       <div class="thumbs">${(q.photos||[]).map((p,i)=>`<img src="${photoSrc(p,true)}" onclick="openLightboxSet('q','${q.id}','photos',${i})">`).join('')}</div>
       ${(q.photos||[]).length>1 ? `<button class="btn sm outline" style="margin-top:6px;" onclick="downloadAllPhotos(db.questions.find(x=>x.id==='${q.id}').photos, '${s?s.name:'question'}_${q.date}', this)">📥 사진 모두 받기</button>` : ''}
+      ${questionClosed(q)?questionClosedNotice(q)+(q.answerText||(q.answerPhotos||[]).length?`<div style="margin-top:8px;background:#f6f4ec;padding:8px 10px;border-radius:8px;"><b>기존 답변 (보존된 기록)</b><div>${escapeHtml(q.answerText||'')}</div><div class="thumbs">${(q.answerPhotos||[]).map((p,i)=>`<img src="${photoSrc(p,true)}" onclick="openLightboxSet('q','${q.id}','answerPhotos',${i})">`).join('')}</div></div>`:''):renderQuestionReject(q)}
       ${questionAutoUnseen(q)?`<div style="margin-top:8px;"><button class="btn sm gold" data-qna-seen="${q.id}" onclick="markAutoAnswerSeen('${q.id}')">✓ 확인했어요</button></div>`:''}
-      ${questionProblemNumbers(q).length>1?`<div style="margin-top:10px;padding:12px;background:#fff4da;"><b>여러 문항이 한 질문에 묶여 있습니다.</b><div>${questionProblemNumbers(q).map(escapeHtml).join('번 · ')}번을 각각의 답변 카드로 분리하세요. 질문 사진은 공통 참고자료로 유지됩니다.</div><button class="btn gold" onclick="splitQuestionForDirector('${q.id}')">문항별 답변 칸으로 분리</button></div>`:`<div style="margin-top:10px;">
+      ${questionClosed(q)?'':questionProblemNumbers(q).length>1?`<div style="margin-top:10px;padding:12px;background:#fff4da;"><b>여러 문항이 한 질문에 묶여 있습니다.</b><div>${questionProblemNumbers(q).map(escapeHtml).join('번 · ')}번을 각각의 답변 카드로 분리하세요. 질문 사진은 공통 참고자료로 유지됩니다.</div><button class="btn gold" onclick="splitQuestionForDirector('${q.id}')">문항별 답변 칸으로 분리</button></div>`:`<div style="margin-top:10px;">
         <textarea rows="2" placeholder="답변 메모" id="ans_${q.id}">${q.answerText||''}</textarea>
         <input type="file" accept="image/*" multiple id="ansPhoto_${q.id}" style="margin-top:6px;">
         ${renderAutoSolutionMatches(q.id)}
@@ -8374,10 +8437,10 @@ function renderQnaDirector(){
 }
 async function removeAnswerPhoto(qId, idx){
   const q = db.questions.find(x=>x.id===qId);
-  if(!q) return;
+  if(!questionActive(q)) return;
   // 답변 사진은 해설 보관함 등과 R2 원본을 공유할 수 있으므로 참조만 제거한다.
   const answerPhotos = (q.answerPhotos||[]).filter((_,i)=>i!==idx);
-  await fsUpdate('questions', qId, {answerPhotos});
+  await updateActiveQuestion(qId,{answerPhotos});
 }
 // 답변 사진을 학습보관함(solutionPhotos)에도 저장: 교재 출처가 완성된 질문만. 같은 사진이 이미 그 문제 출처에 있으면 건너뛴다.
 function solutionPhotoIdentity(photo){
@@ -8406,10 +8469,12 @@ function syncAnswerLibraryOptions(qId,changed){
   if(!save.checked){ key.checked=false; key.disabled=true; } else key.disabled=false;
 }
 function questionCanSaveToLibrary(q){
-  return !!(q && !q.splitQuestionIds?.length && questionProblemNumbers(q).length<2 && q.sourceType==='TEXTBOOK' && q.sourceKey && q.sourceCourseId && q.sourceBook && q.sourcePage && q.sourceProblemNo);
+  return !!(questionActive(q) && questionProblemNumbers(q).length<2 && q.sourceType==='TEXTBOOK' && q.sourceKey && q.sourceCourseId && q.sourceBook && q.sourcePage && q.sourceProblemNo);
 }
 async function saveAnswerPhotosToLibrary(q,answerPhotos,opts={}){
   if(!questionCanSaveToLibrary(q)) return 0;
+  const latest=await fsdb.collection('questions').doc(q.id).get({source:'server'});
+  if(!latest.exists||!questionActive(latest.data()))return 0;
   const have=new Set(exactSolutionsForQuestion(q).map(p=>solutionPhotoIdentity(p.photo)).filter(Boolean));
   let saved=0;
   for(const photo of (answerPhotos||[])){
@@ -8453,7 +8518,8 @@ async function answerQuestion(qId){
 }
 async function answerQuestionInner(qId){
   const q = db.questions.find(x=>x.id===qId);
-  if(!q||q.splitQuestionIds?.length||questionProblemNumbers(q).length>1){alert('문항별로 분리한 뒤 각각 답변해주세요.');return false;}
+  if(!questionActive(q)){alert('반려·취소 또는 분리된 질문에는 답변할 수 없어요.');return false;}
+  if(questionProblemNumbers(q).length>1){alert('문항별로 분리한 뒤 각각 답변해주세요.');return false;}
   const answerText = document.getElementById('ans_'+qId).value;
   const pastExam=!!document.getElementById('ansTag_'+qId+'_past')?.checked;
   const majorQuestion=!!document.getElementById('ansTag_'+qId+'_major')?.checked;
@@ -8463,7 +8529,7 @@ async function answerQuestionInner(qId){
   const answerPhotos = [...(q.answerPhotos||[])];
   await handleMultiPhotoInput(photosInput, (durl)=>answerPhotos.push(durl), 1000, 0.7);
   if(embeddedPhotoLimitExceeded({...q, answerText, answerPhotos}, 950)){ alert('답변 사진 용량이 너무 커요. 사진 개수를 줄여서 다시 시도해주세요.'); return false; }
-  const ok=await fsUpdate('questions', qId, {answerText, answerPhotos, ...tags, status:'답변완료', autoAnswerSeen:true, autoAnswerSeenAt:new Date().toISOString()});
+  const ok=await updateActiveQuestion(qId,{answerText,answerPhotos,...tags,status:'답변완료',autoAnswerSeen:true,autoAnswerSeenAt:new Date().toISOString()});
   if(ok){
     Object.assign(q||{},tags,{answerText,answerPhotos,status:'답변완료'});
     syncAnsweredQuestionToProblemRepo(qId,answerText,answerPhotos,tags).catch(e=>console.error(e));
@@ -8504,7 +8570,7 @@ function finalAuditRowForStudent(stu){
   });
 
   const kmmRows = (db.kmm||[]).filter(k=>k.studentId===sid);
-  const questionRows = (db.questions||[]).filter(q=>q.studentId===sid);
+  const questionRows = (db.questions||[]).filter(q=>q.studentId===sid&&questionActive(q));
   const submissionRows = Object.entries(db.submissions||{})
     .filter(([key])=>key.startsWith(sid+'_'))
     .map(([key,v])=>({key, ...(v||{})}));
@@ -8518,7 +8584,7 @@ function finalAuditRowForStudent(stu){
   // (그 표시는 이제 중단된 옛 자동경고 시스템 전용이었음.) 그래서 실제 화면에 보이는 경고 횟수와
   // 항상 일치하도록, 여기서도 verifiedWarnings()와 같은 기준(수동경고 전체)으로 집계한다.
   const homeworkWarnings = verifiedWarnings(stu);
-  const pendingQuestions = questionRows.filter(q=>!(q.answerText || q.answerImage || q.teacherComment)).length;
+  const pendingQuestions = questionRows.filter(q=>q.status==='대기'||(!q.status&&!(q.answerText||q.answerImage||q.teacherComment))).length;
 
   const issues = [];
   if(!classRecs.length) issues.push('수업기록 없음');
@@ -10327,7 +10393,7 @@ function renderStudentHomeworkSummary(stuId){
   </div>`;
 }
 function renderStudentQuestionSummary(stuId){
-  const myQs = db.questions.filter(q=>q.studentId===stuId&&!q.splitQuestionIds?.length).sort((a,b)=>(b.date||'').localeCompare(a.date||''));
+  const myQs = db.questions.filter(q=>q.studentId===stuId&&questionActive(q)).sort((a,b)=>(b.date||'').localeCompare(a.date||''));
   const latest = myQs[0];
   const latestAnswered = myQs.find(q=>q.answerText || (q.answerPhotos&&q.answerPhotos.length));
   const pending = myQs.filter(q=>q.status==='대기').length;
@@ -10823,6 +10889,10 @@ async function findOpenProblemDraftBySourceKey(sourceKey){
 async function linkProblemOrigin(originType,originId,{problemId='',problemDraftId=''}={}){
   const ref=problemOriginRef(originType,originId);
   if(!ref) return;
+  if(originType==='student-question'){
+    const q=await fsdb.collection('questions').doc(originId).get({source:'server'});
+    if(!q.exists||!questionActive(q.data()))return;
+  }
   const patch={};
   if(problemId) patch.problemId=problemId;
   if(problemDraftId) patch.problemDraftId=problemDraftId;
@@ -10899,6 +10969,10 @@ async function analyzeOperationalProblemDraft(d){
 }
 async function ensureOperationalProblemCandidate(meta){
   if(!meta?.originType||!meta?.originId) return {status:'ignored'};
+  if(meta.originType==='student-question'){
+    const q=await fsdb.collection('questions').doc(meta.originId).get({source:'server'});
+    if(!q.exists||!questionActive(q.data()))return {status:'ignored'};
+  }
   const sourceKey=meta.sourceKey||'';
 
   // 1. 이미 정식 문제로 존재하면 즉시 연결한다.
@@ -11003,20 +11077,22 @@ async function syncSolutionPhotoToProblemRepo(solId,solData){
 }
 async function syncQuestionToProblemRepo(qId,qData){
   try{
+    if(!questionActive(qData))return {status:'ignored'};
     return await ensureOperationalProblemCandidate(operationalProblemMetaFromQuestion({id:qId,...qData}));
   }catch(e){ console.error('[질문→문제저장소]',e); return {status:'error'}; }
 }
 async function syncAnsweredQuestionToProblemRepo(qId,answerText,answerPhotos,tags={}){
   try{
-    let q=db.questions.find(x=>x.id===qId);
-    if(!q){
-      const doc=await fsdb.collection('questions').doc(qId).get();
-      if(!doc.exists) return;
-      q={id:doc.id,...doc.data()};
-    }
-    if(q.splitQuestionIds?.length||questionProblemNumbers(q).length>1)return {status:'needs-split'};
+    const doc=await fsdb.collection('questions').doc(qId).get({source:'server'});
+    if(!doc.exists)return;
+    const q={id:doc.id,...doc.data()};
+    if(!questionActive(q))return {status:'ignored'};
+    if(questionProblemNumbers(q).length>1)return {status:'needs-split'};
     const meta=operationalProblemMetaFromQuestion({...q,...tags,answerText,answerPhotos});
     const linked=await ensureOperationalProblemCandidate(meta);
+    if(linked?.status==='ignored')return linked;
+    const latest=await fsdb.collection('questions').doc(qId).get({source:'server'});
+    if(!latest.exists||!questionActive(latest.data()))return {status:'ignored'};
     const problemId=linked?.problemId||q.problemId||'';
     if(problemId) await addTeacherExplanationToProblem(problemId,{text:answerText,photos:answerPhotos,questionId:qId});
     else if(linked?.problemDraftId){
@@ -12927,7 +13003,24 @@ function answerSheetDraft(aid,sid,index){
   return all[key]||(all[key]={answer:'',unknown:false,photos:[],busy:false,message:''});
 }
 function answerUnknownQuestion(aid,sid,index){
-  return db.questions.find(q=>q.id===answerUnknownQuestionId(aid,sid,index)&&q.studentId===sid);
+  const base=answerUnknownQuestionId(aid,sid,index);
+  return db.questions.find(q=>q.studentId===sid&&questionActive(q)&&(q.id===base||(q.id.startsWith(base+'_retry_')&&q.assignmentId===aid&&q.assignmentProblemIndex===index)));
+}
+function unknownQuestionArchive(aid,sid,index){
+  const base=answerUnknownQuestionId(aid,sid,index);
+  return db.questions.filter(q=>q.studentId===sid&&questionClosed(q)&&(q.id===base||(q.id.startsWith(base+'_retry_')&&q.assignmentId===aid&&q.assignmentProblemIndex===index))).sort((a,b)=>String(b.questionClosedAt||'').localeCompare(String(a.questionClosedAt||'')))[0];
+}
+async function unknownQuestionSlot(read,base,aid,sid,index){
+  for(let attempt=0;attempt<100;attempt++){
+    const id=attempt?base+'_retry_'+attempt:base, ref=fsdb.collection('questions').doc(id),snap=await read(ref);
+    if(!snap.exists)return {id,ref};
+    const q=snap.data();
+    if(q.studentId!==sid||q.assignmentId!==aid||q.assignmentProblemIndex!==index)throw Error('기존 질문 기록을 확인해주세요.');
+    if(questionClosed(q))continue;
+    if(!questionActive(q)||!q.photos?.length)throw Error('기존 질문 기록을 확인해주세요.');
+    return {id,ref,question:q};
+  }
+  throw Error('재등록 횟수가 너무 많습니다. 선생님께 알려주세요.');
 }
 function rememberAnswerInput(el){
   const row=el.closest('[data-answer-row]');
@@ -12946,8 +13039,9 @@ function toggleUnknownAnswer(check){
 function renderUnknownQuestionUpload(aid,sid,index){
   const draft=answerSheetDraft(aid,sid,index), q=answerUnknownQuestion(aid,sid,index);
   if(q?.photos?.length)return '<div style="color:var(--green);font-size:12px;">✓ 풀이과정 첨부 · 질문게시판 등록 완료</div>';
+  const prior=unknownQuestionArchive(aid,sid,index);
   return `<div data-unknown-upload data-aid="${escapeHtml(aid)}" data-sid="${escapeHtml(sid)}" data-index="${index}" style="font-size:12px;color:var(--red);margin-top:5px;">
-    <b>풀이과정을 첨부해주세요.</b><div style="color:#6f6958;">해당 문제와 풀이 흔적을 찍어주세요. 첨부하면 질문게시판에 자동 등록됩니다.</div>
+    ${prior?questionClosedNotice(prior,true):''}<b>풀이과정을 첨부해주세요.</b><div style="color:#6f6958;">해당 문제와 풀이 흔적을 찍어주세요. 첨부하면 질문게시판에 자동 등록됩니다.</div>
     <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:5px;">
       <label class="btn sm outline">📷 촬영<input type="file" accept="image/*" capture="environment" onchange="uploadUnknownAnswerQuestion(this)" ${draft.busy?'disabled':''} style="display:none;"></label>
       <label class="btn sm outline">풀이과정 첨부<input type="file" accept="image/*" multiple onchange="uploadUnknownAnswerQuestion(this)" ${draft.busy?'disabled':''} style="display:none;"></label>
@@ -12968,12 +13062,9 @@ async function uploadUnknownAnswerQuestion(el){
   host.querySelectorAll('input,button').forEach(input=>input.disabled=true);
   host.querySelector('[data-unknown-status]').textContent=draft.message;
   try{
-    const qref=fsdb.collection('questions').doc(id);
-    const existing=await qref.get({source:'server'});
-    if(existing.exists){
-      const q=existing.data();
-      if(q.studentId!==sid||q.assignmentId!==aid||q.assignmentProblemIndex!==index||!q.photos?.length)throw Error('기존 질문 기록을 확인해 주세요.');
-      db.questions=[...db.questions.filter(x=>x.id!==id),{id,...q}];
+    const slot=await unknownQuestionSlot(ref=>ref.get({source:'server'}),id,aid,sid,index);
+    if(slot.question){
+      db.questions=[...db.questions.filter(x=>x.id!==slot.id),{id:slot.id,...slot.question}];
       draft.photos=[];draft.message='질문게시판 등록 완료';return;
     }
     let failed=0;
@@ -12984,12 +13075,13 @@ async function uploadUnknownAnswerQuestion(el){
     const payload={studentId:sid,date:todayISO(),text:'모르는 문제입니다. 첨부한 풀이과정을 확인해주세요.',photos:draft.photos.map(photoRefForFirestore),sourceType:problem.problemId?'MNM':'OTHER',...(problem.problemId?{problemId:problem.problemId}:{}),assignmentId:aid,assignmentTitle:String(a.title||'숙제 답지'),assignmentProblemIndex:index,sourceProblemNo:String(problem.no||index+1),answerText:'',answerPhotos:[],status:'대기'};
     if(firestorePayloadSizeKB(payload)>900)throw Error('사진 용량이 너무 큽니다. 선생님께 알려주세요.');
     const saved=await fsdb.runTransaction(async tx=>{
-      const [fresh,q]=await Promise.all([tx.get(fsdb.collection('assignments').doc(aid)),tx.get(qref)]);
+      const fresh=await tx.get(fsdb.collection('assignments').doc(aid));
       if(!fresh.data()?.studentIds?.includes(sid)||!fresh.data()?.problems?.[index])throw Error('숙제 배정을 확인해주세요.');
-      if(q.exists){const prior=q.data();if(prior.studentId!==sid||prior.assignmentId!==aid||prior.assignmentProblemIndex!==index||!prior.photos?.length)throw Error('기존 질문 기록을 확인해주세요.');return prior;}
-      tx.set(qref,payload);return payload;
+      const next=await unknownQuestionSlot(ref=>tx.get(ref),id,aid,sid,index);
+      if(next.question)return {id:next.id,question:next.question};
+      tx.set(next.ref,payload);return {id:next.id,question:payload};
     });
-    if(session?.mode==='student'&&session.studentId===sid)db.questions=[...db.questions.filter(q=>q.id!==id),{id,...saved}];
+    if(session?.mode==='student'&&session.studentId===sid)db.questions=[...db.questions.filter(q=>q.id!==saved.id),{id:saved.id,...saved.question}];
     draft.photos=[];draft.message='질문게시판 등록 완료';
   }catch(e){draft.message=e?.message||'질문 저장 실패. 다시 시도해주세요.';}
   finally{
