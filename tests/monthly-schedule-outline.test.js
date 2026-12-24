@@ -52,8 +52,13 @@ assert.equal(core.displayEventTitle({type:'friday',title:'오후 보강'},'2027-
     assert.equal(await page.locator('.ms-makeup-sticker').count(),1);
     assert.match(await cell('2027-01-01').locator('.ms-makeup-sticker').innerText(),/보강\s*진행합니다/);
     assert.equal(await cell('2027-01-08').locator('.ms-makeup-sticker').count(),0);
-    assert.match(await cell('2027-01-01').locator('.ms-makeup-star').evaluate(el=>getComputedStyle(el).clipPath),/^polygon\(/);
-    assert.equal(await cell('2027-01-01').locator('.ms-makeup-star').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(255, 214, 90)');
+    const starBody=cell('2027-01-01').locator('svg.ms-makeup-star-shape path.ms-makeup-star-body');
+    assert.equal(await starBody.count(),1);
+    const outline=await starBody.getAttribute('d');
+    assert.match(outline,/^M67 14 C69 8/);
+    assert.equal((outline.match(/C/g)||[]).length,16);
+    assert.equal(await starBody.getAttribute('fill'),'#ffd966');
+    assert.equal(await starBody.getAttribute('stroke'),'#d8a32e');
     assert.equal(await page.locator('.ms-special-edge').first().evaluate(el=>getComputedStyle(el).borderTopColor),'rgb(213, 160, 0)');
     await cell('2027-01-01').locator('.ms-makeup-sticker').click();
     assert.equal(await page.locator('#ms-event-start').inputValue(),'2027-01-01');
@@ -87,7 +92,7 @@ assert.equal(core.displayEventTitle({type:'friday',title:'오후 보강'},'2027-
       const ctx=c.getContext('2d');ctx.drawImage(img,0,0);const a=ctx.getImageData(0,0,c.width,c.height).data;
       let yellow=0,star=0,red=0;for(let i=0;i<a.length;i+=4){
         if(a[i]===213&&a[i+1]===160&&a[i+2]===0)yellow++;
-        if(a[i]===255&&a[i+1]===214&&a[i+2]===90)star++;
+        if(a[i]===255&&a[i+1]===217&&a[i+2]===102)star++;
         if(a[i]===180&&a[i+1]===35&&a[i+2]===46)red++;
       }return {yellow,star,red,width:c.width};
     });
@@ -103,7 +108,8 @@ assert.equal(core.displayEventTitle({type:'friday',title:'오후 보강'},'2027-
     assert.equal(await cell('2027-02-09').locator('.ms-holiday-name').innerText(),'대체공휴일');
     assert.equal(await page.locator('.ms-makeup-sticker').count(),0);
     assert.deepEqual(errors,[]);
-    console.log('MONTHLY SCHEDULE ✔ Jan/Feb golden outlines, public holidays, unique makeup star and edit, existing lessons and private events, red payment footer, PNG colors, mobile scrolling');
+    console.log('MONTHLY SCHEDULE ✔ Jan/Feb golden outlines, public holidays, unique rounded five-point makeup star and edit, existing lessons and private events, red payment footer, PNG colors, mobile scrolling');
   }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1});
+
 
