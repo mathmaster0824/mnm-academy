@@ -2,7 +2,35 @@
 (function(root){
   'use strict';
   const groups={'mon-wed':{name:'월수반',days:[1,3],color:'#245943',bg:'#e4f1e8'},'tue-thu':{name:'화목반',days:[2,4],color:'#295b91',bg:'#e5eefb'}};
-  const types={friday:{name:'금요보강',color:'#765720',bg:'#fff2d2'},holiday:{name:'휴무',color:'#a73238',bg:'#fce8e8'},special:{name:'특강',color:'#7751ad',bg:'#f3edf9'},notice:{name:'기타 일정',color:'#4d5360',bg:'#edf0f4'},personal:{name:'개별 일정 (공유 제외)',color:'#755296',bg:'#f3eaf9'}};
+  const types={friday:{name:'특별 보강',color:'#a3212a',bg:'#ffe4e6'},holiday:{name:'학원 휴무',color:'#a73238',bg:'#fce8e8'},special:{name:'특강',color:'#d5a000',labelColor:'#805b00',bg:'#fff5cf'},notice:{name:'기타 일정',color:'#4d5360',bg:'#edf0f4'},personal:{name:'개별 일정 (공유 제외)',color:'#755296',bg:'#f3eaf9'}};
+  // 2027년도 월력요항 (우주항공청, 2026-06-29; 한국천문연구원 달력자료)
+  // https://astro.kasi.re.kr/kor/life/post/calendarData?search_year=2027
+  // 공휴일 표시는 안내 전용이다. 원장이 정한 학원 휴무나 수업일을 바꾸지 않는다.
+  const publicHolidays2027=Object.freeze({
+    '01-01':'신정','02-06':'설 연휴','02-07':'설날','02-08':'설 연휴','02-09':'대체공휴일(설날)',
+    '03-01':'삼일절','05-01':'노동절','05-03':'대체공휴일(노동절)','05-05':'어린이날','05-13':'부처님오신날',
+    '06-06':'현충일','07-17':'제헌절','07-19':'대체공휴일(제헌절)','08-15':'광복절','08-16':'대체공휴일(광복절)',
+    '09-14':'추석 연휴','09-15':'추석','09-16':'추석 연휴','10-03':'개천절','10-04':'대체공휴일(개천절)',
+    '10-09':'한글날','10-11':'대체공휴일(한글날)','12-25':'성탄절','12-27':'대체공휴일(성탄절)'
+  });
+  function publicHolidayName(date){return date.slice(0,4)==='2027'?(publicHolidays2027[date.slice(5)]||''):'';}
+  function displayHolidayName(date){const name=publicHolidayName(date);return name.startsWith('대체공휴일')?'대체공휴일':name;}
+  function displayEventTitle(event,date=event.start){
+    if(event.type==='friday'){
+      const defaultTitle=!event.title||event.title==='금요보강'||event.title==='특별 보강';
+      if(defaultTitle)return publicHolidayName(date)?'공휴일 보강':'특별 보강';
+    }
+    return event.title;
+  }
+  // One starburst sticker per explicitly registered exceptional makeup day.
+  // A wide, shallow eight-point burst keeps the two-line Korean label readable.
+  const makeupStarPoints=Array.from({length:16},(_,i)=>{
+    const angle=-Math.PI/2+i*Math.PI/8,r=i%2?.76:1;
+    return [50+50*r*Math.cos(angle),50+50*r*Math.sin(angle)];
+  });
+  const makeupStarClip='polygon('+makeupStarPoints.map(([x,y])=>x.toFixed(2)+'% '+y.toFixed(2)+'%').join(',')+')';
+  const makeupStarStyle={fill:'#ffd65a',ink:'#8c2634'};
+  function makeupDetail(label){return ['특별보강','공휴일보강','금요보강','보강진행합니다'].includes(String(label).replace(/\s/g,''))?'':label;}
   const dstr=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
   const asDate=s=>new Date(s+'T00:00:00');
   const validDate=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&!isNaN(asDate(s))&&dstr(asDate(s))===s;
@@ -32,7 +60,7 @@
   function itemsForDay(data, date, exams, share=false){
     let out=[];
     for(const [g,dates] of Object.entries(data.lessons)){const i=dates.indexOf(date);if(i>=0)out.push({kind:'lesson',group:g,label:groups[g].name+' '+(i+1)+'회'+(i===7?' · 납부일':''),color:groups[g].color,bg:groups[g].bg});}
-    for(const e of data.events){if(share&&e.type==='personal')continue;if(eventDates(e).includes(date)){const t=types[e.type];out.push({kind:'event',id:e.id,label:e.title,color:t.color,bg:t.bg,type:e.type});}}
+    for(const e of data.events){if(share&&e.type==='personal')continue;if(eventDates(e).includes(date)){const t=types[e.type];out.push({kind:'event',id:e.id,label:displayEventTitle(e,date),color:t.color,bg:t.bg,type:e.type});}}
     for(const e of exams)if(within(date,e.start,e.end))out.push({kind:'exam',id:e.id,label:e.school+' '+e.grade+'학년 '+e.examName,color:e.color||'#6d4980',bg:e.bg||'#f1e8f6',start:e.start,end:e.end});
     return out;
   }
@@ -47,7 +75,7 @@
       for(let i=0;i<days.length;i++){
         const d=days[i];if(!dates.has(d))continue;
         const col=i%7,has=n=>n>=0&&n<days.length&&dates.has(days[n]);
-        map.get(d).push({id:e.id,label:e.title,color:types.special.color,first:d===first,
+        map.get(d).push({id:e.id,label:e.title,color:types.special.color,labelColor:types.special.labelColor,first:d===first,
           edges:{top:!has(i-7),right:col===6||!has(i+1),bottom:!has(i+7),left:col===0||!has(i-1)}});
       }
     }
@@ -58,12 +86,20 @@
     return '<span class="ms-special-edge" aria-hidden="true" style="border-color:'+s.color+';border-width:'+width+'"></span>';
   }
   function specialLabelHtml(s,date){
-    return '<button class="ms-special-label" style="color:'+s.color+'" data-date="'+date+'" data-kind="event" data-id="'+esc(s.id)+'" onclick="MonthlySchedule.edit(this)" title="특강 일정 수정">'+esc(s.label)+'</button>';
+    return '<button class="ms-special-label" style="color:'+s.labelColor+'" data-date="'+date+'" data-kind="event" data-id="'+esc(s.id)+'" onclick="MonthlySchedule.edit(this)" title="특강 일정 수정">'+esc(s.label)+'</button>';
   }
   // Payment dates are derived from the sorted lesson schedule, never saved as
   // separate events. One footer per cell, even if both groups finish together.
   function isPaymentDate(data,date){return Object.values(data.lessons).some(dates=>dates.length===8&&dates[7]===date);}
   function calendarItemLabel(item){return item.kind==='lesson'?item.label.replace(/ · 납부일$/,''):item.label;}
+  function calendarItemHtml(i,date){
+    const attrs=' data-date="'+date+'" data-kind="'+i.kind+'" data-id="'+esc(i.group||i.id||'')+'" onclick="MonthlySchedule.edit(this)"';
+    if(i.type==='friday'){
+      const detail=makeupDetail(i.label);
+      return '<button class="ms-makeup-sticker"'+attrs+' title="'+esc(i.label)+'"><span class="ms-makeup-star" style="clip-path:'+makeupStarClip+';background:'+makeupStarStyle.fill+'"><span class="ms-makeup-star-text" style="color:'+makeupStarStyle.ink+'">보강<br>진행합니다</span></span>'+(detail?'<span class="ms-makeup-detail">'+esc(detail)+'</span>':'')+'</button>';
+    }
+    return '<button class="ms-chip" style="background:'+i.bg+';color:'+i.color+';border-color:'+i.color+'"'+attrs+'>'+esc(calendarItemLabel(i))+'</button>';
+  }
   function calendarDays(ym,data){
     let first=ym+'-01',last=plus(shift(ym,1)+'-01',-1);
     const lessons=Object.values(data.lessons).flat();
@@ -80,12 +116,12 @@
       lines.push(groups[g].name+' ('+dates.length+'/8회): '+(dates.map((d,i)=>d.slice(5).replace('-','/')+'('+['일','월','화','수','목','금','토'][asDate(d).getDay()]+')'+(i===7?' [납부일]':'')).join(', ')||'미정'));
     }
     const publicEvents=data.events.filter(e=>e.type!=='personal');
-    if(publicEvents.length){lines.push('','기타 일정:');for(const e of publicEvents)lines.push('• '+e.start+(e.end!==e.start?'~'+e.end:'')+' '+e.title+(e.weekdays?' (월~금)':''));}
+    if(publicEvents.length){lines.push('','기타 일정:');for(const e of publicEvents)lines.push('• '+e.start+(e.end!==e.start?'~'+e.end:'')+' '+displayEventTitle(e)+(e.weekdays?' (월~금)':''));}
     const covered=calendarDays(ym,data); const relevant=exams.filter(e=>e.start<=covered.at(-1)&&e.end>=covered[0]);
     if(relevant.length){lines.push('','학교 시험 일정:');for(const e of relevant)lines.push('• '+e.start+(e.end!==e.start?'~'+e.end:'')+' '+e.school+' '+e.grade+'학년 '+e.examName);}
     return lines.join('\n');
   }
-  const core={groups,types,generate,eventDates,normalize,itemsForDay,calendarDays,shareText,shift,validDate,firstDay,plus,specialOutlines,isPaymentDate,calendarItemLabel};
+  const core={groups,types,generate,eventDates,normalize,itemsForDay,calendarDays,shareText,shift,validDate,firstDay,plus,specialOutlines,isPaymentDate,calendarItemLabel,publicHolidayName,displayHolidayName,displayEventTitle};
   if(typeof module!=='undefined'&&module.exports){module.exports=core;return;}
   const esc=s=>escapeHtml(s), states=new Map();
   let active='', dialog=null;
@@ -136,7 +172,7 @@
     const outside=Object.values(data.lessons).flat().some(d=>d.slice(0,7)!==ym);
     const disabled=st.busy?'disabled':'';
     const examReady=loadedViewData.has('schoolExams');
-    return top+'<style>.ms-grid{display:grid;grid-template-columns:repeat(7,minmax(112px,1fr));gap:4px;min-width:815px;padding:3px;box-sizing:border-box}.ms-day{position:relative;display:flex;flex-direction:column;min-height:112px;border:1px solid #e5e2d9;border-radius:8px;background:#fff;padding:5px;min-width:0}.ms-payment{margin-top:auto;padding:5px 0 1px;color:#b4232e;font-size:11px;font-weight:700;text-align:center;line-height:1.35}.ms-special-edge{position:absolute;inset:-3px;border:0 solid;box-sizing:border-box;pointer-events:none;z-index:1}.ms-special-label{display:block;border:0;background:transparent;padding:3px 2px;margin-top:3px;font:inherit;font-size:11px;font-weight:700;text-align:left;overflow-wrap:anywhere;width:100%;cursor:pointer}.ms-special-label:hover,.ms-special-label:focus-visible{text-decoration:underline}.ms-chip{display:block;font-size:11px;text-align:left;line-height:1.3;border:0;border-radius:5px;border-left:3px solid;margin-top:3px;padding:4px 5px;width:100%;overflow-wrap:anywhere;cursor:pointer;font-family:inherit}.ms-add{border:0;background:transparent;font-size:15px;cursor:pointer;color:#755e2a}.ms-head{text-align:center;font-weight:700;color:#57574c;font-size:12px;padding:4px}</style><div class="card"><h3 style="margin-top:0">정규수업 8회 자동 생성</h3><div style="display:flex;flex-wrap:wrap;gap:12px">'+Object.entries(groups).map(([g,opt])=>'<div style="flex:1;min-width:225px;padding:10px;border:1px solid #e4e1d7;border-radius:9px"><b style="color:'+opt.color+'">'+opt.name+'</b> <span class="badge gray">'+data.lessons[g].length+'/8회</span><div class="row" style="gap:6px;flex-wrap:wrap;margin-top:7px"><input type="date" id="ms-start-'+g+'" value="'+(data.lessons[g][0]||firstDay(ym,g))+'" min="'+ym+'-01" max="'+plus(shift(ym,1)+'-01',-1)+'"><button class="btn sm gold" '+disabled+' onclick="MonthlySchedule.gen(\''+g+'\')">8회 생성</button></div><div class="muted" style="margin-top:7px;font-size:11px">'+(data.lessons[g][7]?'8회차 납부일: '+fmtDate(data.lessons[g][7]):'8회차 확정 시 납부일 자동 표시')+'</div></div>').join('')+'</div><div class="muted" style="font-size:11px;margin-top:8px">등록된 휴무일은 자동 생성에서 제외합니다. 기존 수업은 날짜 칸에서 직접 이동하거나 삭제할 수 있습니다.</div>'+ (missing.length?'<p style="color:#90622a;font-size:12px">미확정: '+missing.join(' · ')+'</p>':'')+(conflicts.length?'<p style="color:#a73238;font-size:12px">휴무와 겹침: '+conflicts.map(esc).join(', ')+' — 수업일을 이동하세요.</p>':'')+(outside?'<p style="color:#90622a;font-size:12px">다른 달에 걸친 수업일은 달력 끝까지 이어 표시합니다.</p>':'')+'</div><div class="card"><div class="row between" style="flex-wrap:wrap;gap:8px"><h3 style="margin:0">'+title+'</h3><div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn sm outline" '+disabled+' onclick="MonthlySchedule.day(\''+ym+'-01\')">+ 일정 추가</button><button class="btn sm outline" onclick="openExamDialog(\''+ym+'-01\')">+ 학교 시험</button><button class="btn sm gold" '+disabled+' onclick="MonthlySchedule.copy()">안내문 복사</button><button class="btn sm gold" '+disabled+' onclick="MonthlySchedule.image()">캘린더 이미지 저장</button></div></div><div style="display:flex;flex-wrap:wrap;gap:8px;font-size:11px;margin:10px 0">'+[...Object.values(groups),...Object.values(types),{name:'학교 시험',color:'#6d4980',bg:'#f1e8f6'}].map(t=>'<span style="padding:3px 6px;'+(t===types.special?'border:2px solid '+t.color+';background:transparent':'border-left:3px solid '+t.color+';background:'+t.bg)+'">'+t.name+'</span>').join('')+'</div>'+(!examReady?'<div class="muted">학교 시험 일정 불러오는 중…</div>':'')+'<div style="overflow-x:auto;"><div class="ms-grid">'+['일','월','화','수','목','금','토'].map(x=>'<div class="ms-head">'+x+'</div>').join('')+days.map(date=>'<div class="ms-day" style="'+(date.slice(0,7)!==ym?'background:#f6f5f1;':'')+'"><div class="row between"><b style="font-size:12px;color:'+([0,6].includes(asDate(date).getDay())?'#a34c42':'#555')+'">'+(date.slice(0,7)!==ym?Number(date.slice(5,7))+'/':'')+Number(date.slice(8))+'</b><button class="ms-add" title="일정 추가" onclick="MonthlySchedule.day(\''+date+'\')">+</button></div>'+outlines.get(date).map(s=>specialEdgeHtml(s)+(s.first?specialLabelHtml(s,date):'')).join('')+itemsForDay(data,date,exams).filter(i=>i.type!=='special').map(i=>'<button class="ms-chip" style="background:'+i.bg+';color:'+i.color+';border-color:'+i.color+'" data-date="'+date+'" data-kind="'+i.kind+'" data-id="'+esc(i.group||i.id||'')+'" onclick="MonthlySchedule.edit(this)">'+esc(calendarItemLabel(i))+'</button>').join('')+(isPaymentDate(data,date)?'<div class="ms-payment">수강료 납부일</div>':'')+'</div>').join('')+'</div></div><p class="muted" style="font-size:11px;margin-top:8px">공유 이미지와 안내문에는 개별 일정이 포함되지 않습니다. 학부모에게 직접 전송해 주세요.</p></div>';
+    return top+'<style>.ms-grid{display:grid;grid-template-columns:repeat(7,minmax(112px,1fr));gap:4px;min-width:815px;padding:3px;box-sizing:border-box}.ms-day{position:relative;display:flex;flex-direction:column;min-height:112px;border:1px solid #e5e2d9;border-radius:8px;background:#fff;padding:5px;min-width:0}.ms-payment{margin-top:auto;padding:5px 0 1px;color:#b4232e;font-size:11px;font-weight:700;text-align:center;line-height:1.35}.ms-special-edge{position:absolute;inset:-3px;border:0 solid;box-sizing:border-box;pointer-events:none;z-index:1}.ms-special-label{display:block;border:0;background:transparent;padding:3px 2px;margin-top:3px;font:inherit;font-size:11px;font-weight:700;text-align:left;overflow-wrap:anywhere;width:100%;cursor:pointer}.ms-special-label:hover,.ms-special-label:focus-visible{text-decoration:underline}.ms-chip{display:block;font-size:11px;text-align:left;line-height:1.3;border:0;border-radius:5px;border-left:3px solid;margin-top:3px;padding:4px 5px;width:100%;overflow-wrap:anywhere;cursor:pointer;font-family:inherit}.ms-makeup-sticker{display:flex;flex-direction:column;align-items:center;align-self:center;border:0;background:transparent;cursor:pointer;width:100%;max-width:145px;padding:2px 0;margin-top:3px;font-family:inherit}.ms-makeup-star{position:relative;width:100%;height:72px;display:flex;align-items:center;justify-content:center;text-align:center}.ms-makeup-star-text{font-size:12px;font-weight:800;line-height:1.3}.ms-makeup-detail{font-size:11px;color:#8c2634;text-align:center;overflow-wrap:anywhere;line-height:1.3}.ms-holiday-name{font-size:10px;font-weight:700;line-height:1.2;overflow-wrap:anywhere}.ms-add{flex-shrink:0;border:0;background:transparent;font-size:15px;cursor:pointer;color:#755e2a}.ms-head{text-align:center;font-weight:700;color:#57574c;font-size:12px;padding:4px}</style><div class="card"><h3 style="margin-top:0">정규수업 8회 자동 생성</h3><div style="display:flex;flex-wrap:wrap;gap:12px">'+Object.entries(groups).map(([g,opt])=>'<div style="flex:1;min-width:225px;padding:10px;border:1px solid #e4e1d7;border-radius:9px"><b style="color:'+opt.color+'">'+opt.name+'</b> <span class="badge gray">'+data.lessons[g].length+'/8회</span><div class="row" style="gap:6px;flex-wrap:wrap;margin-top:7px"><input type="date" id="ms-start-'+g+'" value="'+(data.lessons[g][0]||firstDay(ym,g))+'" min="'+ym+'-01" max="'+plus(shift(ym,1)+'-01',-1)+'"><button class="btn sm gold" '+disabled+' onclick="MonthlySchedule.gen(\''+g+'\')">8회 생성</button></div><div class="muted" style="margin-top:7px;font-size:11px">'+(data.lessons[g][7]?'8회차 납부일: '+fmtDate(data.lessons[g][7]):'8회차 확정 시 납부일 자동 표시')+'</div></div>').join('')+'</div><div class="muted" style="font-size:11px;margin-top:8px">등록된 학원 휴무일만 자동 생성에서 제외합니다. 공휴일은 안내용이며 수업은 그대로 유지됩니다.</div>'+ (missing.length?'<p style="color:#90622a;font-size:12px">미확정: '+missing.join(' · ')+'</p>':'')+(conflicts.length?'<p style="color:#a73238;font-size:12px">휴무와 겹침: '+conflicts.map(esc).join(', ')+' — 수업일을 이동하세요.</p>':'')+(outside?'<p style="color:#90622a;font-size:12px">다른 달에 걸친 수업일은 달력 끝까지 이어 표시합니다.</p>':'')+'</div><div class="card"><div class="row between" style="flex-wrap:wrap;gap:8px"><h3 style="margin:0">'+title+'</h3><div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn sm outline" '+disabled+' onclick="MonthlySchedule.day(\''+ym+'-01\')">+ 일정 추가</button><button class="btn sm outline" onclick="openExamDialog(\''+ym+'-01\')">+ 학교 시험</button><button class="btn sm gold" '+disabled+' onclick="MonthlySchedule.copy()">안내문 복사</button><button class="btn sm gold" '+disabled+' onclick="MonthlySchedule.image()">캘린더 이미지 저장</button></div></div><div style="display:flex;flex-wrap:wrap;gap:8px;font-size:11px;margin:10px 0">'+[...Object.values(groups),...Object.values(types),{name:'학교 시험',color:'#6d4980',bg:'#f1e8f6'},{name:'공휴일(날짜)',color:'#b4232e',bg:'#fff'}].map(t=>'<span style="padding:3px 6px;'+(t===types.special?'border:2px solid '+t.color+';background:transparent':t===types.friday?'background:'+makeupStarStyle.fill+';color:'+makeupStarStyle.ink:'border-left:3px solid '+t.color+';background:'+t.bg)+'">'+t.name+'</span>').join('')+'</div>'+(!examReady?'<div class="muted">학교 시험 일정 불러오는 중…</div>':'')+'<div style="overflow-x:auto;"><div class="ms-grid">'+['일','월','화','수','목','금','토'].map(x=>'<div class="ms-head">'+x+'</div>').join('')+days.map(date=>'<div class="ms-day" style="'+(date.slice(0,7)!==ym?'background:#f6f5f1;':'')+'"><div class="row between"><b class="ms-date" style="font-size:12px;color:'+(publicHolidayName(date)?'#b4232e':([0,6].includes(asDate(date).getDay())?'#a34c42':'#555'))+'">'+(date.slice(0,7)!==ym?Number(date.slice(5,7))+'/':'')+Number(date.slice(8))+(publicHolidayName(date)?' <span class="ms-holiday-name" title="'+esc(publicHolidayName(date))+'">'+esc(displayHolidayName(date))+'</span>':'')+'</b><button class="ms-add" title="일정 추가" onclick="MonthlySchedule.day(\''+date+'\')">+</button></div>'+outlines.get(date).map(s=>specialEdgeHtml(s)+(s.first?specialLabelHtml(s,date):'')).join('')+itemsForDay(data,date,exams).filter(i=>i.type!=='special').map(i=>calendarItemHtml(i,date)).join('')+(isPaymentDate(data,date)?'<div class="ms-payment">수강료 납부일</div>':'')+'</div>').join('')+'</div></div><p class="muted" style="font-size:11px;margin-top:8px">공유 이미지와 안내문에는 개별 일정이 포함되지 않습니다. 학부모에게 직접 전송해 주세요.</p></div>';
   }
   function close(){dialog?.remove();dialog=null;}
   function modal(title,body){
@@ -152,7 +188,7 @@
     if(await commit(n=>{const a=n.lessons[g].filter(x=>x!==old);if(a.includes(d))throw Error('같은 반의 수업일이 이미 있어요.');if(a.length>=8)throw Error('8회차가 모두 있습니다. 기존 수업일을 이동하거나 삭제해주세요.');n.lessons[g]=[...a,d].sort();}))close();
   }
   async function deleteLesson(g,date){if(confirm('이 날짜의 수업 표시를 삭제할까요? 실제 출석·숙제 기록은 유지됩니다.')&&await commit(n=>{n.lessons[g]=n.lessons[g].filter(d=>d!==date);}))close();}
-  function day(date){modal('일정 추가 · '+date,'<div style="display:grid;gap:8px"><button class="btn outline" onclick="MonthlySchedule.lesson(\'mon-wed\',null,\''+date+'\')">월수반 수업</button><button class="btn outline" onclick="MonthlySchedule.lesson(\'tue-thu\',null,\''+date+'\')">화목반 수업</button><button class="btn gold" onclick="MonthlySchedule.event(\''+date+'\')">보강 · 휴무 · 특강 · 기타</button><button class="btn outline" onclick="MonthlySchedule.close();openExamDialog(\''+date+'\')">학교 시험</button></div>');}
+  function day(date){modal('일정 추가 · '+date,'<div style="display:grid;gap:8px"><button class="btn outline" onclick="MonthlySchedule.lesson(\'mon-wed\',null,\''+date+'\')">월수반 수업</button><button class="btn outline" onclick="MonthlySchedule.lesson(\'tue-thu\',null,\''+date+'\')">화목반 수업</button><button class="btn gold" onclick="MonthlySchedule.event(\''+date+'\')">특별 보강 · 학원 휴무 · 특강 · 기타</button><button class="btn outline" onclick="MonthlySchedule.close();openExamDialog(\''+date+'\')">학교 시험</button></div>');}
   function event(date,id){
     const e=current()?.data.events.find(x=>x.id===id);
     modal(e?'일정 수정':'일정 추가','<div style="display:grid;gap:8px"><select id="ms-type" onchange="MonthlySchedule.eventType()">'+Object.entries(types).map(([k,t])=>'<option value="'+k+'" '+(e?.type===k?'selected':'')+'>'+t.name+'</option>').join('')+'</select><input id="ms-title" maxlength="150" placeholder="일정 이름 (비워두면 종류 이름)" value="'+esc(e?.title||'')+'"><label>시작일 <input type="date" id="ms-event-start" value="'+(e?.start||date)+'"></label><label>종료일 <input type="date" id="ms-event-end" value="'+(e?.end||date)+'"></label><label id="ms-weekdays" style="display:'+(e?.type==='special'?'block':'none')+'"><input type="checkbox" id="ms-event-weekdays" '+(e?.weekdays?'checked':'')+'> 월~금만 표시</label><div class="row" style="gap:8px"><button class="btn gold" data-id="'+esc(id||'')+'" onclick="MonthlySchedule.saveEvent(this.dataset.id)">저장</button>'+(e?'<button class="btn danger" data-id="'+esc(id)+'" onclick="MonthlySchedule.deleteEvent(this.dataset.id)">삭제</button>':'')+'</div></div>');
@@ -175,21 +211,32 @@
   }
   async function copy(){if(!readyToShare())return;const value=shareText(active,current().data,getExams());try{await navigator.clipboard.writeText(value);alert('안내문을 복사했어요.');}catch(e){modal('안내문 복사','<textarea readonly style="width:100%;height:220px" onclick="this.select()">'+esc(value)+'</textarea>');}}
   function wrapped(ctx,t,max){let lines=[],line='';for(const ch of String(t)){if(line&&ctx.measureText(line+ch).width>max){lines.push(line);line=ch;}else line+=ch;}if(line)lines.push(line);return lines;}
+  function drawMakeupSticker(ctx,x,y,cw,entry){
+    const w=Math.min(cw-12,172),h=90,left=x+(cw-w)/2;
+    ctx.beginPath();makeupStarPoints.forEach(([px,py],i)=>{const xx=left+w*px/100,yy=y+h*py/100;if(i===0)ctx.moveTo(xx,yy);else ctx.lineTo(xx,yy);});ctx.closePath();
+    ctx.fillStyle=makeupStarStyle.fill;ctx.fill();
+    ctx.fillStyle=makeupStarStyle.ink;ctx.font='bold 21px sans-serif';ctx.textAlign='center';
+    ctx.fillText('보강',x+cw/2,y+40);ctx.fillText('진행합니다',x+cw/2,y+64);
+    ctx.font='bold 19px sans-serif';entry.lines.forEach((line,j)=>ctx.fillText(line,x+cw/2,y+90+23+j*29,cw-12));
+    ctx.textAlign='start';return 94+entry.lines.length*29+5;
+  }
   function image(){
     if(!readyToShare())return;
     const ym=active,data=current().data,exams=getExams(),days=calendarDays(ym,data), width=1400,pad=35,cw=(width-pad*2)/7,can=document.createElement('canvas');can.width=width;
     let ctx=can.getContext('2d');ctx.font='23px sans-serif';
     const outlines=specialOutlines(data,days);
-    const entries=days.map(d=>[...outlines.get(d).filter(s=>s.first).map(s=>({...s,type:'special'})),...itemsForDay(data,d,exams,true).filter(i=>i.type!=='special')].map(i=>{ctx.font=i.type==='special'?'bold 23px sans-serif':'23px sans-serif';return {...i,lines:wrapped(ctx,calendarItemLabel(i),cw-26)};}));
-    const heights=[];for(let i=0;i<days.length;i+=7)heights.push(Math.max(150,...entries.slice(i,i+7).map((l,j)=>48+l.reduce((n,e)=>n+e.lines.length*29+10,0)+(isPaymentDate(data,days[i+j])?34:0))));
+    const entries=days.map(d=>[...outlines.get(d).filter(s=>s.first).map(s=>({...s,color:s.labelColor,type:'special'})),...itemsForDay(data,d,exams,true).filter(i=>i.type!=='special')].map(i=>{ctx.font=i.type==='special'||i.type==='friday'?'bold 23px sans-serif':'23px sans-serif';return {...i,lines:wrapped(ctx,i.type==='friday'?makeupDetail(i.label):calendarItemLabel(i),cw-26)};}));
+    const heights=[];for(let i=0;i<days.length;i+=7)heights.push(Math.max(150,...entries.slice(i,i+7).map((l,j)=>48+l.reduce((n,e)=>n+e.lines.length*29+10+(e.type==='friday'?94:0),0)+(isPaymentDate(data,days[i+j])?34:0))));
     can.height=174+heights.reduce((a,b)=>a+b,0)+75;ctx=can.getContext('2d');ctx.fillStyle='#f9f6ed';ctx.fillRect(0,0,can.width,can.height);
     ctx.fillStyle='#214934';ctx.font='bold 38px sans-serif';ctx.fillText(ym.replace('-','년 ')+'월 M&m 수업일정',pad,60);
     ctx.font='22px sans-serif';ctx.fillStyle='#776a49';ctx.fillText('성적을 넘어 성장하다  |  8회차 수강료 납부일',pad,99);
     ctx.font='bold 23px sans-serif';['일','월','화','수','목','금','토'].forEach((v,i)=>{ctx.fillStyle=i===0||i===6?'#a43c3c':'#345842';ctx.fillText(v,pad+i*cw+cw/2-12,150);});
     let y=170;
     for(let week=0;week<heights.length;week++){const h=heights[week];
-      for(let col=0;col<7;col++){let idx=week*7+col,d=days[idx];if(!d)continue;let x=pad+col*cw;ctx.fillStyle=d.slice(0,7)===ym?'#fff':'#eeece6';ctx.fillRect(x,y,cw-3,h-3);ctx.fillStyle=col===0||col===6?'#a43c3c':'#365542';ctx.font='bold 25px sans-serif';ctx.fillText((d.slice(0,7)!==ym?Number(d.slice(5,7))+'/':'')+Number(d.slice(8)),x+10,y+32);
-        let py=y+43;for(const e of entries[idx]){const ht=e.lines.length*29+5;if(e.type!=='special'){ctx.fillStyle=e.bg;ctx.fillRect(x+5,py,cw-13,ht);ctx.fillStyle=e.color;ctx.fillRect(x+5,py,4,ht);}ctx.fillStyle=e.color;ctx.font=e.type==='special'?'bold 23px sans-serif':'23px sans-serif';e.lines.forEach((s,j)=>ctx.fillText(s,x+13,py+24+j*29));py+=ht+5;}
+      for(let col=0;col<7;col++){let idx=week*7+col,d=days[idx];if(!d)continue;let x=pad+col*cw;ctx.fillStyle=d.slice(0,7)===ym?'#fff':'#eeece6';ctx.fillRect(x,y,cw-3,h-3);ctx.fillStyle=publicHolidayName(d)?'#b4232e':(col===0||col===6?'#a43c3c':'#365542');ctx.font='bold 25px sans-serif';
+        const dateLabel=(d.slice(0,7)!==ym?Number(d.slice(5,7))+'/':'')+Number(d.slice(8));ctx.fillText(dateLabel,x+10,y+32);
+        if(publicHolidayName(d)){const offset=ctx.measureText(dateLabel).width+9;ctx.font='bold 18px sans-serif';ctx.fillText(displayHolidayName(d),x+10+offset,y+32,cw-20-offset);}
+        let py=y+43;for(const e of entries[idx]){if(e.type==='friday'){py+=drawMakeupSticker(ctx,x,py,cw,e);continue;}const ht=e.lines.length*29+5;if(e.type!=='special'){ctx.fillStyle=e.bg;ctx.fillRect(x+5,py,cw-13,ht);ctx.fillStyle=e.color;ctx.fillRect(x+5,py,4,ht);}ctx.fillStyle=e.color;ctx.font=e.type==='special'||e.type==='friday'?'bold 23px sans-serif':'23px sans-serif';e.lines.forEach((s,j)=>ctx.fillText(s,x+13,py+24+j*29));py+=ht+5;}
         if(isPaymentDate(data,d)){ctx.fillStyle='#b4232e';ctx.font='bold 23px sans-serif';ctx.textAlign='center';ctx.fillText('수강료 납부일',x+cw/2,y+h-13);ctx.textAlign='start';}
       }y+=h;
     }
@@ -212,9 +259,10 @@
         }
       }edgeY+=h;
     }
-    ctx.fillStyle='#365542';ctx.font='22px sans-serif';ctx.fillText('월수반 · 화목반 / 금요보강 / 휴무 / 특강 / 학교 시험',pad,y+40);
+    ctx.fillStyle='#365542';ctx.font='22px sans-serif';ctx.fillText('월수반 · 화목반 / 특별 보강 / 학원 휴무 / 특강 / 학교 시험 / 공휴일',pad,y+40);
     can.toBlob(blob=>{if(!blob){alert('이미지를 만들지 못했어요.');return;}const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='Mnm_'+ym+'_수업일정.png';document.body.appendChild(a);a.click();a.remove();modal('공유용 캘린더 이미지','<img alt="수업일정 이미지" style="width:100%;height:auto" src="'+url+'"><p class="muted">다운로드가 시작됩니다. 태블릿에서는 이미지를 길게 눌러 저장할 수도 있습니다.</p><a class="btn gold" href="'+url+'" download="Mnm_'+ym+'_수업일정.png">이미지 다시 저장</a>');setTimeout(()=>URL.revokeObjectURL(url),300000);},'image/png');
   }
   root.MonthlySchedule={render:renderPage,setMonth,shift,move:n=>setMonth(shift(active,n)),reload:()=>{load(active,true);render();},gen,day,edit,lesson,saveLesson,deleteLesson,event,saveEvent,deleteEvent,eventType:()=>{document.getElementById('ms-weekdays').style.display=document.getElementById('ms-type').value==='special'?'block':'none';},copy,image,close,reset:()=>{states.clear();close();active='';}};
 })(typeof window==='undefined'?globalThis:window);
+
 

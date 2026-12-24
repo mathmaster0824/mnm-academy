@@ -6,13 +6,21 @@ const {chromium}=require('playwright');
 const core=require('../monthly-schedule.js');
 const make=(ym,start,end,name,lessons={})=>core.normalize({lessons,events:[
   {id:'special',type:'special',title:name,start,end,weekdays:true},
-  ...(ym==='2027-01'?[{id:'private',type:'personal',title:'개별 일정',start:'2027-01-07',end:'2027-01-07'}]:[])
+  ...(ym==='2027-01'?[{id:'private',type:'personal',title:'개별 일정',start:'2027-01-07',end:'2027-01-07'},{id:'makeup',type:'friday',title:'금요보강',start:'2027-01-01',end:'2027-01-01'}]:[])
 ]});
 const jan=make('2027-01','2027-01-06','2027-01-29','1월 특강',{
   'mon-wed':core.generate('2027-01','mon-wed','2027-01-04'),
   'tue-thu':core.generate('2027-01','tue-thu','2027-01-05')
 });
 const feb=make('2027-02','2027-02-10','2027-02-26','2월 특강');
+assert.equal(core.publicHolidayName('2027-01-01'),'신정');
+assert.equal(core.publicHolidayName('2027-02-09'),'대체공휴일(설날)');
+assert.equal(core.publicHolidayName('2027-07-19'),'대체공휴일(제헌절)');
+assert.equal(core.publicHolidayName('2027-12-27'),'대체공휴일(성탄절)');
+assert.equal(core.generate('2027-03','mon-wed','2027-03-01')[0],'2027-03-01','public holiday does not cancel a lesson');
+assert.equal(jan.events.find(e=>e.id==='makeup').title,'금요보강','existing saved title preserved');
+assert.match(core.shareText('2027-01',jan,[]),/2027-01-01 공휴일 보강/);
+assert.equal(core.displayEventTitle({type:'friday',title:'오후 보강'},'2027-01-01'),'오후 보강');
 (async()=>{
   const browser=await chromium.launch({args:['--no-sandbox']});
   try{
@@ -39,6 +47,18 @@ const feb=make('2027-02','2027-02-10','2027-02-26','2월 특강');
     assert.equal(await page.locator('.ms-chip[data-id="private"]').count(),1);
     const cell=date=>page.locator('.ms-day').filter({has:page.locator('button.ms-add[onclick*="'+date+'"]')});
     assert.equal(await cell('2027-01-09').locator('.ms-special-edge').count(),0);
+    assert.equal(await cell('2027-01-01').locator('.ms-date').innerText(),'1 신정');
+    assert.equal(await cell('2027-01-01').locator('.ms-date').evaluate(el=>getComputedStyle(el).color),'rgb(180, 35, 46)');
+    assert.equal(await page.locator('.ms-makeup-sticker').count(),1);
+    assert.match(await cell('2027-01-01').locator('.ms-makeup-sticker').innerText(),/보강\s*진행합니다/);
+    assert.equal(await cell('2027-01-08').locator('.ms-makeup-sticker').count(),0);
+    assert.match(await cell('2027-01-01').locator('.ms-makeup-star').evaluate(el=>getComputedStyle(el).clipPath),/^polygon\(/);
+    assert.equal(await cell('2027-01-01').locator('.ms-makeup-star').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(255, 214, 90)');
+    assert.equal(await page.locator('.ms-special-edge').first().evaluate(el=>getComputedStyle(el).borderTopColor),'rgb(213, 160, 0)');
+    await cell('2027-01-01').locator('.ms-makeup-sticker').click();
+    assert.equal(await page.locator('#ms-event-start').inputValue(),'2027-01-01');
+    assert.equal(await page.locator('#ms-title').inputValue(),'금요보강');
+    await page.evaluate(()=>MonthlySchedule.close());
     const borders=el=>{const s=getComputedStyle(el);return [s.borderTopWidth,s.borderRightWidth,s.borderBottomWidth,s.borderLeftWidth];};
     assert.deepEqual(await cell('2027-01-06').locator('.ms-special-edge').evaluate(borders),['2px','0px','0px','2px']);
     assert.deepEqual(await cell('2027-01-13').locator('.ms-special-edge').evaluate(borders),['0px','0px','0px','0px']);
@@ -65,12 +85,13 @@ const feb=make('2027-02','2027-02-10','2027-02-26','2월 특강');
     const colors=await png.evaluate(async img=>{
       await img.decode();const c=document.createElement('canvas');c.width=img.naturalWidth;c.height=img.naturalHeight;
       const ctx=c.getContext('2d');ctx.drawImage(img,0,0);const a=ctx.getImageData(0,0,c.width,c.height).data;
-      let purple=0,red=0;for(let i=0;i<a.length;i+=4){
-        if(a[i]===119&&a[i+1]===81&&a[i+2]===173)purple++;
+      let yellow=0,star=0,red=0;for(let i=0;i<a.length;i+=4){
+        if(a[i]===213&&a[i+1]===160&&a[i+2]===0)yellow++;
+        if(a[i]===255&&a[i+1]===214&&a[i+2]===90)star++;
         if(a[i]===180&&a[i+1]===35&&a[i+2]===46)red++;
-      }return {purple,red,width:c.width};
+      }return {yellow,star,red,width:c.width};
     });
-    assert.equal(colors.width,1400);assert.ok(colors.purple>100,'PNG purple outline');assert.ok(colors.red>100,'PNG red tuition text');
+    assert.equal(colors.width,1400);assert.ok(colors.yellow>100,'PNG rich yellow outline');assert.ok(colors.star>100,'PNG star makeup sticker');assert.ok(colors.red>100,'PNG red tuition text');
     await page.evaluate(()=>MonthlySchedule.close());
     await page.setViewportSize({width:390,height:844});
     assert.equal(await page.locator('.ms-special-label').count(),1);
@@ -79,7 +100,10 @@ const feb=make('2027-02','2027-02-10','2027-02-26','2월 특강');
     await page.getByRole('button',{name:'2월 특강',exact:true}).waitFor();
     assert.equal(await page.locator('.ms-special-edge').count(),13);
     assert.equal(await page.locator('.ms-payment').count(),0);
+    assert.equal(await cell('2027-02-09').locator('.ms-holiday-name').innerText(),'대체공휴일');
+    assert.equal(await page.locator('.ms-makeup-sticker').count(),0);
     assert.deepEqual(errors,[]);
-    console.log('MONTHLY SCHEDULE ✔ Jan/Feb outlines, weekends, existing lesson and private events, red payment footer, editing, PNG colors, mobile scrolling');
+    console.log('MONTHLY SCHEDULE ✔ Jan/Feb golden outlines, public holidays, unique makeup star and edit, existing lessons and private events, red payment footer, PNG colors, mobile scrolling');
   }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1});
+
