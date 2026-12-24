@@ -12757,6 +12757,7 @@ function renderProblemRepository(){
   const f=problemStore.filter, rows=problemFilteredItems(), selected=problemStore.selected.size;
   const grades=['초4','초5','초6','중1','중2','중3','고1','고2','고3'];
   return `<h1 class="page-title">🧩 문제저장소</h1><p class="page-sub">문제는 로그인 때 불러오지 않습니다. 검색 조건이 있으면 서버 인덱스로 후보를 좁힌 뒤 60개 단위로 조회합니다.</p><div class="tabs2"><span class="badge gray">검수 승인된 문제 DB</span><button onclick="goto('problemWorkshop')">🛠️ 문제공작소 열기</button></div>
+  ${typeof renderProblemBundleImport==='function'?renderProblemBundleImport():''}
   <div class="card" style="margin-bottom:12px;"><div class="row" style="gap:8px;flex-wrap:wrap;align-items:end;">
     <label style="flex:2;min-width:180px;font-size:11px;">검색<input value="${escapeHtml(f.q)}" oninput="setProblemFilter('q',this.value)" placeholder="문제·교재·출처 검색" style="width:100%;margin-top:4px;"></label>
     <label style="min-width:105px;font-size:11px;">학년<select onchange="setProblemFilter('grade',this.value)" style="width:100%;margin-top:4px;"><option value="">전체</option>${grades.map(x=>`<option ${f.grade===x?'selected':''}>${x}</option>`).join('')}</select></label>
@@ -13804,6 +13805,7 @@ function renderMonthlyReports(){
 /* ---------------- INIT ---------------- */
 initFirebase();
 </script>
+<script src="problem-bundle-import.js?v=20261224"></script>
 <script src="pdf-background-import.js?v=20261215-feedback"></script>
 <script src="book-tracker-areas.js?v=20261210-grade3"></script>
 <script src="book-tracker-print.js?v=20261207-queue"></script>
