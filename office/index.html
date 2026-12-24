@@ -47,7 +47,7 @@ async function token(){const u=fauth.currentUser;if(!u)throw new Error('로그�
 let storage=null;function makeStore(){return MnmOfficeStorage.makeStorage({api:API,token,pageCount:async data=>{const p=await loadPdfJs();const d=await p.getDocument({data:data.slice(),verbosity:0}).promise;const n=d.numPages;await d.destroy();return n}})}
 const hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
 let pdfjs=null;async function loadPdfJs(){if(pdfjs)return pdfjs;const m=await import('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.min.mjs');m.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.worker.min.mjs';return pdfjs=m}
-let office=null,engine=null,view={tab:'desk',chat:[{me:0,t:'원장님, PDF 교재를 여기에 끌어다 놓거나 [파일 선택]으로 여러 권을 한꺼번에 첨부하세요. 중복·스캔·검수 대상은 제가 나눠서 처리하고, 결과는 이 화면에 보고합니다.'}],busy:new Set(),prog:{},data:null,resume:null,msg:''};
+let office=null,engine=null,view={tab:'desk',chat:[{me:0,t:'원장님, 교재 원본을 먼저 등록하려면 [수학훈련소 교재 PDF 등록]을 이용하세요. 여러 파일을 한꺼번에 접수하며, 판본이나 역할이 불확실한 것만 확인합니다. 문항 분석은 별도 단계입니다.'}],busy:new Set(),prog:{},data:null,resume:null,msg:''};
 const files=new Map(); // 이번 접속에서 첨부한 원본(jobId → file)
 async function ensureOffice(){if(office)return office;const p=await loadPdfJs();
   engine=MnmOfficeEngine.makeEngine({pdfjs:p,canvasFor:()=>(w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;return c},toBlob:c=>new Promise(r=>c.toBlob(r,'image/jpeg',0.85)),sha256:async b=>hex(await crypto.subtle.digest('SHA-256',b))});
@@ -75,7 +75,7 @@ async function secretary(text){
   view.chat.push({me:1,t:text});const t=text.replace(/\s/g,'');await ensureOffice();
   if(/현황|상황|보고|진행/.test(t)){const r=await office.report(),b=r.by,n=k=>b[k]||0;view.chat.push({me:0,t:'현황: 등록 완료 '+n('done')+' · 처리 중 '+(n('queued')+n('uploading')+n('analyzing')+n('registering'))+' · 중복 제외 '+n('duplicate')+' · 검수함 '+n('review')+' · 스캔 대기 '+n('scan')+' · 오류 '+n('error')+'. 유료 AI 호출 '+r.aiCalls+'회.'})}
   else if(/홍보|글|카드뉴스|초안|인스타|블로그|맘카페/.test(t)){const h=await office.createHandoff({title:text.slice(0,40),brief:text,kind:'홍보마케팅'});view.chat.push({me:0,t:'생각이 필요한 업무라 Claude/Duet에 넘길 인계서를 만들었습니다. [인계] 탭에서 복사해 붙여넣고, 결과를 받으면 같은 곳에 붙여 주세요.'});view.tab='handoff'}
-  else view.chat.push({me:0,t:'교재 PDF는 첨부만 하시면 됩니다. "현황"이라고 물으시면 보고드리고, 글·홍보 같은 업무는 인계서를 만들어 드립니다.'});
+  else view.chat.push({me:0,t:'교재 원본 등록은 [수학훈련소 교재 PDF 등록]에서 진행해 주세요. 현재 사무실의 현황 보고는 별도 문항 추출 업무 기준입니다.'});
   await refresh()}
 const STATE=MnmOffice.STATE,stClass=s=>s==='done'?'ok':s==='error'?'bad':['review','scan','duplicate'].includes(s)?'warn':'';
 function jobHtml(j){const p=view.prog[j.id],pr=j.progress||{},pct=pr.total?Math.round(100*(pr.done||0)/pr.total):0,running=view.busy.has(j.id),canResume=MnmOffice.RUNNING.includes(j.state)&&!running;
@@ -95,7 +95,8 @@ function render(){const app=$('#app');if(!fauth.currentUser||fauth.currentUser.u
   if(view.tab==='desk'){
     body=deskHtml()+(view.resume?'<div class="card"><b>이어서 실행할 작업 '+view.resume.length+'개가 있습니다.</b> <span class="m">3초 뒤 자동으로 이어서 처리합니다.</span> <button class="btn" data-act="cancelresume">자동 이어하기 취소</button></div>':'')
     +'<div class="card"><h3>총괄 비서</h3><div id="chat">'+view.chat.slice(-8).map(c=>'<div class="say'+(c.me?' me':'')+'">'+esc(c.t)+'</div>').join('')+'</div>'
-    +'<div class="drop" id="drop" style="margin-top:8px"><b>교재 PDF를 여기에 끌어다 놓기</b><div class="m">여러 권을 한꺼번에 · 파일 이름은 상관없습니다</div><input type="file" id="pick" accept="application/pdf,.pdf" multiple hidden><button class="btn pri" id="pickbtn" style="margin-top:8px">파일 선택</button></div>'
+    +'<div class="drop" style="margin-top:8px"><b>교재 원본 등록 (우선 업무)</b><div class="m">수학훈련소 교재 서재에 직접 저장 · 여러 PDF · 중복 검사 · 실패 재시도 · 유료 AI 없음</div><a class="btn pri" id="canonical-intake" href="../?intake=pdf" style="display:inline-block;margin-top:8px;text-decoration:none">수학훈련소 교재 PDF 등록</a></div>'
+    +'<details><summary>별도 문항 추출 실험 (교재 서재 원본 등록이 아님)</summary><div class="drop" id="drop" style="margin-top:8px"><b>문항 추출용 PDF</b><div class="m">교재 원본 등록이 완료된 후 별도 검증용으로만 사용하세요.</div><input type="file" id="pick" accept="application/pdf,.pdf" multiple hidden><button class="btn" id="pickbtn" style="margin-top:8px">문항 추출 파일 선택</button></div></details>'
     +'<div class="row" style="margin-top:8px"><input type="text" id="say" class="grow" placeholder="예) 현황 알려줘 / 12/22 설명회 안내 글 초안 만들어줘"><button class="btn" id="saybtn">보내기</button></div></div>'
     +'<div class="card"><h3>작업 현황</h3><div id="jobs"></div></div>';
   }else if(view.tab==='review'){
