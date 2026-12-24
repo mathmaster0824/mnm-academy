@@ -345,7 +345,14 @@ const LESSON = '2026-10-14', MON = '2026-10-12', TUE = '2026-10-13';
     const saved=window.__store.submissions[key];
     session={mode:'director'};
     currentSubState={};
-    const html=renderHomeworkReview();
+    // Use the same fixed clock as the Dec 14 fixture for the recent-record
+    // cutoff. This prevents the test from expiring as the real date advances.
+    const originalDateDaysAgoISO=dateDaysAgoISO;
+    let html;
+    try{
+      dateDaysAgoISO=days=>shiftISODate(date,-Number(days||0));
+      html=renderHomeworkReview();
+    }finally{ dateDaysAgoISO=originalDateDaysAgoISO; }
     return {rejectedEmptyPrint,timerPrompted,timerBackPreserved,timerAttached:homeworkTimerState(saved)==='attached'&&saved?.homeworkTimerException==='',normal:saved?.status==='제출완료'&&saved?.homeworkPracticeException===''&&homeworkPracticeState(saved)==='attached',listed:html.includes('풀이과정 첨부')&&html.includes('과거 날짜 조회')===false&&html.includes('풀이과정 제출 현황')};
   });
   check('빈 프린트 과제 제출 차단, 풀이 사진이 있으면 바로 제출하고 원장 전체 목록 분류에 표시',practiceFlow.rejectedEmptyPrint&&practiceFlow.normal&&practiceFlow.listed&&practiceFlow.timerPrompted&&practiceFlow.timerBackPreserved&&practiceFlow.timerAttached,JSON.stringify(practiceFlow));

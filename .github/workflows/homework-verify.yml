@@ -12,6 +12,8 @@ on:
       - textbook-page-progress.js
       - tests/textbook-page-progress.test.cjs
       - lesson-planner.js
+      - monthly-schedule.js
+      - tests/monthly-schedule-outline.test.js
       - tests/lesson-planner.test.cjs
       - tests/helpers/firestore-stub.js
       - .github/workflows/homework-verify.yml
@@ -35,6 +37,8 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Check test syntax
         run: node --check tests/homework-verify.test.js
+      - name: Check monthly schedule outlines and payment labels
+        run: node tests/monthly-schedule-outline.test.js
       - name: Run homework verification regression tests
         run: node tests/homework-verify.test.js
       - name: Run STAD monthly applications and history regression tests
