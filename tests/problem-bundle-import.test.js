@@ -10,7 +10,7 @@ const real=process.argv[2]?process.argv.slice(2).map(f=>JSON.parse(fs.readFileSy
 let bad=0;const check=(n,ok,d)=>{if(!ok)bad++;console.log(`BUNDLE ${ok?'✔':'✖'} ${n}${ok?'':'  ← '+JSON.stringify(d)}`);};
 (async()=>{
   const browser=await chromium.launch({args:['--no-sandbox'],...(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{})});
-  const page=await browser.newPage({viewport:{width:900,height:1100}});const errs=[],dialogs=[];let live=0,peak=0,uploads=0,deletes=0,failName='';
+  const page=await browser.newPage({viewport:{width:900,height:1100}});const errs=[],dialogs=[];const inbox={connected:false,new:{},done:[]};let live=0,peak=0,uploads=0,deletes=0,failName='';
   page.on('pageerror',e=>errs.push(e.message));page.on('dialog',d=>{dialogs.push(d.message());d.accept();});
   await page.route(/^https?:/,async r=>{
     const u=r.request().url(),headers={'access-control-allow-origin':'*','access-control-allow-headers':'*','access-control-allow-methods':'*'};
@@ -18,6 +18,13 @@ let bad=0;const check=(n,ok,d)=>{if(!ok)bad++;console.log(`BUNDLE ${ok?'✔':'�
     if(!/mnm-photo-api/.test(u))return r.abort();
     if(r.request().method()==='OPTIONS')return r.fulfill({status:204,headers});
     if(r.request().method()==='DELETE'){deletes++;return r.fulfill({status:200,headers,body:'{}'});}
+    if(new URL(u).pathname.startsWith('/problem-inbox')){
+      const p=new URL(u).pathname.split('/')[2],ok=b=>r.fulfill({status:200,headers,contentType:'application/json',body:JSON.stringify(b)});
+      if(p==='key'){inbox.connected=r.request().method()==='POST';return ok({ok:true,key:'mnmi_test'});}
+      if(!p)return ok({ok:true,connected:inbox.connected,waiting:Object.keys(inbox.new),done:[]});
+      if(r.request().method()==='POST'){inbox.done.push(r.request().postDataJSON());delete inbox.new[p];return ok({ok:true});}
+      return ok(inbox.new[p]);
+    }
     if(new URL(u).pathname==='/upload'){const id=++uploads;peak=Math.max(peak,++live);await new Promise(ok=>setTimeout(ok,30));live--;if(failName&&(r.request().postDataBuffer()||'').toString('latin1').includes('filename="'+failName))return r.fulfill({status:500,headers,contentType:'application/json',body:'{"error":"가짜 오류"}'});
       return r.fulfill({status:201,headers,contentType:'application/json',body:JSON.stringify({ok:true,key:'mnm/problem-bank/t'+id+'.png'})});}
     return r.fulfill({status:200,headers,contentType:'image/png',body:Buffer.from(PNG.split(',')[1],'base64')});
@@ -68,5 +75,16 @@ let bad=0;const check=(n,ok,d)=>{if(!ok)bad++;console.log(`BUNDLE ${ok?'✔':'�
     const m=R.filter(p=>!p.autoGrade);f=await flow(m.map(p=>p.id),m.map(p=>p.answer));check(`확인 필요 ${m.length}문항 → 모두 확인중`,f.states.every(x=>x==='pending'));
     await pick(real);await page.locator('#problemBundleCard').screenshot({path:process.env.SHOT||'/tmp/bundle.png'});
   }
+  // 우편함: 버튼·확인창 없이 저장되고, 실패하면 남겨 두었다가 이어진다.
+  const box=(n,no)=>({...sample,book:{...sample.book,id:'BOX',title:n},problems:no.map(i=>({...row(i,'mc','4',true),id:'BOX-01-'+i}))});
+  const poll=()=>page.evaluate(()=>checkProblemInbox(true));const text=()=>page.evaluate(()=>document.getElementById('problemInboxChip')?.textContent||'');
+  inbox.new={a1:box('우편교재',[1,2,3,4,5]),a2:box('우편교재',[6])};const asked=dialogs.length;
+  await page.evaluate(()=>{session={mode:'student'};fauth.currentUser={uid:'stu',getIdToken:async()=>'t'};});await poll();check('학생 기기는 우편함을 건드리지 않음',Object.keys(inbox.new).length===2);
+  await page.evaluate(()=>{session={mode:'director'};fauth.currentUser={uid:DIRECTOR_UID,getIdToken:async()=>'t'};});
+  failName='BOX-01-3';await poll();s=await store();check('일부 실패하면 묶음을 지우지 않고 남김',!s.problems['BOX-01-3']&&!!inbox.new.a1&&/나머지/.test(await text()),await text());
+  failName='';await poll();s=await store();check('다음 확인 때 남은 문항까지 스스로 저장',[1,2,3,4,5,6].every(i=>s.problems['BOX-01-'+i]&&s.problemKeys['BOX-01-'+i].answer==='4')&&!Object.keys(inbox.new).length,await text());
+  check('누르거나 확인할 것이 없음',dialogs.length===asked);check('끝나면 알려 줌',/저장 완료/.test(await text()),await text());check('처리 결과를 서버에 남김',inbox.done.length===2&&inbox.done[0].saved===1&&inbox.done[0].exists===4,inbox.done);
+  await page.evaluate(()=>{render();});await page.click('text=연결 열쇠 만들기');await page.waitForTimeout(150);check('연결 열쇠를 만들어 보여 줌',await page.evaluate(()=>document.getElementById('problemInboxKey')?.textContent==='mnmi_test'));
+  if(process.env.SHOT2)await page.locator('#problemBundleCard').screenshot({path:process.env.SHOT2});
   check('화면 오류 없음',!errs.length,errs);await browser.close();process.exit(bad?1:0);
 })().catch(e=>{console.error(e);process.exit(1);});

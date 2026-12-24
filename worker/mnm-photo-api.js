@@ -350,6 +350,10 @@ export default {
         return await pdfImportApi(request, env, url, auth);
       } catch (err) { return json({ok:false,error:String(err?.message||err)},500,corsHeaders); }
     }
+    if (url.pathname === '/problem-inbox' || url.pathname.startsWith('/problem-inbox/')) {
+      try { return await problemInboxApi(request, env, url); }
+      catch (err) { return json({ok:false,error:String(err?.message||err)},500,corsHeaders); }
+    }
     if (request.method === "GET" && url.pathname === "/health") {
       if (!env.PHOTOS) {
         return json({ ok: false, error: "R2 binding PHOTOS is missing" }, 500, corsHeaders);
@@ -372,6 +376,7 @@ export default {
         textbookDeferredPageCount: true,
         textbookArchiveOnly: true,
         pdfMultipartSupported: true,
+        problemInboxSupported: true,
         pdfMaxSourceBytes: PDF_SOURCE_MAX_BYTES,
         pdfSourcePartBytes: PDF_SOURCE_PART_BYTES,
         pdfSchedulerReady: await pdfSchedulerReady(env),
@@ -606,7 +611,75 @@ export default {
 
 
 // Appended to mnm-photo-api.js. R2 checkpoints + scheduled events survive browser closure.
-const PDF_JOB_VERSION = '2026-12-08-textbook-archive-release';
+// ---------- 문제 우편함 ----------
+// 밖에서 정리한 문제 묶음을 넣어 두면 원장 앱이 열릴 때 문제저장소에 자동 등록한다.
+// 넣는 쪽 열쇠(mnmi_…)는 '넣기'와 '처리 상태 보기'만 된다. 내용 읽기·처리·열쇠 관리는 원장 로그인만 된다.
+// 서버에는 열쇠의 해시만 저장한다.
+const INBOX_ROOT = '_problem-inbox/';
+const INBOX_KEY = INBOX_ROOT + 'key.json';
+const INBOX_MAX_BYTES = 24 * 1024 * 1024;
+const INBOX_MAX_WAITING = 40;
+async function inboxSenderOk(request, bucket) {
+  const m = /^Bearer (mnmi_[a-f0-9]{64})$/.exec(request.headers.get('Authorization') || '');
+  if (!m) return false;
+  const saved = await pdfRead(bucket, INBOX_KEY);
+  return !!saved?.value?.hash && saved.value.hash === await pdfHash(new TextEncoder().encode(m[1]));
+}
+async function inboxAll(bucket, prefix) {
+  const keys = []; let cursor;
+  do { const l = await bucket.list({ prefix, limit: 1000, cursor }); keys.push(...l.objects.map(o => o.key)); cursor = l.truncated ? l.cursor : null; } while (cursor);
+  return keys.map(k => k.slice(prefix.length).replace(/\.json$/, ''));
+}
+async function problemInboxApi(request, env, url) {
+  const bucket = env.PHOTOS;
+  if (!bucket) return json({ ok: false, error: 'R2 binding PHOTOS is missing' }, 503, corsHeaders);
+  const [, id, action] = url.pathname.split('/').filter(Boolean), method = request.method;
+  const sender = await inboxSenderOk(request, bucket);
+  const auth = sender ? null : await authorize(request, env);
+  if (!sender && !auth) return unauthorized();
+  if (!sender && auth.role !== 'director') return forbidden();
+  if (id === 'key') {
+    if (sender) return forbidden();
+    if (method === 'POST') {
+      const key = 'mnmi_' + [...crypto.getRandomValues(new Uint8Array(32))].map(b => b.toString(16).padStart(2, '0')).join('');
+      await bucket.put(INBOX_KEY, JSON.stringify({ hash: await pdfHash(new TextEncoder().encode(key)), createdAt: new Date().toISOString() }), pdfJsonOptions);
+      return json({ ok: true, key }, 201, corsHeaders);
+    }
+    if (method === 'DELETE') { await bucket.delete(INBOX_KEY); return json({ ok: true }, 200, corsHeaders); }
+    return json({ ok: false, error: '지원하지 않는 요청입니다.' }, 405, corsHeaders);
+  }
+  if (!id && method === 'GET') {
+    const waiting = await inboxAll(bucket, INBOX_ROOT + 'new/'), done = [];
+    for (const d of (await inboxAll(bucket, INBOX_ROOT + 'done/')).sort().slice(-20)) { const r = await pdfRead(bucket, INBOX_ROOT + 'done/' + d + '.json'); if (r) done.push(r.value); }
+    return json({ ok: true, connected: !!(await bucket.head(INBOX_KEY)), waiting: waiting.sort(), done }, 200, corsHeaders);
+  }
+  if (!id && method === 'POST') {
+    if ((await inboxAll(bucket, INBOX_ROOT + 'new/')).length >= INBOX_MAX_WAITING) return json({ ok: false, error: '우편함이 가득 찼습니다. 앱에서 먼저 등록해 주세요.' }, 409, corsHeaders);
+    if (Number(request.headers.get('content-length') || 0) > INBOX_MAX_BYTES) return json({ ok: false, error: '묶음 하나는 24MB까지입니다.' }, 413, corsHeaders);
+    const bytes = await pdfReadBoundedBody(request, INBOX_MAX_BYTES);
+    let bundle; try { bundle = JSON.parse(new TextDecoder().decode(bytes)); } catch { bundle = null; }
+    if (bundle?.format !== 'mnm-problem-bundle' || !bundle.book?.id || !Array.isArray(bundle.problems) || !bundle.problems.length) return json({ ok: false, error: '문제 묶음 형식이 아닙니다.' }, 400, corsHeaders);
+    // 같은 내용을 다시 보내도 한 번만 쌓인다.
+    const newId = (await pdfHash(bytes)).slice(0, 40), key = INBOX_ROOT + 'new/' + newId + '.json';
+    if (!await bucket.head(key)) await bucket.put(key, bytes, pdfJsonOptions);
+    return json({ ok: true, id: newId, problems: bundle.problems.length }, 201, corsHeaders);
+  }
+  if (sender) return forbidden();
+  if (!/^[a-f0-9]{40}$/.test(id || '')) return json({ ok: false, error: '묶음을 찾지 못했습니다.' }, 404, corsHeaders);
+  const key = INBOX_ROOT + 'new/' + id + '.json';
+  if (method === 'GET' && !action) {
+    const o = await bucket.get(key); if (!o) return json({ ok: false, error: '묶음을 찾지 못했습니다.' }, 404, corsHeaders);
+    return new Response(o.body, { headers: { ...corsHeaders, 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
+  }
+  if (method === 'POST' && action === 'done') {
+    const b = await request.json(), n = v => Math.max(0, Math.floor(Number(v) || 0));
+    await bucket.put(INBOX_ROOT + 'done/' + id + '.json', JSON.stringify({ id, title: cleanString(b.title, 120), saved: n(b.saved), exists: n(b.exists), at: new Date().toISOString() }), pdfJsonOptions);
+    await bucket.delete(key);
+    return json({ ok: true }, 200, corsHeaders);
+  }
+  return json({ ok: false, error: '지원하지 않는 요청입니다.' }, 405, corsHeaders);
+}
+const PDF_JOB_VERSION = '2026-12-25-problem-inbox';
 const PDF_SOURCE_MAX_BYTES = 512 * 1024 * 1024;
 const PDF_SOURCE_PART_BYTES = 8 * 1024 * 1024;
 const PDF_JOB_ROOT = '_pdf-import/jobs/';
@@ -614,7 +687,7 @@ const PDF_TICK_KEY = '_pdf-import/scheduler.json';
 const PDF_LOCK_KEY = '_pdf-import/lease.json';
 const pdfJsonOptions = {httpMetadata:{contentType:'application/json'}};
 function privatePdfOriginalKey(key){
-  return key.startsWith("_pdf-import/") || /^mnm\/director\/pdf-import\/[^/]+\/source\.pdf$/.test(key);
+  return key.startsWith("_pdf-import/") || key.startsWith("_problem-inbox/") || /^mnm\/director\/pdf-import\/[^/]+\/source\.pdf$/.test(key);
 }
 const pdfJobKey = (uid,id) => `${PDF_JOB_ROOT}${uid}/${id}.json`;
 const pdfPublicJob = j => ({id:j.id,fileName:j.fileName,fileHash:j.fileHash,pageCount:j.pageCount,status:j.status,
