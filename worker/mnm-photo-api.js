@@ -28,7 +28,7 @@ const json = (data, status = 200, extraHeaders = {}) =>
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+  "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Authorization, X-MNM-Role",
   "Access-Control-Max-Age": "86400",
 };
@@ -354,6 +354,10 @@ export default {
       try { return await problemInboxApi(request, env, url); }
       catch (err) { return json({ok:false,error:String(err?.message||err)},500,corsHeaders); }
     }
+    if (url.pathname.startsWith('/grading/')) {
+      try { return await gradingApi(request, env, url); }
+      catch (err) { return json({ok:false,error:String(err?.message||err)},500,corsHeaders); }
+    }
     if (request.method === "GET" && url.pathname === "/health") {
       if (!env.PHOTOS) {
         return json({ ok: false, error: "R2 binding PHOTOS is missing" }, 500, corsHeaders);
@@ -377,6 +381,7 @@ export default {
         textbookArchiveOnly: true,
         pdfMultipartSupported: true,
         problemInboxSupported: true,
+        gradingSupported: true,
         pdfMaxSourceBytes: PDF_SOURCE_MAX_BYTES,
         pdfSourcePartBytes: PDF_SOURCE_PART_BYTES,
         pdfSchedulerReady: await pdfSchedulerReady(env),
@@ -615,6 +620,145 @@ export default {
 // 밖에서 정리한 문제 묶음을 넣어 두면 원장 앱이 열릴 때 문제저장소에 자동 등록한다.
 // 넣는 쪽 열쇠(mnmi_…)는 '넣기'와 '처리 상태 보기'만 된다. 내용 읽기·처리·열쇠 관리는 원장 로그인만 된다.
 // 서버에는 열쇠의 해시만 저장한다.
+/* ANSWER_GRADING_START */
+const ANSWER_SPEC_KINDS = ['choice', 'choiceSet', 'labelSet', 'number', 'numberPi', 'ratio'];
+const ANSWER_COUNT_UNITS = ['개', '가지', '명', '번'];
+const ANSWER_JAMO = { 'ㄳ': 'ㄱㅅ', 'ㄵ': 'ㄴㅈ', 'ㄶ': 'ㄴㅎ', 'ㄺ': 'ㄹㄱ', 'ㄻ': 'ㄹㅁ', 'ㄼ': 'ㄹㅂ', 'ㄽ': 'ㄹㅅ', 'ㄿ': 'ㄹㅍ', 'ㅀ': 'ㄹㅎ', 'ㅄ': 'ㅂㅅ' };
+function answerText(value) {
+  return String(value ?? '').trim()
+    .replace(/[\uFF01-\uFF5E]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+    .replace(/[−–—]/g, '-').replace(/[∶：]/g, ':').replace(/[⁄∕]/g, '/');
+}
+function answerFraction(text) {
+  let s = String(text).trim();
+  if (/^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(s)) s = s.replace(/,/g, '');
+  let m = /^([+-]?)(\d{1,15})\s+(\d{1,15})\s*\/\s*(\d{1,15})$/.exec(s), sign, n, d;
+  if (m) { sign = m[1]; d = BigInt(m[4]); n = BigInt(m[2]) * d + BigInt(m[3]); }
+  else if ((m = /^([+-]?)\s*(\d{1,15})\s*\/\s*(\d{1,15})$/.exec(s))) { sign = m[1]; n = BigInt(m[2]); d = BigInt(m[3]); }
+  else if ((m = /^([+-]?)\s*(\d{1,15})(?:\.(\d{1,12}))?$/.exec(s))) { sign = m[1]; n = BigInt(m[2] + (m[3] || '')); d = 10n ** BigInt((m[3] || '').length); }
+  else return null;
+  return d === 0n ? null : { n: sign === '-' ? -n : n, d };
+}
+function answerSameFraction(a, b) { return a.n * b.d === b.n * a.d; }
+function answerUnit(text) {
+  const u = String(text || '').replace(/\s+/g, '').replace(/\^/g, '').replace(/²/g, '2').replace(/³/g, '3').replace(/㎠/g, 'cm2').replace(/㎤/g, 'cm3').replace(/㎡/g, 'm2').replace(/㎝/g, 'cm')
+    .replace(/제곱센티미터/g, 'cm2').replace(/세제곱센티미터/g, 'cm3').replace(/센티미터|센티/g, 'cm').replace(/제곱미터/g, 'm2').replace(/미터/g, 'm').replace(/도$/, '°').toLowerCase();
+  return ANSWER_COUNT_UNITS.includes(u) ? '#' : u;
+}
+// 숫자 부분과 뒤에 붙은 단위를 나눈다. 'x=3' 처럼 앞에 붙은 문자는 뗀다.
+function answerNumberParts(text) {
+  const s = answerText(text).replace(/^답\s*:?\s*/, '').replace(/^∠?[A-Za-z]\s*=\s*/, '');
+  const m = /^([+-]?\s*(?:\d+\s+\d+\s*\/\s*\d+|\d+\s*\/\s*\d+|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?))?\s*(π|파이|pi)?\s*(?:\/\s*(\d+))?\s*(.*)$/i.exec(s);
+  if (!m || (!m[1] && !m[2])) return null;
+  const value = answerFraction(m[1] || '1');
+  if (!value) return null;
+  if (m[3]) { if (!m[2]) return null; const d = BigInt(m[3]); if (d === 0n) return null; value.d *= d; }
+  return { value, pi: !!m[2], unit: m[4].trim() };
+}
+function answerSet(text, map) {
+  const out = new Set();
+  for (const c of text) { if (map[c] !== undefined) for (const x of map[c]) out.add(x); else if (!/[\s,.·、/와과()번]/.test(c)) return null; }
+  return out.size ? out : null;
+}
+const ANSWER_CHOICE_MAP = Object.fromEntries([1, 2, 3, 4, 5].flatMap(n => [[String(n), [n]], ['①②③④⑤'[n - 1], [n]], ['➀➁➂➃➄'[n - 1], [n]]]));
+const ANSWER_LABEL_MAP = Object.fromEntries([...'ㄱㄴㄷㄹㅁㅂㅅㅇ'].map(c => [c, [c]]).concat(Object.entries(ANSWER_JAMO).map(([k, v]) => [k, [...v]])));
+// 반환: 'correct' | 'wrong' | 'pending'
+function gradeAnswerSpec(spec, given) {
+  const text = answerText(given);
+  if (!spec || !ANSWER_SPEC_KINDS.includes(spec.kind) || !text) return 'pending';
+  const verdict = ok => ok ? 'correct' : 'wrong';
+  if (spec.kind === 'choice' || spec.kind === 'choiceSet' || spec.kind === 'labelSet') {
+    const got = answerSet(text, spec.kind === 'labelSet' ? ANSWER_LABEL_MAP : ANSWER_CHOICE_MAP);
+    if (!got) return 'pending';
+    return verdict(got.size === spec.value.length && spec.value.every(v => got.has(v)));
+  }
+  if (spec.kind === 'ratio') {
+    const parts = text.replace(/대/g, ':').split(':').map(answerFraction);
+    if (parts.length !== spec.value.length || parts.some(p => !p || p.n <= 0n)) return 'pending';
+    const v = spec.value.map(x => BigInt(x));
+    return verdict(parts.every((p, i) => p.n * v[0] * parts[0].d === parts[0].n * v[i] * p.d));
+  }
+  const got = answerNumberParts(text), want = answerFraction(spec.value);
+  if (!got || !want) return 'pending';
+  if (got.unit && answerUnit(got.unit) !== answerUnit(spec.unit)) return 'pending'; // 단위를 바꿔 쓴 답은 사람이 확인
+  return verdict(got.pi === (spec.kind === 'numberPi') && answerSameFraction(got.value, want));
+}
+// 정답키 하나로 채점한다. answerSpec 이 없는 예전 정답키는 글자 비교(기존 방식)로 채점한다.
+function gradeWithKey(key, type, given) {
+  if (String(given ?? '').trim() === '모름') return 'unknown';
+  if (type === 'constructed' || !key || key.autoGradeAllowed === false) return 'pending';
+  if (key.answerSpec) return gradeAnswerSpec(key.answerSpec, given);
+  const norm = v => answerText(v).replace(/\s+/g, '').replace(/[①-⑩]/g, c => String(c.charCodeAt(0) - 0x2460 + 1));
+  const list = (Array.isArray(key.acceptedAnswers) && key.acceptedAnswers.length ? key.acceptedAnswers : [key.answer]).map(norm).filter(Boolean);
+  if (!list.length || !norm(given)) return 'pending';
+  return list.includes(norm(given)) ? 'correct' : 'wrong';
+}
+/* ANSWER_GRADING_END */
+
+// ---------- 답지 채점 ----------
+// 정답키는 비공개 저장소의 _grading/ 에만 두고 학생에게는 ○/×/확인중 상태만 보낸다. AI는 쓰지 않는다.
+// 학생이 제출해 Firestore에 저장된 첫 답만 채점하고, 그 답을 함께 보관해 답을 바꿔 가며 정답을 알아내지 못하게 한다.
+//   PUT  /grading/{배정}/keys      원장: 배정에 쓸 정답키 저장
+//   POST /grading/{배정}/submit    학생: 저장된 자기 답지 채점(여러 번 불러도 같은 결과)
+//   GET  /grading/students/{학생}  원장: 그 학생의 채점 기록
+const GRADING_ROOT = '_grading/';
+const gradingId = v => /^[A-Za-z0-9_-]{1,128}$/.test(v || '') ? v : '';
+async function gradingApi(request, env, url) {
+  const auth = await authorize(request, env);
+  if (!auth) return unauthorized();
+  const bucket = env.PHOTOS, method = request.method, [, a, b] = url.pathname.split('/').filter(Boolean);
+  if (!bucket) return json({ ok: false, error: 'R2 binding PHOTOS is missing' }, 503, corsHeaders);
+  if (method === 'GET' && a === 'students' && gradingId(b)) {
+    if (auth.role !== 'director') return forbidden();
+    const prefix = `${GRADING_ROOT}results/${b}/`, records = [];
+    let cursor;
+    do {
+      const page = await bucket.list({ prefix, cursor });
+      for (let i = 0; i < page.objects.length; i += 20)
+        records.push(...await Promise.all(page.objects.slice(i, i + 20).map(async o => (await bucket.get(o.key)).json())));
+      cursor = page.truncated ? page.cursor : null;
+    } while (cursor);
+    return json({ ok: true, records }, 200, corsHeaders);
+  }
+  const aid = gradingId(a);
+  if (!aid) return json({ ok: false, error: '배정을 확인할 수 없어요' }, 400, corsHeaders);
+  const keyPath = `${GRADING_ROOT}keys/${aid}.json`;
+  if (method === 'PUT' && b === 'keys') {
+    if (auth.role !== 'director') return forbidden();
+    const text = await request.text();
+    if (text.length > 1024 * 1024) return json({ ok: false, error: '정답키가 너무 큽니다' }, 413, corsHeaders);
+    let keys; try { keys = JSON.parse(text).keys; } catch { keys = null; }
+    if (!keys || typeof keys !== 'object' || Array.isArray(keys)) return json({ ok: false, error: '정답키 형식이 올바르지 않아요' }, 400, corsHeaders);
+    await bucket.put(keyPath, JSON.stringify({ keys, savedAt: new Date().toISOString() }));
+    return json({ ok: true, count: Object.keys(keys).length }, 200, corsHeaders);
+  }
+  if (method !== 'POST' || b !== 'submit') return json({ ok: false, error: 'Not found' }, 404, corsHeaders);
+  if (auth.role !== 'student') return forbidden();
+  const sid = auth.studentId, resultPath = `${GRADING_ROOT}results/${sid}/${aid}.json`;
+  const reply = record => json({ ok: true, results: record.results }, 200, corsHeaders);
+  const before = await bucket.get(resultPath);
+  if (before) return reply(await before.json());
+  const token = request.headers.get('Authorization').slice(7).trim();
+  // 두 문서 모두 학생 자신의 증표로 읽는다. 배정 대상이 아니면 보안 규칙이 막는다.
+  const [asg, sub, keyFile] = await Promise.all([firestoreGet(env, 'assignments/' + encodeURIComponent(aid), token),
+    firestoreGet(env, 'answerSubmissions/' + encodeURIComponent(`${aid}_${sid}`), token), bucket.get(keyPath)]);
+  if (!asg.ok || !sub.ok) return json({ ok: false, error: '제출한 답지를 찾지 못했어요' }, 404, corsHeaders);
+  if (!keyFile) return json({ ok: false, error: '채점 준비 전이에요' }, 409, corsHeaders);
+  const af = (await asg.json()).fields || {}, sf = (await sub.json()).fields || {}, { keys } = await keyFile.json();
+  const list = v => v?.arrayValue?.values || [];
+  if (!list(af.studentIds).some(v => v.stringValue === sid) || sf.studentId?.stringValue !== sid || sf.assignmentId?.stringValue !== aid) return forbidden();
+  const problems = list(af.problems).map(v => v.mapValue?.fields || {}), answers = list(sf.originalAnswers).map(v => String(v.stringValue ?? ''));
+  if (!problems.length || answers.length !== problems.length) return json({ ok: false, error: '답 개수가 문항 수와 달라요' }, 400, corsHeaders);
+  const results = problems.map((p, i) => {
+    const state = gradeWithKey(keys[p.problemId?.stringValue || ''], p.type?.stringValue || '', answers[i]);
+    const points = Number(p.points?.integerValue ?? p.points?.doubleValue ?? 1);
+    return { state, earnedPoints: state === 'correct' ? points : state === 'pending' ? null : 0 };
+  });
+  const record = { assignmentId: aid, studentId: sid, problemIds: problems.map(p => p.problemId?.stringValue || ''), answers, results, gradedAt: new Date().toISOString() };
+  const saved = await bucket.put(resultPath, JSON.stringify(record), { onlyIf: { etagDoesNotMatch: '*' } });
+  return reply(saved ? record : await (await bucket.get(resultPath)).json()); // 동시에 두 번 오면 먼저 저장된 것을 쓴다
+}
+
 const INBOX_ROOT = '_problem-inbox/';
 const INBOX_KEY = INBOX_ROOT + 'key.json';
 const INBOX_MAX_BYTES = 24 * 1024 * 1024;
@@ -687,7 +831,7 @@ const PDF_TICK_KEY = '_pdf-import/scheduler.json';
 const PDF_LOCK_KEY = '_pdf-import/lease.json';
 const pdfJsonOptions = {httpMetadata:{contentType:'application/json'}};
 function privatePdfOriginalKey(key){
-  return key.startsWith("_pdf-import/") || key.startsWith("_problem-inbox/") || /^mnm\/director\/pdf-import\/[^/]+\/source\.pdf$/.test(key);
+  return key.startsWith("_pdf-import/") || key.startsWith("_problem-inbox/") || key.startsWith("_grading/") || /^mnm\/director\/pdf-import\/[^/]+\/source\.pdf$/.test(key);
 }
 const pdfJobKey = (uid,id) => `${PDF_JOB_ROOT}${uid}/${id}.json`;
 const pdfPublicJob = j => ({id:j.id,fileName:j.fileName,fileHash:j.fileHash,pageCount:j.pageCount,status:j.status,

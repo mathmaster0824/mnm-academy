@@ -18,6 +18,7 @@ function problemBundleError(b){
     if(!/^data:image\/(png|jpeg);base64,/.test(p.image||'')||(p.solutionImage&&!/^data:image\/(png|jpeg);base64,/.test(p.solutionImage)))return `${at}: 이미지가 올바르지 않습니다.`;
     if(p.type!=='constructed'&&!String(p.answer||'').trim())return `${at}: 정답이 없습니다.`;
     if(p.type==='mc'&&!/^[1-5]$/.test(p.answer))return `${at}: 객관식 정답은 1~5여야 합니다.`;
+    if(p.answerSpec&&(!ANSWER_SPEC_KINDS.includes(p.answerSpec.kind)||gradeAnswerSpec(p.answerSpec,p.answer)!=='correct'))return `${at}: 채점 기준이 정답과 맞지 않습니다.`;
   }
   return '';
 }
@@ -46,13 +47,28 @@ async function uploadProblemBundleImage(dataUrl,name,category){
   if(!res.ok||!out.key)throw new Error(out.error||`이미지 저장 실패 (HTTP ${res.status})`);
   return {key:out.key,url:PHOTO_API_BASE.replace(/\/$/,'')+'/photo?key='+encodeURIComponent(out.key)};
 }
+// 유형 정보만 따로 모은다. 이미 등록된 문항에도 이 칸들만 채운다.
+function problemBundleClassification(p){
+  return {primaryTypeId:p.typeId||'',primaryTypeName:p.typeName||'',relatedTypeIds:p.relatedTypeIds||[],solutionSkills:p.skills||[],sourceTypeLabel:p.typeLabel||'',
+    predictedDifficulty:p.difficulty||null,typeStatus:p.typeStatus||'',typeSource:'bundle',classificationPending:!p.typeId,
+    diagnosisEligible:!!p.typeId&&p.diagnosisEligible===true,diagnosisNote:p.diagnosisNote||'',examExcluded:p.examExcluded===true};
+}
+// 원장이 고친 유형과 정답은 덮어쓰지 않는다.
+async function fillExistingBundleProblem(ref,current,p){
+  if(!('typeStatus' in p)&&!p.answerSpec)return 'exists';
+  let changed=false;const next=problemBundleClassification(p),now=new Date().toISOString();
+  if('typeStatus' in p&&current.typeSource!=='director'&&Object.keys(next).some(k=>JSON.stringify(current[k])!==JSON.stringify(next[k]))){await ref.update({...next,updatedAt:now});changed=true;}
+  const keyRef=fsdb.collection('problemKeys').doc(p.id),key=(await keyRef.get()).data();
+  if(p.answerSpec&&key&&!key.answerSpec&&key.answer===String(p.answer).trim()){await keyRef.update({answerSpec:p.answerSpec,autoGradeAllowed:true,answerVerify:'spec',updatedAt:now});changed=true;}
+  return changed?'updated':'exists';
+}
 function problemBundleDocs(book,p,image,solution,now){
   const answer=String(p.answer||'').trim(),sourceKey='bundle:'+book.id;
   const problem={
-    problemText:`${book.title} ${p.group} ${p.no}번`,type:p.type,questionFormat:{mc:'multiple_choice',short:'short_answer',constructed:'constructed_response'}[p.type],points:1,
+    problemText:`${book.title} ${p.group} ${p.no}번`,type:p.type,questionFormat:{mc:'multiple_choice',short:'short_answer',constructed:'constructed_response'}[p.type],points:Number(p.points)||1,
     grade:book.grade||'',semester:book.semester||'',majorUnit:p.majorUnit||'',middleUnit:p.middleUnit,smallUnit:'',
-    curriculumVersion:'2022-revised',curriculumId:book.curriculumId||'',primaryUnitId:'',primaryTypeId:'',conceptTags:[],conditionTags:[],solutionSkills:[],
-    materialKind:'textbook',pastExam:false,isPastExam:false,classificationPending:true,
+    curriculumVersion:'2022-revised',curriculumId:book.curriculumId||'',primaryUnitId:'',conceptTags:[],conditionTags:[],...problemBundleClassification(p),
+    materialKind:'textbook',pastExam:false,isPastExam:false,
     imageUrl:image.url,cropKey:image.key,sourceId:book.id,sourceName:book.title,sourcePage:p.page||null,problemNo:`${p.group} ${p.no}번`,sourceProblemNo:String(p.no),
     occurrenceId:p.id,sourceKey,sourceKeys:[sourceKey],originTypes:['bundle'],dedupFingerprint:'bundle1:'+p.id,dedupFingerprintVersion:'bundle-1',dedupMode:'bundle',
     status:'active',createdAt:now,updatedAt:now
@@ -60,12 +76,12 @@ function problemBundleDocs(book,p,image,solution,now){
   problem.searchTokens=problemSafeSearchTokens(problemSearchTokens(problem));
   assertNoAnswerLeak(problem);
   const key={problemId:p.id,answer,acceptedAnswers:answer?[answer]:[],explanation:'',explanationPhotos:solution?[solution.url]:[],
-    autoGradeAllowed:p.autoGrade===true,answerVerify:p.autoGrade===true?'choice-or-number':'unverified',answerVerifyBasis:p.basis||'',answerSourceFile:book.title,answerSourcePage:p.page||null,answerLinkBasis:'student-teacher-overlay',updatedAt:now};
+    autoGradeAllowed:p.autoGrade===true||!!p.answerSpec,answerVerify:p.answerSpec?'spec':p.autoGrade===true?'choice-or-number':'unverified',...(p.answerSpec?{answerSpec:p.answerSpec}:{}),answerVerifyBasis:p.basis||'',answerSourceFile:book.title,answerSourcePage:p.page||null,answerLinkBasis:'student-teacher-overlay',updatedAt:now};
   return {problem,key};
 }
 async function importOneBundleProblem(book,p){
   const ref=fsdb.collection('problems').doc(p.id);
-  if((await ref.get()).exists)return 'exists';
+  const current=await ref.get();if(current.exists)return fillExistingBundleProblem(ref,current.data(),p);
   const image=await uploadProblemBundleImage(p.image,p.id,'problem-crop');let solution=null;
   try{
     if(p.solutionImage)solution=await uploadProblemBundleImage(p.solutionImage,p.id+'-s','problem-solution');
@@ -78,17 +94,17 @@ async function importOneBundleProblem(book,p){
 }
 // 문항을 동시에 몇 개씩 등록한다. 연속 3번 실패하면 멈춘다(다시 하면 남은 문항만 이어진다).
 async function runProblemBundleRows(book,rows,s,onStep){
-  let saved=0,exists=0,streak=0,next=0,lock=null;
+  let saved=0,exists=0,updated=0,streak=0,next=0,lock=null;
   try{lock=await navigator.wakeLock?.request('screen');}catch(_){}
   const worker=async()=>{while(!s.stop&&next<rows.length){
     const p=rows[next++];
-    try{(await importOneBundleProblem(book,p))==='saved'?saved++:exists++;streak=0;}
+    try{const done=await importOneBundleProblem(book,p);done==='saved'?saved++:done==='updated'?updated++:exists++;streak=0;}
     catch(e){console.error('bundle import',p.id,e);s.failed.push(`${p.group} ${p.no}번: ${problemErrorText(e)}`);if(++streak>=3)s.stop=true;}
     s.done++;onStep();
   }};
   await Promise.all(Array.from({length:BUNDLE_PARALLEL},worker));
   try{await lock?.release();}catch(_){}
-  return {saved,exists,failed:s.failed.length,left:rows.length-s.done};
+  return {saved,exists,updated,failed:s.failed.length,left:rows.length-s.done};
 }
 async function startProblemBundleImport(){
   const s=problemBundle;if(s.running||problemInbox.running||!s.data)return;
@@ -98,7 +114,7 @@ async function startProblemBundleImport(){
   Object.assign(s,{running:true,stop:false,done:0,total:rows.length,failed:[],message:'등록 중입니다. 화면을 켜 두세요.'});render();
   const r=await runProblemBundleRows(book,rows,s,()=>{const bar=document.getElementById('problemBundleProgress');if(bar)bar.textContent=`${s.done}/${s.total}문항 처리`;});
   s.running=false;
-  s.message=`새로 등록 ${r.saved}문항 · 이미 있음 ${r.exists}문항 · 실패 ${r.failed}문항${r.left?` · 남음 ${r.left}문항`:''}`+(r.failed||r.left?'. 같은 묶음으로 다시 등록하면 남은 문항만 이어집니다.':'');
+  s.message=`새로 등록 ${r.saved}문항 ${r.updated?` · 유형 채움 ${r.updated}문항`:''} · 이미 있음 ${r.exists}문항 · 실패 ${r.failed}문항${r.left?` · 남음 ${r.left}문항`:''}`+(r.failed||r.left?'. 같은 묶음으로 다시 등록하면 남은 문항만 이어집니다.':'');
   problemStore.loaded=false;render();
 }
 /* 문제 우편함: 클로드가 넣어 둔 묶음을 원장 앱이 열려 있을 때 스스로 등록한다. 원장이 누를 것은 없다. */
