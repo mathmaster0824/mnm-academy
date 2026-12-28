@@ -4038,7 +4038,7 @@ function renderVideoAssignPicker(clsId, date, stuId){
     if(ua!==0) return ua;
     const oa = a.order ?? 999, ob = b.order ?? 999;
     if(oa!==ob) return oa-ob;
-    return (a.title||'').localeCompare(b.title||'');
+    return (a.title||'').localeCompare(b.title||'','ko',{numeric:true});
   });
 
   const history = (bulk?[]:videoAssignHistoryForStudent(stuId))
@@ -4069,10 +4069,14 @@ function renderVideoAssignPicker(clsId, date, stuId){
       <option value="">② 교재 선택</option>
       ${bookOptions.map(b=>`<option value="${b}" ${draft.book===b?'selected':''}>${b}</option>`).join('')}
     </select>` : ''}
-    <select style="width:100%;font-size:10.5px;margin-bottom:3px;" onchange="currentSubState._vidAssignDraft['${rowKey}'].unit=this.value;currentSubState._vidAssignDraft['${rowKey}'].checked={};render();" ${!draft.courseId||(bulk&&saving)?'disabled':''}>
+    <select style="width:100%;font-size:10.5px;margin-bottom:3px;" onchange="pickVidUnit('${rowKey}',this.value)" ${!draft.courseId||(bulk&&saving)?'disabled':''}>
       <option value="">${draft.type==='유형'?'③':'②'} 단원 선택</option>
       ${unitOptions.map(u=>`<option value="${u}" ${draft.unit===u?'selected':''}>${u}</option>`).join('')}
     </select>
+    ${draft.unit && matches.length ? `<div class="row" style="gap:4px;margin-bottom:3px;">
+      <button type="button" class="btn sm outline" data-vid-all style="flex:1;" ${saving?'disabled':''} onclick="checkVidUnit('${rowKey}',true)">전체 선택</button>
+      <button type="button" class="btn sm outline" data-vid-none style="flex:1;" ${saving?'disabled':''} onclick="checkVidUnit('${rowKey}',false)">전체 해제</button>
+    </div>` : ''}
     ${matches.length ? `<div style="max-height:110px;overflow-y:auto;background:#fff;border-radius:6px;padding:4px 6px;margin-bottom:4px;">
       ${matches.map(v=>`<label style="display:block;font-size:10.5px;padding:2px 0;"><input type="checkbox" ${draft.checked[v.id]?'checked':''} ${bulk&&saving?'disabled':''} onchange="toggleVidPick('${rowKey}','${v.id}',this)"> ${escapeHtml(v.title)}</label>`).join('')}
     </div>
@@ -4080,6 +4084,23 @@ function renderVideoAssignPicker(clsId, date, stuId){
     ${draft.notice?`<div role="status" style="font-size:11px;margin-top:4px;">${escapeHtml(draft.notice)}</div>`:''}
     ${!bulk&&draft.duplicateIds?.length?`<button type="button" class="btn sm outline" data-video-review onclick="confirmVideoReview('${clsId}','${date}','${stuId}')" style="${draft.duplicateIds.some(id=>draft.checked[id])?'':'display:none'}" ${draft.saving?'disabled':''}>선택한 중복 영상 복습으로 재배정</button>`:''}
   </div>`;
+}
+// 단원을 고르면 그 단원의 [모션]을 모두 체크해 둔다. 빼고 싶은 것만 해제하면 된다. 모션이 없는 단원은 예전처럼 빈 선택으로 시작한다.
+function vidsInDraftUnit(draft){
+  if(!draft?.courseId || !draft.unit) return [];
+  return db.videos.filter(v=>(v.videoType||'개념')===draft.type && v.courseId===draft.courseId && v.unit===draft.unit && !(draft.type==='유형' && draft.book && v.book!==draft.book));
+}
+function pickVidUnit(rowKey,unit){
+  const draft=(currentSubState._vidAssignDraft||{})[rowKey]; if(!draft) return;
+  draft.unit=unit; draft.checked={};
+  vidsInDraftUnit(draft).filter(v=>(v.title||'').startsWith('[모션]')).forEach(v=>{ draft.checked[v.id]=true; });
+  render();
+}
+function checkVidUnit(rowKey,on){
+  const draft=(currentSubState._vidAssignDraft||{})[rowKey]; if(!draft || draft.saving) return;
+  draft.checked={};
+  if(on) vidsInDraftUnit(draft).forEach(v=>{ draft.checked[v.id]=true; });
+  render();
 }
 // 영상 체크는 화면 전체를 다시 그리지 않고(그러면 목록 스크롤이 맨 위로 돌아간다) 선택값과 버튼 글자만 바꾼다.
 function toggleVidPick(rowKey,vidId,el){
@@ -5320,7 +5341,7 @@ function renderVideoLib(){
     if(ua!==0) return ua;
     const oa = a.order ?? 999, ob = b.order ?? 999;
     if(oa!==ob) return oa-ob;
-    return (a.title||'').localeCompare(b.title||'');
+    return (a.title||'').localeCompare(b.title||'','ko',{numeric:true});
   });
   const unitsInCourse = filter!=='all' ? courseUnitsList(filter) : [];
   return `
