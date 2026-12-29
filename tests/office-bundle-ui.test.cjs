@@ -1,6 +1,6 @@
 // office/ 화면에서 묶음을 넣어 등록한다. Firebase·Worker·PDF.js 는 가짜(운영 접속 없음). BUNDLE_DIR 를 주면 실제 묶음으로 시험한다.
 const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),assert=require('node:assert/strict'),{chromium}=require('playwright');
-const root=path.join(__dirname,'..'),dir=process.env.BUNDLE_DIR,PNG='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+const TM=require('../problem-type-map.js'),root=path.join(__dirname,'..'),dir=process.env.BUNDLE_DIR,PNG='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 const FB=`(()=>{const D=window.__db={problems:{old:{problemText:'직접 올린 문항',imageUrl:'x',sourceName:'예전 교재',status:'active'}},problemKeys:{old:{answer:'7'}}},W=window.__writes=[],C=c=>D[c]||(D[c]={}),cp=v=>JSON.parse(JSON.stringify(v));
 const ref=(c,id)=>({async get(){const v=C(c)[id];return {id,exists:!!v,data:()=>v&&cp(v)}},async set(v,o){W.push(c+'/'+id);C(c)[id]=o&&o.merge?{...C(c)[id],...cp(v)}:cp(v)},async update(v){W.push(c+'/'+id);C(c)[id]={...C(c)[id],...cp(v)}}});
 const q=(c,f)=>({where:(k,op,v)=>q(c,id=>f(id)&&(op==='>='?id>=v:id<v)),async get(){return {docs:Object.keys(C(c)).filter(f).map(id=>({id,data:()=>cp(C(c)[id])}))}},doc:id=>ref(c,id)});
@@ -23,7 +23,7 @@ const user={uid:'bcCt2VfFy2dyS786zXGpH0fuHIi2',email:'director@test',getIdToken:
   assert.deepEqual(db.problems.old,{problemText:'직접 올린 문항',imageUrl:'x',sourceName:'예전 교재',status:'active'});assert.deepEqual(db.problemKeys.old,{answer:'7'});
   for(const p of all){const q=db.problems[p.id],k=db.problemKeys[p.id];assert.equal(k.answer,p.answer.trim());assert.equal(k.autoGradeAllowed,p.autoGrade===true);assert.ok(!['answer','acceptedAnswers','explanation','solution'].some(f=>f in q))}
   assert.deepEqual([...paths].sort(),['GET /photo','POST /upload'],'AI 주소를 부르지 않음');assert.deepEqual(errs,[]);
-  const auto=all.filter(p=>p.autoGrade).length;assert.deepEqual(db.officeReports.stats.stats.all,{registered:all.length+1,usable:all.length+1,gradable:auto+1,typed:0});
+  const ex=all.filter(p=>p.id==='TW22-04-F096'),auto=all.filter(p=>p.autoGrade).length;assert.deepEqual(db.officeReports.stats.stats.all,{registered:all.length+1,usable:all.length+1-ex.length,gradable:auto+1-ex.filter(p=>p.autoGrade).length,typed:all.filter(p=>TM.linked.includes(p.id)).length});
   console.log('PASS 화면 등록',all.length,'문항 · 채점 가능',auto,'· 그림',imgs.size,'·',Math.round((Date.now()-t)/1000)+'초');
   await page.waitForFunction(()=>/유형 분류 완료/.test(document.body.innerText));if(process.env.SHOT)await page.screenshot({path:process.env.SHOT});await b.close();srv.close();
 })().catch(e=>{console.error(e);process.exit(1)});

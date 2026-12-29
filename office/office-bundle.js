@@ -3,6 +3,7 @@
  * 순서: 기존 문항 기록 → 시험 등록 10문항 → 다시 읽어 확인 → 이상이 없을 때만 나머지 등록 → 기존 문항 불변 확인.
  * 이미 있는 문항과 정답은 절대 고치지 않는다. 유료 AI 호출 없음. 묶음에는 정답이 있으므로 GitHub에 올리지 않는다. */
 (function(root){
+  const TM=(typeof require!=='undefined'&&typeof module!=='undefined')?require('../problem-type-map.js'):root.MnmProblemTypeMap;
   const FORBIDDEN=['answer','acceptedAnswers','correctAnswer','solution','explanation','answerText','answerKey'],TEST_SIZE=10,PARALLEL=4;
   const has=v=>String(v??'').trim()!=='',isImage=v=>/^data:image\/(png|jpeg);base64,/.test(v||'');
   const norm=v=>String(v??'').trim().replace(/\s+/g,'').replace(/[\u2460-\u2469]/g,c=>String(c.charCodeAt(0)-0x2460+1)).replace(/[\uFF10-\uFF19]/g,c=>String(c.charCodeAt(0)-0xFF10));
@@ -36,6 +37,7 @@
       primaryTypeId:'',primaryTypeName:'',solutionSkills:[],conceptTags:[],conditionTags:[],sourceTypeLabel:p.typeLabel||'',predictedDifficulty:p.difficulty||null,classificationPending:true,
       materialKind:'textbook',pastExam:false,isPastExam:false,imageUrl:image.url,cropKey:image.key,sourceId:book.id,sourceName:book.title,sourcePage:p.page||null,problemNo:p.group+' '+p.no+'번',sourceProblemNo:String(p.no),
       occurrenceId:p.id,sourceKey,sourceKeys:[sourceKey],originTypes:['bundle'],dedupFingerprint:'bundle1:'+p.id,dedupFingerprintVersion:'bundle-1',dedupMode:'bundle',status:'active',createdAt:now,updatedAt:now};
+    Object.assign(problem,TM.typeFields(p.id)||{});   // 원장이 확정한 유형표에 있는 문항만 유형을 연결한다
     problem.searchTokens=searchTokens(problem);
     const key={problemId:p.id,answer,acceptedAnswers:answer?[answer]:[],explanation:'',explanationPhotos:solution?[solution.url]:[],autoGradeAllowed:p.autoGrade===true,answerVerify:p.autoGrade===true?'choice-or-number':'unverified',
       answerVerifyBasis:p.basis||'',answerSourceFile:book.title,answerSourcePage:p.page||null,answerLinkBasis:'student-teacher-overlay',updatedAt:now};
@@ -48,6 +50,19 @@
   async function snapshot(entries){const m=new Map();for(const c of ['problems','problemKeys'])for(const e of await entries(c))m.set(c+'/'+e.id,stable(e.data));return m}
   const changedDocs=(before,after)=>[...before].filter(([k,v])=>after.get(k)!==v).map(([k])=>k);
 
+  // 이미 있는 문항의 빈 유형 칸만 채우고, 다시 읽어 다른 칸이 그대로인지 확인한다.
+  async function fillType(d,id,cur){
+    const f=TM.missingType(id,cur);if(!f)return false;
+    await d.db.update('problems',id,f);
+    if(stable(await d.db.get('problems',id))!==stable({...cur,...f}))throw new Error('유형 연결 뒤 다른 칸이 달라졌습니다');
+    return true;
+  }
+  async function linkTypes(d,onStep){
+    const rows=(await d.entries('problems')).filter(e=>TM.missingType(e.id,e.data)),r={total:rows.length,filled:0,failed:[]};let next=0;
+    await Promise.all(Array.from({length:PARALLEL},async()=>{while(next<rows.length){const e=rows[next++];
+      try{const cur=await d.db.get('problems',e.id);if(await fillType(d,e.id,cur))r.filled++}catch(x){r.failed.push({id:e.id,reason:String(x&&x.message||x).slice(0,160)})}
+      if(onStep)onStep(r.filled+r.failed.length,r.total)}}));return r;
+  }
   // 한 문항. 결과: saved | exists | keyFilled
   async function registerOne(d,book,p){
     const [cur,key]=await Promise.all([d.db.get('problems',p.id),d.db.get('problemKeys',p.id)]);
@@ -77,10 +92,10 @@
   // d:{db,storage,entries,now,beat?} → 결과. onStep(처리 수, 전체, 단계)
   async function registerBundle(d,b,onStep){
     const before=await snapshot(d.entries),fresh=b.problems.filter(p=>!before.has('problems/'+p.id)),test=testPick(fresh),testIds=new Set(test.map(p=>p.id));
-    const r={title:b.book.title,total:b.problems.length,saved:0,exists:0,keyFilled:0,failed:[],tested:test.length,testFailed:[],stopped:false,changedExisting:[]};
+    const r={title:b.book.title,total:b.problems.length,saved:0,exists:0,keyFilled:0,typeFilled:0,failed:[],tested:test.length,testFailed:[],stopped:false,changedExisting:[]};
     let done=0;const mine=new Set();
     const pool=async(rows,label)=>{let next=0,streak=0;await Promise.all(Array.from({length:PARALLEL},async()=>{while(next<rows.length&&!r.stopped){const p=rows[next++];
-      try{const s=await registerOne(d,b.book,p);r[s]++;if(s==='keyFilled')mine.add('problemKeys/'+p.id);streak=0}catch(e){r.failed.push({id:p.id,reason:String(e&&e.message||e).slice(0,160)});if(++streak>=3)r.stopped=true}
+      try{const s=await registerOne(d,b.book,p);r[s]++;if(s==='keyFilled')mine.add('problemKeys/'+p.id);if(s!=='saved'&&await fillType(d,p.id,await d.db.get('problems',p.id))){r.typeFilled++;mine.add('problems/'+p.id)}streak=0}catch(e){r.failed.push({id:p.id,reason:String(e&&e.message||e).slice(0,160)});if(++streak>=3)r.stopped=true}
       done++;onStep(done,r.total,label);if(done%20===0&&d.beat)await d.beat().catch(()=>{})}}))};
     await pool(test,'시험 등록');
     for(const p of test)if(!r.failed.some(f=>f.id===p.id)){const e=await verifyOne(d,p);if(e)r.testFailed.push({id:p.id,reason:e})}
@@ -95,20 +110,21 @@
 
   // 성과 숫자: 실제 DB 문서만 센다.
   function stats(problems,keys){
-    const km=new Map(keys.map(k=>[k.id,k.data])),zero=()=>({registered:0,usable:0,gradable:0,typed:0}),all=zero(),by=new Map();
+    const km=new Map(keys.map(k=>[k.id,k.data])),zero=()=>({registered:0,usable:0,gradable:0,typed:0}),all=zero(),by=new Map();let held=0,linkable=0;
     for(const {id,data:p} of problems){
       const k=km.get(id),filled=!!k&&(has(k.answer)||(k.acceptedAnswers||[]).some(has)),content=has(p.imageUrl)||has(p.cropKey)||has(p.problemText);
-      const usable=content&&(!p.status||p.status==='active')&&(filled||p.type==='constructed');
+      if(p.classificationHold)held++;if(TM.missingType(id,p))linkable++;
+      const usable=p.excludeFromExam!==true&&content&&(!p.status||p.status==='active')&&(filled||p.type==='constructed');
       const add={registered:1,usable:+usable,gradable:+(usable&&p.type!=='constructed'&&filled&&k.autoGradeAllowed!==false),typed:+(has(p.primaryTypeId)&&p.classificationPending!==true)};
       const kind=String(p.sourceKey||'').startsWith('bundle:')?'묶음':p.dedupMode==='office'?'PDF 자동':'직접 올림',name=kind+' · '+(p.sourceName||p.bookName||'출처 이름 없음');
       if(!by.has(name))by.set(name,zero());for(const t of [all,by.get(name)])for(const f in add)t[f]+=add[f];
     }
-    return {all,rows:[...by].map(([name,v])=>({name,...v})).sort((a,b)=>b.registered-a.registered)};
+    return {all,held,linkable,rows:[...by].map(([name,v])=>({name,...v})).sort((a,b)=>b.registered-a.registered)};
   }
   const line=s=>'등록 '+s.registered+' · 출제 가능 '+s.usable+' · 채점 가능 '+s.gradable+' · 유형 분류 완료 '+s.typed;
-  function statsText(s,jobs,at){return ['M&m 문제은행 현황 '+(at||''),'전체: '+line(s.all),'','[자료별]'].concat(s.rows.map(r=>'- '+r.name+': '+line(r)),'','[접수한 파일 '+jobs.length+'개]',
+  function statsText(s,jobs,at){return ['M&m 문제은행 현황 '+(at||''),'전체: '+line(s.all)].concat(s.held?['유형 별도 관리 '+s.held+'문항(보존 중)']:[],['','[자료별]'],s.rows.map(r=>'- '+r.name+': '+line(r)),'','[접수한 파일 '+jobs.length+'개]',
     jobs.map(j=>'- '+(j.name||j.title)+': '+(j.stateLabel||j.state)+(j.task==='bundle-register'?'':(j.pdfKey?' · 원본 보관됨':' · 원본 없음'))+(j.message?' · '+j.message:'')))
     .flat().join('\n')}
-  const api={parseBundle,bundleError,bundleDocs,registerBundle,stats,statsText,TEST_SIZE};
+  const api={parseBundle,bundleError,bundleDocs,registerBundle,linkTypes,stats,statsText,TEST_SIZE};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.MnmOfficeBundle=api;
 })(typeof self!=='undefined'?self:this);

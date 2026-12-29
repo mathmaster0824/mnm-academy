@@ -12847,6 +12847,7 @@ function setExamMakerFlagMatch(value){examMakerStore.filter.flagMatch=value==='a
 function examMakerProblemType(p){return String(p.subtype||p.primaryTypeName||p.primaryTypeId||'').trim();}
 function examMakerOptions(keys){const values=new Set();(examMakerStore.candidates||[]).forEach(p=>keys.map(k=>p?.[k]).filter(Boolean).forEach(v=>values.add(String(v).trim())));return [...values].filter(Boolean).sort((a,b)=>a.localeCompare(b,'ko'));}
 function examMakerMatchesFilter(p){
+  if(p.excludeFromExam===true)return false;   // 오류 검토 중인 문항은 시험지에 넣지 않는다
   const f=examMakerStore.filter,q=String(f.q||'').trim().toLowerCase();
   const text=[problemText(p),p.sourceName,p.bookName,p.problemNo,p.grade,p.semester,p.majorUnit,p.middleUnit,p.smallUnit,p.subtype,p.primaryTypeName,p.primaryTypeId].filter(Boolean).join(' ').toLowerCase();
   const selectedFlags=[];

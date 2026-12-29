@@ -64,3 +64,26 @@ test('묶음의 원본 PDF를 넣으면 보관·연결만 하고 문항을 또 �
 test('잘못된 묶음은 아무것도 쓰지 않는다',async()=>{
   const db=memdb(),o=new Office({db,storage:storage(),engine:engine(1),owner:'a'}),b=bundle(3);b.problems[1].answer='';const f=asFile(b),[m]=await o.intake([f]);assert.equal((await o.run(m.id,f)).state,'error');assert.equal(db.s.problems,undefined);
 });
+
+test('확정 유형: 713 = 연결 702 + 별도 관리 11, 28개 유형 모두 쓰이고 이름만으로는 연결하지 않는다',()=>{
+  const TM=require('../problem-type-map.js'),{TYPES}=require('../problem-types.js'),m22=TYPES.filter(t=>t.course==='M2-2');
+  assert.equal(m22.length,28);assert.equal(new Set(TYPES.map(t=>t.id)).size,TYPES.length);assert.equal(TYPES.filter(t=>t.course==='M3-1').length,18);
+  assert.equal(TM.linked.length,702);assert.equal(TM.held.length,11);assert.equal(new Set([...TM.linked,...TM.held]).size,713);
+  assert.deepEqual(new Set(TM.linked.map(i=>TM.typeFields(i).primaryTypeId)).size,28);assert.equal(linkCommonType('이등변삼각형',{grade:'중2',semester:'2학기'}),null);
+  for(const i of TM.held){const f=TM.typeFields(i);assert.equal(f.classificationPending,true);assert.ok(f.classificationNote);assert.ok(!f.primaryTypeId)}
+  assert.equal(TM.typeFields('TW22-04-F096').excludeFromExam,true);assert.equal(TM.typeFields('MJ-CM1-01-1-01'),null);
+});
+test('확정 유형: 새 문항은 연결해 등록, 이미 있던 문항은 빈 유형 칸만 채우고 원장이 정한 유형·정답은 그대로',async()=>{
+  const db=memdb(),o=new Office({db,storage:storage(),engine:engine(1),owner:'a'}),b=bundle(6);['TW22-01-S001','TW22-01-S002','TW22-01-S003','TW22-01-S089','TW22-04-F096','TW22-05-G001'].forEach((id,i)=>b.problems[i].id=id);b.book.id='TW22';
+  const a={problemText:'예전 등록',imageUrl:'x',middleUnit:'원장 단원',status:'active'},own={...a,primaryTypeId:'원장유형'};
+  await db.set('problems','TW22-01-S001',a);await db.set('problemKeys','TW22-01-S001',{answer:'원장 답'});await db.set('problems','TW22-01-S002',own);await db.set('problemKeys','TW22-01-S002',{answer:'8'});await db.set('problems','direct',a);
+  const s0=await o.stats();assert.equal(s0.linkable,1);
+  const f=asFile(b),[m]=await o.intake([f]),r=await o.run(m.id,f);assert.equal(r.state,'done',r.error);assert.deepEqual([r.bundle.saved,r.bundle.exists,r.bundle.typeFilled,r.bundle.registered],[4,2,1,6]);
+  const g=i=>db.s.problems.get(i),t=g('TW22-01-S001');assert.equal(t.primaryTypeId,'M2-2-U01-T01');for(const k in a)assert.equal(t[k],a[k]);assert.deepEqual(g('TW22-01-S002'),own);assert.deepEqual(g('direct'),a);assert.equal(db.s.problemKeys.get('TW22-01-S001').answer,'원장 답');
+  assert.equal(g('TW22-01-S003').classificationPending,false);assert.equal(g('TW22-01-S089').classificationHold,'composite');assert.equal(g('TW22-04-F096').excludeFromExam,true);
+  const s=await o.stats();assert.deepEqual([s.all.registered,s.all.typed,s.held,s.linkable],[7,4,2,0]);assert.equal(s.all.usable,5);assert.match(B.statsText(s,[],''),/별도 관리 2문항/);
+});
+test('확정 유형 연결 버튼: 파일 없이도 빈 칸만 채우고 두 번 눌러도 같다',async()=>{
+  const db=memdb(),o=new Office({db,storage:storage(),engine:engine(1),owner:'a'});for(const i of ['TW22-05-G001','TW22-01-T015','etc'])await db.set('problems',i,{problemText:i,imageUrl:'x'});
+  assert.deepEqual(await o.linkTypes(),{total:2,filled:2,failed:[]});assert.deepEqual(await o.linkTypes(),{total:0,filled:0,failed:[]});assert.deepEqual(db.s.problems.get('etc'),{problemText:'etc',imageUrl:'x'});
+});

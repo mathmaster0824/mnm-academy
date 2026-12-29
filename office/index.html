@@ -28,7 +28,7 @@ details{margin-top:6px}summary{cursor:pointer;color:var(--muted);font-size:13px}
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore-compat.js"></script>
 <script src="../textbook-extract-rules.js?v=20261216-office"></script><script src="../textbook-text-pdf.js?v=20261216-office"></script><script src="../textbook-batch-pipeline.js?v=20261216-office"></script>
-<script src="../textbook-pdfjs-extract.js?v=20261216-office"></script><script src="office-storage.js?v=20261229-bundle"></script><script src="office-engine.js?v=20261216-office"></script><script src="../textbook-material.js?v=20261229-material"></script><script src="../problem-types.js?v=20261229-bundle"></script><script src="office-bundle.js?v=20261229-bundle"></script><script src="office-core.js?v=20261229-bundle"></script>
+<script src="../textbook-pdfjs-extract.js?v=20261216-office"></script><script src="office-storage.js?v=20261229-bundle"></script><script src="office-engine.js?v=20261216-office"></script><script src="../textbook-material.js?v=20261229-material"></script><script src="../problem-types.js?v=20261229-m22"></script><script src="../problem-type-map.js?v=20261229-m22"></script><script src="office-bundle.js?v=20261229-m22"></script><script src="office-core.js?v=20261229-m22"></script>
 <script type="module">
 // ── 수학훈련소와 같은 Firebase 프로젝트·같은 원장 로그인·같은 Worker 를 쓴다(새 서버·새 키·새 비용 없음) ──
 const firebaseConfig={apiKey:"AIzaSyA4Uf5jRBd5K9CKU-W4l0Rk5KvQDp-Rq2M",authDomain:"math-master-6a888.firebaseapp.com",projectId:"math-master-6a888",storageBucket:"math-master-6a888.firebasestorage.app",messagingSenderId:"943375843047",appId:"1:943375843047:web:116ce75ba8d15cb126ec42"};
@@ -67,8 +67,9 @@ async function runJob(id,opt){
   if(after&&after.state==='done'){files.delete(id);view.recount=true}   // 끝나지 않은 파일은 이 화면에서 다시 시도할 수 있게 남겨 둔다
   if(!view.busy.size)keepAwake(false);await refresh()}
 async function loadStats(){view.statsMsg='실제 문제은행을 세는 중…';render();try{await ensureOffice();view.stats=await office.stats();view.statsAt=new Date().toLocaleString('ko-KR');view.statsMsg='';await db.set('officeReports','stats',{stats:view.stats,at:view.statsAt})}catch(e){view.statsMsg='세지 못했습니다: '+e.message}render()}
+async function linkTypes(){view.statsMsg='확정된 유형을 연결하는 중…';render();let m='';try{await ensureOffice();const r=await office.linkTypes();m='유형 연결 '+r.filled+'문항'+(r.failed.length?' · 실패 '+r.failed.length:'')+'. 문제·정답·학생 기록은 그대로입니다.'}catch(e){m='유형을 연결하지 못했습니다: '+e.message}await loadStats();view.chat.push({me:0,t:m});render()}
 function statsHtml(){const s=view.stats,c=(n,t)=>'<div class="desk"><small>'+t+'</small><div style="font-size:24px;font-weight:800">'+n+'</div></div>';
-  return '<div class="card" id="stats"><div class="row"><h3 class="grow">문제은행 현황 (실제 DB 기준)</h3><button class="btn" data-act="stats">새로 세기</button>'+(s?'<button class="btn pri" data-act="copystats">현황 복사</button>':'')+'</div>'+(view.statsMsg?'<div class="m">'+esc(view.statsMsg)+'</div>':'<div class="m">'+(view.statsAt?esc(view.statsAt)+' 기준':'[새로 세기]를 누르면 직접 올린 문항까지 모두 셉니다.')+'</div>')
+  return '<div class="card" id="stats"><div class="row"><h3 class="grow">문제은행 현황 (실제 DB 기준)</h3><button class="btn" data-act="stats">새로 세기</button>'+(s?'<button class="btn pri" data-act="copystats">현황 복사</button>'+(s.linkable?'<button class="btn" data-act="linktypes">확정 유형 연결 '+s.linkable+'문항</button>':''):'')+'</div>'+(view.statsMsg?'<div class="m">'+esc(view.statsMsg)+'</div>':'<div class="m">'+(view.statsAt?esc(view.statsAt)+' 기준':'[새로 세기]를 누르면 직접 올린 문항까지 모두 셉니다.')+'</div>')
   +(s?'<div class="desks">'+c(s.all.registered,'등록')+c(s.all.usable,'출제 가능')+c(s.all.gradable,'채점 가능')+c(s.all.typed,'유형 분류 완료')+'</div><details><summary>자료별 보기</summary>'+s.rows.map(r=>'<div class="m">'+esc(r.name)+' — 등록 '+r.registered+' · 출제 '+r.usable+' · 채점 '+r.gradable+' · 유형 '+r.typed+'</div>').join('')+'</details>':'')+'</div>'}
 let queue=Promise.resolve(),waiting=0;const enqueue=(id,o)=>{waiting++;queue=queue.then(()=>runJob(id,o)).catch(()=>{}).then(()=>{if(!--waiting&&view.recount){view.recount=false;return loadStats()}})};   // 모든 작업이 끝난 뒤 한 번만 센다
 async function intake(list){
@@ -124,7 +125,7 @@ document.addEventListener('click',async e=>{const t=e.target.closest('[data-tab]
   if(t.dataset.tab){view.tab=t.dataset.tab;render();return}
   const a=t.dataset.act,id=t.dataset.id;await ensureOffice();
   if(a==='resume')enqueue(id);else if(a==='retry'){await office._patch(id,{state:'queued',lease:null,message:''});enqueue(id)}else if(a==='revision'){await office._patch(id,{state:'queued',allowRevision:true,lease:null,message:''});enqueue(id,{allowRevision:true})}
-  else if(a==='stats')loadStats();else if(a==='copystats'){try{await navigator.clipboard.writeText(MnmOfficeBundle.statsText(view.stats,view.data.jobs.map(j=>({...j,stateLabel:STATE[j.state]})),view.statsAt));t.textContent='복사됨'}catch(_){t.textContent='복사하지 못했습니다'}}
+  else if(a==='stats')loadStats();else if(a==='linktypes')linkTypes();else if(a==='copystats'){try{await navigator.clipboard.writeText(MnmOfficeBundle.statsText(view.stats,view.data.jobs.map(j=>({...j,stateLabel:STATE[j.state]})),view.statsAt));t.textContent='복사됨'}catch(_){t.textContent='복사하지 못했습니다'}}
   else if(a==='cancelresume'){clearTimeout(view.resumeTimer);view.resume=null;render()}
   else if(a==='copy'){const tk=(await db.get('officeTasks',id));try{await navigator.clipboard.writeText(tk.prompt);t.textContent='복사됨'}catch(_){t.textContent='길게 눌러 직접 복사하세요'}}
   else if(a==='saveres'){const ta=document.querySelector('[data-res="'+id+'"]');await office.saveHandoffResult(id,ta.value);await refresh()}
