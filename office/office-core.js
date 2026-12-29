@@ -5,6 +5,7 @@
  * 모든 단계는 officeJobs 문서에 남아서, 브라우저를 닫았다 다시 열면 같은 자리에서 이어 한다(이어서 실행). */
 (function(root){
   const T=(typeof require!=='undefined'&&typeof module!=='undefined')?require('../textbook-text-pdf.js'):root.MnmTextbookTextPdf;
+  const M=(typeof require!=='undefined'&&typeof module!=='undefined')?require('../textbook-material.js'):root.MnmTextbookMaterial;
   const B=(typeof require!=='undefined'&&typeof module!=='undefined')?require('../textbook-batch-pipeline.js'):root.MnmTextbookBatch;
   const LEASE_MS=45*1000;
   const STATE={queued:'접수',uploading:'원본 보관 중',analyzing:'분석 중',registering:'등록 중',done:'등록 완료',duplicate:'중복(자동 제외)',review:'검수함',scan:'스캔 대기',error:'오류(기술 담당)',handoff:'AI 인계'};
@@ -28,18 +29,20 @@
       answerVerify:sf.verify,autoGradeAllowed:sf.autoGradeAllowed===true,answerExtractedText:String(sf.extracted||'').slice(0,500),answerCross:sf.cross||'none',answerImageKey:up.key,answerVerifyBasis:sf.basis||'',
       answerSourceFile:j.name,answerSourcePage:it.page,answerLinkBasis:'office-blue-region',updatedAt:now};
     const text=(it.problemWords||[]).map(w=>w.t).join(' ').replace(/\s+/g,' ').trim().slice(0,600);
+    const meta=(j&&j.meta)||{},mf=M.materialFlags(meta.materialType||'textbook');
+    const typeName=String(it.typeName||'').slice(0,80),typeNo=it.typeNo?String(it.typeNo):'';
     const problem={
-      problemText:text,type:isMc?'mc':'short',questionFormat:isMc?'multiple_choice':'short_answer',points:1,grade:'',semester:'',majorUnit:'',middleUnit:'',smallUnit:'',
-      curriculumVersion:'2022-revised',curriculumId:'',primaryUnitId:'',linkedUnitIds:[],primaryTypeId:'',primaryTypeName:'',secondaryTypeIds:[],problemRole:'',difficultyConfirmed:null,conditionTags:[],representationTags:[],
-      mainConceptId:'',relatedConceptIds:[],conceptTags:[],geometryStructure:'',askType:'',solutionSkills:[],predictedDifficulty:'',materialKind:'textbook',
-      school:'',examYear:null,examTerm:'',examType:'',pastExam:false,isPastExam:false,majorQuestion:false,isKeyProblem:false,isFrequent:false,
+      problemText:text,type:isMc?'mc':'short',questionFormat:isMc?'multiple_choice':'short_answer',points:1,grade:meta.grade||'',semester:meta.semester||'',majorUnit:meta.majorUnit||'',middleUnit:meta.middleUnit||'',smallUnit:'',
+      curriculumVersion:'2022-revised',curriculumId:'',primaryUnitId:'',linkedUnitIds:[],primaryTypeId:'',primaryTypeName:typeName,secondaryTypeIds:[],problemRole:it.representative?'representative':'',difficultyConfirmed:null,conditionTags:[],representationTags:[],
+      mainConceptId:'',relatedConceptIds:[],conceptTags:[],geometryStructure:'',askType:'',solutionSkills:[],predictedDifficulty:'',materialKind:mf.materialKind,materialType:mf.materialType,materialTypeSource:meta.materialTypeConfirmed?'director':(meta.source||'default'),isVariant:mf.isVariant,
+      school:meta.school||'',examYear:meta.examYear||null,examTerm:meta.examTerm||'',examType:meta.examType||'',pastExam:mf.pastExam,isPastExam:mf.pastExam,majorQuestion:false,isKeyProblem:false,isFrequent:false,
       analysis:{version:'office-1',method:'office-text-pdf',reviewedAt:null},
       imageUrl:up.url,cropKey:up.key,cropHash:'',sourceId:bookId,sourceName:j.title,sourcePage:it.page,sourceProblemNo:String(+it.problemNo),occurrenceId:pid,
       sourceKey:'office:'+bookId,sourceKeys:['office:'+bookId],originTypes:['office-pdf'],
       provenance:{sourceId:bookId,page:it.page,problemNo:String(+it.problemNo),draftId:'',ingestVersion:'office-1',origins:[]},
       dedupFingerprint:'office1:'+bookId+':'+pad4(it.problemNo),dedupFingerprintVersion:'office-1',dedupMode:'office',searchTokens:[],
-      officeBookId:bookId,classificationPending:true,status:'active',createdAt:now,updatedAt:now};
-    return {key,problem};
+      officeBookId:bookId,representative:!!it.representative,typeNo:typeNo,classificationPending:!typeName,classificationSource:typeName?'extract':'',status:'active',createdAt:now,updatedAt:now};
+    return {key,problem:M.protectExisting(problem,c.existing),fresh:!c.existing};
   }
   class Office{
     // deps: {db, storage, engine, owner, tick?(ms), log?}
@@ -66,7 +69,8 @@
         if(ex&&(ex.state==='error'||RUNNING.includes(ex.state))){   // 오류·중단된 작업에 같은 파일을 다시 첨부하면 그 파일로 다시 시작
           await this._patch(id,{state:'queued',lease:null,message:'다시 첨부되어 재시도'});made.push({id,state:'queued',name:f.name,file:f,revived:true});continue}
         if(ex){made.push({id,state:ex.state,name:f.name,existing:true});continue}
-        await this.db.set('officeJobs',id,{id,name:f.name,size:f.size||0,sha256:sha,title:bookTitleFromName(f.name),staff:a.staff,staffName:a.staffName,task:a.task,
+        const g=M.guessMeta(f.name),explicit=f.meta||{},meta=Object.assign({},g,explicit,{materialTypeConfirmed:!!explicit.materialType});
+        await this.db.set('officeJobs',id,{id,name:f.name,size:f.size||0,sha256:sha,title:bookTitleFromName(f.name),meta,staff:a.staff,staffName:a.staffName,task:a.task,
           state:'queued',phase:'접수',progress:{done:0,total:0},pdfKey:'',pdfStored:false,aiCalls:0,errors:[],createdAt:this.now(),updatedAt:this.now(),runner:'browser'});
         made.push({id,state:'queued',name:f.name,file:f});
       }
@@ -145,7 +149,8 @@
           const c=byNo.get(String(it.problemNo)),pid='of_'+bookId+'_'+pad4(it.problemNo);
           if(!c||c.leak>0.001){skipped.push({no:+it.problemNo,reason:!c?'이미지 생성 실패':'정답이 이미지에 남아 있어 제외'});continue}
           const up=await this.storage.putCrop(c.blob,{bookId,no:it.problemNo});
-          const docs=buildProblemDocs({bookId,job:j,item:it,up,now:this.now(),pid});
+          const existing=await this.db.get('problems',pid);
+          const docs=buildProblemDocs({bookId,job:j,item:it,up,now:this.now(),pid,existing});
           // 정답키(학생 비공개)를 먼저 쓰고, 공개 문제를 나중에 쓴다 — 보이는 문제는 항상 정답키가 있다
           await this.db.set('problemKeys',pid,docs.key,{merge:true});
           await this.db.set('problems',pid,docs.problem,{merge:true});
@@ -172,6 +177,6 @@
     }
     async saveHandoffResult(id,text){await this.db.update('officeTasks',id,{result:String(text||'').slice(0,20000),status:'결과 수신',receivedAt:this.now()})}
   }
-  const api={Office,buildProblemDocs,assign,STATE,RUNNING,LEASE_MS,bookTitleFromName,pad4};
+  const api={Office,buildProblemDocs,M,assign,STATE,RUNNING,LEASE_MS,bookTitleFromName,pad4};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.MnmOffice=api;
 })(typeof self!=='undefined'?self:this);
