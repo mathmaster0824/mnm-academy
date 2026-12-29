@@ -1,6 +1,6 @@
 <!doctype html><meta charset="utf-8"><title>office e2e harness</title>
 <script src="/textbook-extract-rules.js"></script><script src="/textbook-text-pdf.js"></script><script src="/textbook-batch-pipeline.js"></script><script src="/textbook-pdfjs-extract.js"></script>
-<script src="/office/office-engine.js"></script><script src="/office/office-core.js"></script>
+<script src="/textbook-material.js"></script><script src="/problem-types.js"></script><script src="/office/office-bundle.js"></script><script src="/office/office-engine.js"></script><script src="/office/office-core.js"></script>
 <script type="module">
 // 실제 브라우저(Chrome)에서 같은 모듈로 통합 시험을 돈다. 저장소는 메모리, 보관소(R2)는 Map — 운영 데이터 접근 없음.
 const pdfjs=await import('/pdfjs/pdf.min.mjs');pdfjs.GlobalWorkerOptions.workerSrc='/pdfjs/pdf.worker.min.mjs';

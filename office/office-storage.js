@@ -41,7 +41,8 @@
       async getPdf(key){
         if(String(key).startsWith('pdfjob:')){const r=await F(env.api+'/pdf-imports/'+key.slice(7)+'/source',{headers:await hdr()});if(!r.ok)throw new Error('보관된 원본을 읽지 못함 (HTTP '+r.status+')');return new Uint8Array(await r.arrayBuffer())}
         const r=await F(env.api+'/photo?key='+encodeURIComponent(key));if(!r.ok)throw new Error('보관된 원본을 읽지 못함 (HTTP '+r.status+')');return new Uint8Array(await r.arrayBuffer())},
-      async putCrop(blob,m){const f=new FormData();f.append('file',blob,'p'+m.no+'.jpg');f.append('kind','problem-crop');f.append('category','problem-crop');f.append('studentId','problem-bank');
+      async imageOk(url){try{const r=await F(url);return r.ok&&/^image\//.test(r.headers.get('content-type')||'')&&(await r.arrayBuffer()).byteLength>100}catch(_){return false}},
+      async putCrop(blob,m){const f=new FormData();const cat=m.category||'problem-crop';f.append('file',blob,'p'+m.no+(blob.type==='image/png'?'.png':'.jpg'));f.append('kind',cat);f.append('category',cat);f.append('studentId','problem-bank');
         const o=await call('/upload',{method:'POST',body:f});if(!o.key)throw new Error('문제 이미지 저장 실패');return {key:o.key,url:env.api+'/photo?key='+encodeURIComponent(o.key)}}
     };
   }

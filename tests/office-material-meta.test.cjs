@@ -26,7 +26,7 @@ test('등록 문서: 자료 종류·기출·학년·학기·단원이 저장되�
   const d=buildProblemDocs({...base,job,item:{...base.item,representative:true,typeNo:3,typeName:'닮음비 구하기'}}).problem;
   assert.equal(d.materialType,'school_exam');assert.equal(d.materialKind,'exam');assert.equal(d.pastExam,true);assert.equal(d.isPastExam,true);
   assert.equal(d.school,'남악중');assert.equal(d.examYear,2026);assert.equal(d.grade,'중2');assert.equal(d.majorUnit,'닮음');
-  assert.equal(d.primaryTypeName,'닮음비 구하기');assert.equal(d.problemRole,'representative');assert.equal(d.typeNo,'3');assert.equal(d.classificationPending,false);
+  assert.equal(d.primaryTypeName,'');assert.equal(d.sourceTypeLabel,'닮음비 구하기');   // 공통 유형 ID가 확인되기 전에는 교재 유형 이름만 보존assert.equal(d.problemRole,'representative');assert.equal(d.typeNo,'3');assert.equal(d.classificationPending,true);
   const e=buildProblemDocs({...base,job:{name:'t.pdf',title:'t',meta:{materialType:'predicted'}}}).problem;
   assert.equal(e.pastExam,false);assert.equal(e.materialKind,'textbook');assert.equal(e.classificationPending,true);   // 유형 없음 → 확인 대기로 표시
   assert.equal(buildProblemDocs({...base,job:{name:'x',title:'x'}}).problem.materialType,'textbook');   // 메타 없는 기존 작업도 동작
@@ -37,7 +37,7 @@ test('이미 등록·수동 분류된 문서는 재등록해도 덮어쓰지 않
   const r=buildProblemDocs({...base,job,existing});
   const p=r.problem;
   ['grade','majorUnit','primaryTypeId','primaryTypeName','pastExam','isPastExam','majorQuestion','problemRole','conceptTags'].forEach(k=>assert.equal(k in p,false,k+' 은 덮어쓰면 안 됨'));
-  assert.equal(p.problemText!==undefined,true);assert.equal(p.sourceProblemNo,'1');assert.equal(r.fresh,false);
+  assert.equal('problemText' in p,false);assert.equal('status' in p,false);assert.equal(r.fresh,false);
   const confirmed=buildProblemDocs({...base,job,existing:{materialTypeConfirmed:true,materialType:'school_exam',materialKind:'exam',pastExam:false}}).problem;
   assert.equal('materialType' in confirmed,false);
 });

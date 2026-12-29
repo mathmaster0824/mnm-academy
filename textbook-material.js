@@ -40,16 +40,23 @@
     return out;
   }
   // 이미 사람이 입력했거나 확정된 값은 덮어쓰지 않는다(재등록·재시도가 수동 분류를 지우지 않게).
-  const PROTECT=['grade','semester','majorUnit','middleUnit','smallUnit','curriculumId','primaryUnitId','primaryTypeId','primaryTypeName','problemRole','difficultyConfirmed','school','examYear','examTerm','examType','majorQuestion','isKeyProblem','isFrequent','conceptTags','solutionSkills','secondaryTypeIds'];
+  const PROTECT=['grade','semester','majorUnit','middleUnit','smallUnit','curriculumId','primaryUnitId','primaryTypeId','primaryTypeName','problemTypeName','sourceTypeLabel','problemRole','difficultyConfirmed','school','examYear','examTerm','examType','majorQuestion','isKeyProblem','isFrequent','conceptTags','solutionSkills','secondaryTypeIds'];
   const filled=v=>Array.isArray(v)?v.length>0:(v!==''&&v!==null&&v!==undefined&&v!==false);
   function protectExisting(problem,existing){
     if(!existing)return problem;
-    const p=Object.assign({},problem);
-    PROTECT.forEach(k=>{if(filled(existing[k]))delete p[k]});
-    if(existing.pastExam||existing.isPastExam){delete p.pastExam;delete p.isPastExam}           // 기출 표시는 한 번 켜지면 끄지 않는다
-    if(existing.materialTypeConfirmed===true){['materialType','materialKind','pastExam','isPastExam','isVariant','materialTypeSource'].forEach(k=>delete p[k])}
-    if(filled(existing.primaryTypeId)||filled(existing.primaryTypeName)){delete p.classificationPending;delete p.classificationSource}
+    // 이미 등록된 문항은 비어 있는 분류 칸만 채운다. 문제 본문·그림·답 종류·사용 중지·등록일·기출 표시는 그대로 둔다.
+    const p={},typed=['primaryTypeId','primaryTypeName','problemTypeName'].some(k=>filled(existing[k])),typeKeys=['primaryTypeId','primaryTypeName','problemTypeName','classificationPending','classificationSource'];
+    PROTECT.forEach(k=>{if(k in problem&&filled(problem[k])&&!filled(existing[k])&&!(typed&&typeKeys.includes(k)))p[k]=problem[k]});
+    if(!typed&&filled(problem.primaryTypeId)){p.classificationPending=problem.classificationPending;p.classificationSource=problem.classificationSource}
+    if(!('materialType' in existing)&&!existing.pastExam&&!existing.isPastExam&&existing.materialTypeConfirmed!==true)['materialType','materialKind','pastExam','isPastExam','isVariant','materialTypeSource'].forEach(k=>{if(k in problem)p[k]=problem[k]});
+    if(Object.keys(p).length)p.updatedAt=problem.updatedAt;
     return p;
+  }
+  // 정답 기록이 이미 있으면 빈 기록일 때만 채운다(원장이 고친 정답·채점 허용 여부를 지키기 위해).
+  function protectExistingKey(key,existing){
+    if(!existing)return key;
+    if(filled(existing.answer)||(existing.acceptedAnswers||[]).some(filled)||existing.answerVerify==='verified')return {};
+    const k={};Object.keys(key).forEach(f=>{if(!filled(existing[f])||f==='autoGradeAllowed'||f==='answerVerify'||f==='updatedAt')k[f]=key[f]});return k;
   }
   // 기출 변형문제 ↔ 원본 기출 문항 연결(양방향). db 는 {get,set} 만 쓴다.
   async function linkVariant(db,variantId,originalIds,now){
@@ -60,6 +67,6 @@
       await db.set('problems',oid,{variantProblemIds:[...new Set([...(o.variantProblemIds||[]),variantId])],updatedAt:at},{merge:true})}
     return {variantId,linked:ids.length};
   }
-  const api={MATERIAL_TYPES,materialFlags,guessMeta,protectExisting,linkVariant,PROTECT};
+  const api={MATERIAL_TYPES,materialFlags,guessMeta,protectExisting,protectExistingKey,linkVariant,PROTECT};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.MnmTextbookMaterial=api;
 })(typeof self!=='undefined'?self:this);
