@@ -1455,6 +1455,7 @@ function closeModal(){ document.getElementById('modalBg').style.display='none'; 
 
 /* ---------------- LIGHTBOX (여러 장 넘겨보기 지원) ---------------- */
 let lbArray = [];
+let lbLabels = [];   // 사진마다 붙는 이름표(예: 숙제 사진·풀이 과정·타이머). 없으면 빈 배열
 let lbIndex = 0;
 function getPhotoArray(kind, a, b){
   if(kind==='sub'){ const s = db.submissions[a]; return s ? (s[b]||[]) : []; }
@@ -1471,17 +1472,18 @@ function getPhotoArray(kind, a, b){
   return [];
 }
 function openLightboxSet(kind, a, b, idx){
-  lbArray = getPhotoArray(kind, a, b);
+  lbArray = getPhotoArray(kind, a, b); lbLabels = [];
   if(!lbArray.length) return;
   lbIndex = idx;
   showLightboxImage();
   document.getElementById('lightbox').style.display='flex';
 }
-function openLightbox(src){ lbArray=[src]; lbIndex=0; showLightboxImage(); document.getElementById('lightbox').style.display='flex'; }
+function openLightbox(src){ lbArray=[src]; lbLabels=[]; lbIndex=0; showLightboxImage(); document.getElementById('lightbox').style.display='flex'; }
 function showLightboxImage(){
   if(!lbArray.length) return;
   document.getElementById('lightboxImg').src = photoSrc(lbArray[lbIndex]);
-  document.getElementById('lbCounter').textContent = lbArray.length>1 ? `${lbIndex+1} / ${lbArray.length}` : '';
+  const lbLab=lbLabels[lbIndex]||'';
+  document.getElementById('lbCounter').textContent = (lbLab?lbLab+(lbArray.length>1?' · ':''):'') + (lbArray.length>1 ? `${lbIndex+1} / ${lbArray.length}` : '');
   const showNav = lbArray.length>1;
   document.getElementById('lbPrev').style.display = showNav ? 'flex':'none';
   document.getElementById('lbNext').style.display = showNav ? 'flex':'none';
@@ -2026,7 +2028,7 @@ function weekDates(weekStart){
    휴대폰은 앱 탭을 며칠씩 열어 둔 채로 쓰기 때문에, 고친 버전이 올라가도 예전 화면이 계속 돌 수 있다.
    예전 화면은 지금 보안 규칙과 맞지 않아 저장이 막힐 수 있으므로, 새 버전이 올라오면 새로 고침을 안내한다.
    (배포할 때마다 APP_BUILD 값을 바꾼다) */
-const APP_BUILD='2026-12-21-question-review1';
+const APP_BUILD='2026-12-30a';
 let newVersionReady=false, versionCheckAt=0;
 async function checkAppVersion(force){
   if(location.protocol==='file:') return false;
@@ -3898,7 +3900,7 @@ function renderClassRow(cls, s, date, rec, hwText, bookNames, focusRecommended=f
   const doneCount = assigned.filter(({status})=>status.done).length;
   const hwDateRange = homeworkDateRangeDates(cls.dayGroup, date);
   const canVerify = !!session && session.mode==='director';
-  const dayChecklist = hwDateRange.map(d=>{
+  const dayChecklist = hwDateRange.map(d=>{ const _hwBadge=(()=>{
     const daySub = subForClass(s.id,cls.id,d);
     const dowKey = DAY_KEYS[new Date(d+'T00:00:00').getDay()];
     const claim=homeworkClaimState(daySub,r.homeworkNoDecisions?.[d]);
@@ -3916,7 +3918,7 @@ function renderClassRow(cls, s, date, rec, hwText, bookNames, focusRecommended=f
     }
     if(!clickable) return `<span class="badge ${cls2}" title="${title}" style="margin:2px 3px 0 0;font-size:9px;padding:2px 6px;">${DAY_LABEL[dowKey]} ${mark}</span>`;
     return `<button type="button" class="badge ${cls2} hw-verify" data-hwverify="${d}" data-state="${st}" ${ui&&ui.state==='saving'?'disabled':''} title="${title} (눌러서 인증/미인증 전환)" onclick="toggleHomeworkVerify('${cls.id}','${s.id}','${d}')" style="margin:2px 3px 0 0;font-size:9px;padding:2px 6px;border:1px solid rgba(0,0,0,.12);cursor:pointer;font-family:inherit;">${DAY_LABEL[dowKey]} ${mark}</button>`;
-  }).join('');
+  })(); return _hwBadge+(canVerify?homeworkPhotoButton(s.id,cls.id,d):''); }).join('');
   const verifyMsgs = canVerify ? hwDateRange.map(d=>{ const u=hwVerifyUi[hwVerifyUiKey(s.id,cls.id,d)]; return u&&u.state!=='saving'&&u.msg?`<div data-hwverify-msg="${d}" style="font-size:10px;margin-top:3px;color:${u.state==='error'?'var(--red)':'var(--green)'};">${DAY_LABEL[DAY_KEYS[new Date(d+'T00:00:00').getDay()]]} ${u.msg}</div>`:''; }).join('') : '';
   const submittedCount = hwDateRange.filter(d=>homeworkCountsAsCompleted(subForClass(s.id,cls.id,d),d)).length;
   const totalRangeDays = hwDateRange.length;
@@ -5640,7 +5642,7 @@ function openSolutionLightbox(id){
     const same=x=>me.sourceKey ? x.sourceKey===me.sourceKey : (x.courseId===me.courseId && x.bookKey===me.bookKey && x.pageKey===me.pageKey && x.problemNoKey===me.problemNoKey);
     const group=all.filter(x=>x.photo && same(x)).sort((a,b)=>String(a.uploadedAt||'').localeCompare(String(b.uploadedAt||'')));
     const list=group.length?group:[me];
-    lbArray=list.map(x=>x.photo); lbIndex=Math.max(0,list.findIndex(x=>x.id===id));
+    lbArray=list.map(x=>x.photo); lbLabels=[]; lbIndex=Math.max(0,list.findIndex(x=>x.id===id));
     showLightboxImage(); document.getElementById('lightbox').style.display='flex';
   }catch(e){ console.error(e); }
 }
@@ -7291,6 +7293,27 @@ async function syncHomeworkQualityAfterVerification(clsId,stuId,date){
     }
     return;
   }
+}
+// 반 페이지 숙제 현황: 그날 학생이 올린 숙제 사진·풀이 과정·타이머 사진을 바로 열어 본다 (인증/미인증 전환과 별개 버튼)
+function homeworkPhotoList(sub){
+  if(!sub) return {photos:[],labels:[]};
+  const photos=[],labels=[];
+  const add=(arr,label)=>(Array.isArray(arr)?arr:[]).filter(Boolean).forEach(x=>{ photos.push(x); labels.push(label); });
+  add(sub.hwPhotos,'숙제 사진');
+  if(!(sub.hwPhotos||[]).filter(Boolean).length){ add(sub.photos,'숙제 사진'); if(sub.photo&&!(sub.photos||[]).length) add([sub.photo],'숙제 사진'); }
+  add(sub.practicePhotos,'풀이 과정');
+  add(sub.timerPhotos,'타이머');
+  return {photos,labels};
+}
+function homeworkPhotoButton(stuId,clsId,date){
+  const n=homeworkPhotoList(subForClass(stuId,clsId,date)).photos.length;
+  if(!n) return '';
+  return `<button type="button" class="badge gray hw-photos" data-hwphotos="${date}" title="이 날 올린 숙제·풀이 과정·타이머 사진 보기 (${n}장)" onclick="openHomeworkPhotos('${stuId}','${clsId}','${date}')" style="margin:2px 8px 0 -1px;font-size:9px;padding:2px 6px;border:1px solid rgba(0,0,0,.12);cursor:pointer;">📷${n}</button>`;
+}
+function openHomeworkPhotos(stuId,clsId,date){
+  const {photos,labels}=homeworkPhotoList(subForClass(stuId,clsId,date));
+  if(!photos.length){ alert('이 날 올라온 사진이 없어요.'); return; }
+  lbArray=photos; lbLabels=labels; lbIndex=0; showLightboxImage(); document.getElementById('lightbox').style.display='flex';
 }
 async function toggleHomeworkVerify(clsId,stuId,date){
   if(!session || session.mode!=='director') return;   // 학생에게는 수정 권한이 없다
