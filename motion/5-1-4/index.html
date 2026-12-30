@@ -36,6 +36,7 @@ canvas{display:block;width:100%;height:auto}
 <div class="ask"><b>멈추고 물어보세요</b><p id="q"></p></div>
 <p class="ai">설명 목소리는 AI로 만든 음성입니다.</p>
 </main>
+<style>#parts{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}#parts button{font:inherit;font-size:13px;padding:7px 11px;border-radius:999px;border:1px solid currentColor;background:transparent;color:inherit;cursor:pointer;min-height:36px}#parts button[aria-current=true]{background:#ffb27a;color:#1d1d1d;border-color:#ffb27a;font-weight:700}</style>
 <style>#box{position:relative}#poster{position:absolute;inset:0;width:100%;height:100%;border:0;padding:0;margin:0;background:#0a0e1c;cursor:pointer;display:block;border-radius:inherit;overflow:hidden}#poster img{width:100%;height:100%;object-fit:contain;display:block}#poster i{position:absolute;left:50%;top:50%;width:68px;height:68px;margin:-34px 0 0 -34px;border-radius:50%;background:#d9652aee;box-shadow:0 4px 18px #0007}#poster i:after{content:"";position:absolute;left:26px;top:18px;border:16px solid transparent;border-left:25px solid #fff;border-right:0}#poster:focus-visible{outline:4px solid #ffb27a}</style>
 <script>(()=>{const n=new URLSearchParams(location.search).get('c');if(!/^\d+(-\d+)?$/.test(n||''))return;window.__poster=1;const p=document.createElement('button');p.id='poster';p.type='button';p.setAttribute('aria-label','재생');const m=new Image();m.alt='';m.onerror=()=>m.remove();m.src='t'+n+'.jpg';p.append(m,document.createElement('i'));document.getElementById('box').append(p);const off=()=>p.remove();p.onclick=()=>{off();document.getElementById('play').click()};document.querySelector('.ctl').addEventListener('pointerdown',off,true);document.querySelector('.ctl').addEventListener('keydown',off,true)})()</script>
 
@@ -154,9 +155,16 @@ const SC=[s1,s2,s3,s4,s5,s6,s7,s8].map((f,i)=>({...CU[i],f:t=>{f(t);cap(CU[i].cu
 /* 소리 시각 → 그림 시각: 설명이 길면 그림이 기다려 준다 */
 const WARP=[[[0,0],[0.2,0.2],[5.601,3.2],[11.212,6.2],[16.479,9.2],[21.344,12.2],[27.386,15.2],[31.467,18.2],[36.805,21.2],[44.653,24.2]],[[0,0],[0.2,0.2],[4.683,3.2],[10.745,6.2],[16.549,9.2],[23.255,12.2],[29.52,15.2],[32.69,18.2],[38.065,21.2],[44.059,24.2],[48.902,27.2]],[[0,0],[0.2,0.2],[4.058,3.2],[8.177,6.2],[12.365,9.2],[16.519,12.2],[19.933,15.2],[22.933,18.2],[29.765,21.2],[37.814,24.2]],[[0,0],[0.2,0.2],[3.871,3.2],[6.871,6.2],[10.124,9.2],[15.912,12.2],[22.166,15.2],[28.572,18.2],[32.838,21.2],[38.237,24.2],[46.159,27.2]],[[0,0],[0.2,0.2],[7.405,3.2],[12.289,6.2],[15.573,9.2],[20.094,12.2],[26.302,15.2],[33.705,18.2],[41.565,21.2],[47.505,24.2],[55.588,27.2]],[[0,0],[0.2,0.2],[4.368,3.2],[8.35,6.2],[18.307,9.2],[23.358,12.2],[28.886,15.2],[31.886,18.2],[37.045,21.2],[43.019,24.2]],[[0,0],[0.2,0.2],[5.999,3.2],[13.623,6.2],[17.72,9.2],[24.201,12.2],[28.658,15.2],[32.815,18.2],[38.6,21.2],[45.971,24.2]],[[0,0],[0.2,0.2],[6.228,3.2],[11.416,6.2],[16.287,9.2],[23.942,12.2],[26.942,15.2],[36.198,18.2],[39.198,21.2],[46.131,24.2]]];
 const vis=(i,a)=>{const m=WARP[i];for(let k=1;k<m.length;k++)if(a<=m[k][0]){const [x,y]=m[k-1],[X2,Y2]=m[k];return X2>x?y+(Y2-y)*(a-x)/(X2-x):Y2}return m[m.length-1][1]};
+/*묶음*/const grpD={"101": ["크기가 같은 분수와 약분", ["1", "2", "3", "4"]], "102": ["통분과 크기 비교", ["5", "6", "7", "8"]]}[new URLSearchParams(location.search).get('c')];let grpI=-1;
+if(grpD){const ix=grpD[1].map(n=>SC.findIndex((s,i)=>(s.no||String(i+1))===n)),off=[];let sum=0;const W=[];ix.forEach((i,j)=>{off.push(sum);WARP[i].forEach(p=>W.push([sum+p[0],j*1000+p[1]]));sum+=WARP[i][WARP[i].length-1][0]+.3;W.push([sum,j*1000+WARP[i][WARP[i].length-1][1]])});
+grpI=SC.length;WARP.push(W);SC.push({...SC[ix[0]],no:new URLSearchParams(location.search).get('c'),n:grpD[0],parts:ix,off,f:y=>{const j=Math.min(ix.length-1,Math.floor(y/1000));SC[ix[j]].f(y-j*1000)}})}
+const grpAt=t=>{const o=SC[grpI].off;let j=0;while(j<o.length-1&&t>=o[j+1]-.001)j++;return j};
+/* 소리: 오디오 하나로 차례대로 바꿔 튼다 (휴대폰에서 끊기지 않게) */
+function groupAudio(){const el=new Audio(),url=[],{parts,off}=SC[grpI];let now=-1,rate=1;(async()=>{for(let j=0;j<parts.length;j++)for(let k=0;k<3;k++)try{const r=await fetch('v'+(parts[j]+1)+'.mp3');if(!r.ok)throw 0;url[j]=URL.createObjectURL(await r.blob());if(on&&cur===grpI&&now!==j&&grpAt(t)===j)sound();break}catch{await new Promise(r=>setTimeout(r,900))}})();
+return{get ok(){return !!url[grpAt(t)]},get part(){return now},set playbackRate(v){rate=v;el.defaultPlaybackRate=el.playbackRate=v},get currentTime(){return off[now]+el.currentTime},set currentTime(v){const j=grpAt(v);if(j!==now){now=j;el.src=url[j];el.defaultPlaybackRate=el.playbackRate=rate}el.currentTime=Math.max(0,v-off[j])},get paused(){return el.paused},get seeking(){return el.seeking},get readyState(){return el.readyState},play(){return el.play()},pause(){el.pause()}}}
 SC.forEach((s,i)=>s.d=WARP[i][WARP[i].length-1][0]+.3);
 const NO=i=>SC[i].no||String(i+1),ONE=SC.findIndex((_,i)=>NO(i)===new URLSearchParams(location.search).get('c'));
-const au=WARP.map((_,i)=>{const a=new Audio();if(ONE>=0&&i!=ONE)return a;fetch('v'+(i+1)+'.mp3').then(r=>r.blob()).then(b=>{a.src=URL.createObjectURL(b);a.ok=1;if(on&&cur===i)sound()}).catch(()=>{});return a});let snd=true,blocked=false;
+const au=WARP.map((_,i)=>{if(i===grpI)return groupAudio();const a=new Audio();if(ONE>=0&&i!=ONE)return a;fetch('v'+(i+1)+'.mp3').then(r=>r.blob()).then(b=>{a.src=URL.createObjectURL(b);a.ok=1;if(on&&cur===i)sound()}).catch(()=>{});return a});let snd=true,blocked=false;
 let cur=0,t=0,on=false,last=0;const $=i=>document.getElementById(i);
 function draw(i=cur,tt=t){c.setTransform(1.5,0,0,1.5,0,0);c.globalAlpha=1;c.fillStyle='#fff';c.fillRect(0,0,960,720);SC[i].f(vis(i,tt));if(window.__film)T("AI 음성",944,706,{s:18,al:"right",c:"#8d82a6"})}
 window.__sc=SC;window.__draw=draw;
@@ -168,7 +176,7 @@ function start(){on=true;last=0;sound();cancelAnimationFrame(raf);raf=requestAni
 function stop(){on=false;hush();cancelAnimationFrame(raf);ui()}
 let raf=0;
 function go(i,auto){stop();cur=i;t=0;[...$('tabs').children].forEach((b,k)=>b.setAttribute('aria-pressed',k==i));$('q').textContent=SC[i].q;cv.setAttribute('aria-label',SC[i].n+' 모션');draw();ui();if(auto)start()}
-function loop(n){if(!on)return;if(last)t+=Math.min(.1,(n-last)/1000)*$('rate').value;last=n;const a=au[cur];if(snd&&!a.paused&&!a.seeking&&a.readyState>2&&Math.abs(a.currentTime-t)>.12)t=a.currentTime;if(t>=SC[cur].d){t=SC[cur].d;on=false}draw();ui();if(on)raf=requestAnimationFrame(loop)}
+function loop(n){if(!on)return;if(last)t+=Math.min(.1,(n-last)/1000)*$('rate').value;last=n;const a=au[cur];if(snd&&!a.paused&&!a.seeking&&a.readyState>2&&Math.abs(a.currentTime-t)>.12)t=a.currentTime;if(t>=SC[cur].d){t=SC[cur].d;on=false}else if(grpI===cur&&a.ok&&a.part!==grpAt(t))sound();draw();ui();if(on)raf=requestAnimationFrame(loop)}
 function toggle(){if(on)stop();else{if(t>=SC[cur].d)t=0;start()}}
 $('tabs').innerHTML=SC.map((s,i)=>`<button id="tab${i+1}">${i+1}. ${s.n}</button>`).join('');
 $('tabs').onclick=e=>{const b=e.target.closest('button');if(b){const i=b.id.slice(3)-1;go(i,true);try{history.replaceState(null,'','#c'+(i+1))}catch{}}};
@@ -178,6 +186,8 @@ $('full').onclick=()=>{const r=document.fullscreenElement?document.exitFullscree
 if(ONE>=0){$('tabs').style.display='none';document.querySelector('.unit').textContent+=' · '+document.querySelector('h1').textContent;document.querySelector('h1').textContent=NO(ONE)+'. '+SC[ONE].n;document.title=SC[ONE].n}
 const fromHash=()=>{if(ONE>=0)return ONE;const m=/^#c([1-9])$/.exec(location.hash);return m&&m[1]<=SC.length?m[1]-1:0};
 addEventListener('hashchange',()=>go(fromHash(),true));
+/*묶음 화면*/if(grpD){{const h=document.querySelector('h1');h.textContent=grpD[0];h.style.fontFamily='system-ui,sans-serif';h.style.fontWeight=800}document.title=grpD[0];const b=document.createElement('nav');b.id='parts';b.setAttribute('aria-label','담긴 개념');b.innerHTML=SC[grpI].parts.map((i,j)=>`<button type="button" data-j="${j}">${SC[i].n}</button>`).join('');$('tabs').after(b);b.onclick=e=>{const x=e.target.closest('button');if(!x)return;const go1=on;stop();t=SC[grpI].off[+x.dataset.j]+.01;document.getElementById('poster')?.remove();draw();ui();if(go1||!on)start()};
+let shown=-1;const base=ui;setInterval(()=>{const j=grpAt(t);if(j===shown)return;shown=j;[...b.children].forEach((x,k)=>x.setAttribute('aria-current',k===j));$('q').textContent=SC[SC[grpI].parts[j]].q},200)}
 const still=matchMedia('(prefers-reduced-motion:reduce)').matches;
 go(fromHash(),false);
 Promise.all([`52px ${NUM}`,`700 52px ${NUM}`,`600 34px ${KO}`,`40px ${HD}`,'italic 40px KaTeX_Math'].map(f=>document.fonts.load(f,'가1'))).catch(()=>{}).then(()=>{window.__ready=1;if(!still&&!t&&!on&&!window.__poster)go(cur,true);else draw()});

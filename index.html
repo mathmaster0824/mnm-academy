@@ -4115,7 +4115,8 @@ function vidsInDraftUnit(draft){
 function pickVidUnit(rowKey,unit){
   const draft=(currentSubState._vidAssignDraft||{})[rowKey]; if(!draft) return;
   draft.unit=unit; draft.checked={};
-  vidsInDraftUnit(draft).filter(v=>(v.title||'').startsWith('[모션]')).forEach(v=>{ draft.checked[v.id]=true; });
+  const motions=vidsInDraftUnit(draft).filter(v=>(v.title||'').startsWith('[모션]')), groups=motions.filter(v=>/\/motion\/[\w-]+\/\?c=1\d\d$/.test(v.url||''));
+  (groups.length?groups:motions).forEach(v=>{ draft.checked[v.id]=true; }); // 내용별 묶음이 있으면 묶음만 (예전에 숙제로 낸 낱개는 빼고)
   render();
 }
 function checkVidUnit(rowKey,on){
