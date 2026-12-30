@@ -401,4 +401,4 @@ addEventListener('hashchange',()=>go(fromHash(),true));
 const still=matchMedia('(prefers-reduced-motion:reduce)').matches;
 go(fromHash(),false);
 Promise.all([`52px ${NUM}`,`700 52px ${NUM}`,`600 34px ${KO}`,`40px ${HD}`,'italic 40px KaTeX_Math'].map(f=>document.fonts.load(f,'가1'))).catch(()=>{}).then(()=>{window.__ready=1;if(!still&&!t&&!on&&!window.__poster)go(cur,true);else draw()});
-}</script></body></html>
+}</script><script src="../track.js?v=1" defer></script></body></html>
