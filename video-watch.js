@@ -2,7 +2,7 @@
  *  watch = {m: 100칸을 16진수 25자로 적은 것, p: 본 비율(%), at: 마지막으로 늘어난 때}
  *  90% 이상 보고(①) 필기 사진까지 제출해야(②) 숙제 인증이 끝난다. 유튜브 영상과 WATCH_FROM 이전에 낸 과제는 ②만 확인한다. */
 const WATCH_NEED=90;
-const WATCH_FROM=Date.parse('2026-12-30T00:00:00+09:00');
+const WATCH_FROM=Date.parse('2026-12-30T14:51:00+09:00');
 let videoWatchOpen=null;
 
 function motionPath(url){
