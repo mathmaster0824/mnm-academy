@@ -130,7 +130,7 @@ async function main() {
     assert.equal(await dialog.getByLabel('1번 O/X', { exact: true }).count(), 0);
     await dialog.getByLabel('2번 O/X', { exact: true }).selectOption('X');
     await save.click();
-    await dialog.getByText(/새 풀이 1문항 · 정정 0문항.*다음 미풀이 10번/).waitFor({ timeout: 10000 })
+    await dialog.getByText(/새 풀이 1문항 · 다시 풀이 0문항.*다음 미풀이 10번/).waitFor({ timeout: 10000 })
       .catch(async error => { console.error(await dialog.locator('[role=status]').innerText()); throw error; });
     const stored = await admin.collection('textbookPageResults').get();
     assert.equal(stored.size, 1);
@@ -141,11 +141,14 @@ async function main() {
     assert.equal(first.printedPage, null);
     assert.equal(first.marks['occurrence-2'].firstDate, date);
     await dialog.getByLabel('인쇄 교재 쪽', { exact: false }).fill('9');
-    await dialog.getByLabel('2번 O/X', { exact: true }).selectOption('O');
-    await dialog.getByLabel('10번 O/X', { exact: true }).selectOption('X');
+    // 전체 버튼은 이미 채점한 2번(X)을 건드리지 않는다.
+    await dialog.getByRole('button', { name: '미풀이 전체 X' }).click();
+    assert.equal(await dialog.getByLabel('2번 O/X', { exact: true }).inputValue(), '');
+    assert.equal(await dialog.getByLabel('10번 O/X', { exact: true }).inputValue(), 'X');
+    await dialog.getByLabel('2번 O/X', { exact: true }).selectOption('retry:O');
     await dialog.getByLabel('원본에서 이 쪽의 문항 번호를 모두 확인함').check();
     await save.click();
-    await dialog.getByText(/새 풀이 1문항 · 정정 1문항.*쪽 완료/).waitFor();
+    await dialog.getByText(/새 풀이 1문항 · 다시 풀이 1문항.*쪽 완료/).waitFor();
     await dialog.getByText(/완료 1\/2쪽/).waitFor();
     await dialog.getByText(/PDF 4쪽.*문항표 확인 필요/).waitFor();
     const revised = (await row.get()).data();
@@ -157,7 +160,7 @@ async function main() {
     await dialog.getByText('0/2문항 풀이 · 다음 미풀이 2번', { exact: true }).waitFor();
     await dialog.getByLabel('2번 O/X', { exact: true }).selectOption('O');
     await save.click();
-    await dialog.getByText(/새 풀이 1문항 · 정정 0문항/).waitFor();
+    await dialog.getByText(/새 풀이 1문항 · 다시 풀이 0문항/).waitFor();
     assert.equal((await admin.collection('textbookPageResults').get()).size, 2);
     const practice = (await admin.collection('textbookPageResults').where('round', '==', 'practice').get()).docs[0].ref;
     await practice.update({ revision: 2 });
@@ -173,13 +176,13 @@ async function main() {
     const savedClass=(await admin.doc('classRecords/class-1_' + date).get()).data()[studentId];
     const {textbookProgress,...priorFields}=savedClass;
     assert.deepEqual(priorFields,originalClass[studentId]);
-    assert.deepEqual(Object.values(textbookProgress).map(result=>[result.round,result.firstCount,result.correctedCount]).sort(),[['concept',2,1],['practice',1,0]]);
+    assert.deepEqual(Object.values(textbookProgress).map(result=>[result.round,result.firstCount,result.firstCorrect,result.retryCount,result.retryCorrect,result.correctedCount]).sort(),[['concept',2,0,1,1,0],['practice',1,1,0,0,0]]);
     const report=await page.evaluate(async ({studentId,date})=>{
       const snap=await fsdb.collection('classRecords').doc('class-1_'+date).get();
       return buildDailyReportText(studentById(studentId),date,snap.data()[studentId],'mon-wed','class-1');
     },{studentId,date});
-    assert.match(report,/개념회독: 같은 제목 교재 · 중1 · 1학기 · 2026 판 · 정수와 유리수 · 9쪽 · 새 풀이 2문항 · 정정 1문항/);
-    assert.match(report,/유형회독: 같은 제목 교재 .* PDF 3쪽 · 새 풀이 1문항/);
+    assert.match(report,/개념회독: 같은 제목 교재 · 중1 · 1학기 · 2026 판 · 정수와 유리수 · 9쪽 · 새 풀이 2문항 \(정답 0\) · 다시 풀이 1문항 \(정답 1\)/);
+    assert.match(report,/유형회독: 같은 제목 교재 .* PDF 3쪽 · 새 풀이 1문항 \(정답 1\)/);
     assert.match(report,/특이사항: 기존 기록/);
     await dialog.getByRole('button',{name:'닫기'}).click();
     await page.evaluate(({studentId,date})=>lessonPlanner.open('class-1',studentId,date),{studentId,date});

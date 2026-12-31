@@ -26,7 +26,7 @@ const check = (n, ok, d) => { results.push(!!ok); console.log(`SCHOOL-EXAM ${ok 
         { id: 'e2', school: '새학교고', grade: 1, examName: '기말', range: '수학상', date: '2026-11-11' }];
       db.schoolScores = { 'e1_s1': { examId: 'e1', studentId: 's1', score: 88 } };
       currentSubState = { examCalendarMonth: '2026-11' };
-      const html = renderSchoolExams();
+      const html = renderSchoolExams() + renderSchoolExamCalendar();   // 달력과 목록은 이제 서로 다른 탭이다
       const box = document.createElement('div'); box.innerHTML = html;
       const chips = id => box.querySelectorAll(`[data-exam-chip="${id}"]`).length;
       o.e1Chips = chips('e1'); o.e2Chips = chips('e2');
@@ -64,7 +64,7 @@ const check = (n, ok, d) => { results.push(!!ok); console.log(`SCHOOL-EXAM ${ok 
       o.chipClick=!!cal.querySelector('[data-exam-chip="e1"][onclick*="stopPropagation"]');
       openExamDialog('2026-11-15');
       o.dlgStart=document.getElementById('exdStart').value==='2026-11-15';
-      document.getElementById('exdName').value='기말'; document.getElementById('exdRange').value='1단원'; document.getElementById('exdEnd').value='2026-11-17';
+      document.getElementById('exdName').value='중간'; document.getElementById('exdRange').value='1단원'; document.getElementById('exdEnd').value='2026-11-17';
       document.getElementById('exdSchool').value='새학교고'; document.getElementById('exdGrade').value='1';
       let a2=null; fsAdd=async(c,d)=>{a2={c,d};return 'n';}; render=()=>{};
       await saveExamDialog('');

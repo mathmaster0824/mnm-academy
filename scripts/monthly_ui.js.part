@@ -25,19 +25,33 @@ async function mrFetchMonthData(ym){
     recs[c.id]=snap.docs.map(d=>({date:d.id.slice(-10),data:d.data()}));
     await Promise.all(weeks.map(async w=>{ const doc=await fsdb.collection('weeklyPlans').doc(c.id+'_'+w).get(); if(doc.exists) plans.push({clsId:c.id,weekStart:w,plan:doc.data()}); }));
   }));
-  const ss=await fsdb.collection('submissions').where('date','>=',r.start).where('date','<',r.endEx).get();
+  // Include the preceding lesson's homework dates at month boundaries, from the server (not a partial cache).
+  const qualityStart=mrAddDays(r.start,-7);
+  const ss=await fsdb.collection('submissions').where('date','>=',qualityStart).where('date','<',r.endEx).get({source:'server'});
   const subs=ss.docs.map(d=>({key:d.id,date:d.data().date||d.id.slice(-10),...d.data()}));
-  return {recs,plans,subs};
+  return {recs,plans,subs,qualityStart,qualityEnd:r.endEx};
 }
 function mrInputForStudent(s,ym,raw){
   const classIds=new Set(classesForStudent(s.id).map(c=>c.id));
   const records=[];
   Object.keys(raw.recs).forEach(cid=>raw.recs[cid].forEach(x=>{ if(x.data&&x.data[s.id]){ classIds.add(cid); records.push({clsId:cid,date:x.date,rec:x.data[s.id]}); } }));
   const classes=[...classIds].map(classById).filter(Boolean).map(c=>({id:c.id,name:c.name}));
-  const submissions=raw.subs.filter(x=>{
+  const ownSubs=raw.subs.filter(x=>{
     const sid=x.studentId||'';
     return sid===s.id || (!sid && x.key.startsWith(s.id+'_'));
-  }).map(x=>({date:x.date,classId:x.classId||'',sub:x}));
+  });
+  // The report uses the same provisional zero as the class card without altering saved class records.
+  if(raw.qualityStart&&raw.qualityEnd)for(const row of records){
+    const cls=classById(row.clsId);if(!cls)continue;
+    const dates=homeworkDateRangeDates(cls.dayGroup,row.date);
+    const lookup=d=>{
+      const matches=ownSubs.filter(x=>x.date===d&&(x.classId===row.clsId||(!x.classId&&(x.key===s.id+'_'+d||x.key===hwSlotId(s.id,row.clsId)+'_'+d))));
+      return matches.find(homeworkSubmittedByStudent)||matches[0];
+    };
+    row.rec=homeworkQualityWithDefault(row.rec,homeworkScoreEvidence(dates,lookup,s.id,d=>d>=raw.qualityStart&&d<raw.qualityEnd,row.date,row.rec.homeworkNoDecisions||{}));
+  }
+  // Extra lookback records are only used for the quality default, never counted as this month's submissions.
+  const submissions=ownSubs.filter(x=>x.date.slice(0,7)===ym).map(x=>({date:x.date,classId:x.classId||'',sub:x}));
   return {month:ym,today:todayISO(),student:{id:s.id,name:s.name,grade:s.grade},classes,records,
     plans:raw.plans.filter(p=>classIds.has(p.clsId)),submissions,
     kmm:(db.kmm||[]).filter(k=>k.studentId===s.id).map(k=>({date:k.date,score:k.score,range:k.range||''})),

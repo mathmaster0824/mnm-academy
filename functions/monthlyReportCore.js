@@ -93,6 +93,15 @@ function mrVideoLine(stats) {
   return '· 동영상 숙제: '+stats.completed+'/'+stats.total+' 완료 · 원장 직접 확인 '+stats.direct+'건 · 필기사진 인증 '+stats.photo+'건';
 }
 
+// 10점제 점수(앱의 homeworkScoreValue와 같은 기준). 이 파일은 앱 밖에서도 단독으로 돌아야 하므로 여기 둔다. 0점도 점수다.
+function mrHomeworkScore(rec) {
+  var score = rec && rec.homeworkQualityScore;
+  return score && score.version === 1 && Number.isFinite(score.total) && score.total >= 0 && score.total <= 10 ? score.total : null;
+}
+function mrScoreAverage(scores) {
+  return (scores.reduce(function (a, b) { return a + b; }, 0) / scores.length).toFixed(1);
+}
+
 function mrBuildMonthlyReport(input) {
   var range = mrMonthRange(input.month);
   var today = input.today || range.end;
@@ -149,12 +158,14 @@ function mrBuildMonthlyReport(input) {
   var submittedDays = {}; (input.submissions || []).forEach(function (s) { if (mrSubmissionKind(s.sub) === 'submitted') submittedDays[s.date] = true; });
 
   // 4) 숙제 완성도 (수업 중 기록한 값만, 미기록은 미평가)
-  var comp = { '상': 0, '중': 0, '하': 0, unrated: 0, perClass: {} };
-  classes.forEach(function (c) { comp.perClass[c.id] = { '상': 0, '중': 0, '하': 0, unrated: 0 }; });
+  var comp = { '상': 0, '중': 0, '하': 0, unrated: 0, scores: [], perClass: {} };
+  classes.forEach(function (c) { comp.perClass[c.id] = { '상': 0, '중': 0, '하': 0, unrated: 0, scores: [] }; });
   records.forEach(function (r) {
     var lv = r.rec && r.rec.homeworkCompletionLevel;
-    var pc = comp.perClass[r.clsId] || (comp.perClass[r.clsId] = { '상': 0, '중': 0, '하': 0, unrated: 0 });
-    if (lv === '상' || lv === '중' || lv === '하') { comp[lv]++; pc[lv]++; } else { comp.unrated++; pc.unrated++; }
+    var pc = comp.perClass[r.clsId] || (comp.perClass[r.clsId] = { '상': 0, '중': 0, '하': 0, unrated: 0, scores: [] });
+    var numeric=mrHomeworkScore(r.rec);
+    if(numeric!==null){comp.scores.push(numeric);pc.scores.push(numeric);}
+    else if (lv === '상' || lv === '중' || lv === '하') { comp[lv]++; pc[lv]++; } else { comp.unrated++; pc.unrated++; }
   });
 
   // 5) 점수
@@ -204,6 +215,8 @@ function mrBuildMonthlyReport(input) {
     scores: { dailyTests: tests, average: avg, kmm: kmm }, notes: notes, nextDirection: dir,
     perClass: multi ? perClass : []
   };
+  // 점수가 있는 달에만 넣어, 등급만 쓰던 기존 리포트는 '변화 없음'으로 그대로 남는다.
+  if(comp.scores.length) data.completeness.scores=comp.scores;
   var videos=mrVideoSummary(records.map(function (r) { return r.rec || {}; }));
   if(videos.total) data.videoHomework=videos;
   return { data: data, text: mrRenderText(input.student, data, clsName, multi), sig: mrHash(JSON.stringify(data)) };
@@ -244,7 +257,9 @@ function mrRenderText(student, d, clsName, multi) {
   L.push('');
   L.push('4. 숙제 완성도 (수업 시간 확인)');
   var c = d.completeness, ratedN = c['상'] + c['중'] + c['하'];
-  if (!ratedN && !c.unrated) L.push('· ' + MR_NONE);
+  if(c.scores?.length)L.push('· 10점제 평균 '+mrScoreAverage(c.scores)+'점 ('+c.scores.length+'회 평가)');
+  if (!ratedN && !c.unrated && !c.scores?.length) L.push('· ' + MR_NONE);
+  else if(!ratedN&&c.scores?.length) { if(c.unrated) L.push('· 미평가 '+c.unrated+'회'); }
   else L.push('· 상 ' + c['상'] + ' · 중 ' + c['중'] + ' · 하 ' + c['하'] + ' · 미평가 ' + c.unrated);
   L.push('');
   L.push('5. 점수');
@@ -265,7 +280,8 @@ function mrRenderText(student, d, clsName, multi) {
       var hw = p.homework || {}, cp = p.completeness || {};
       L.push('· ' + p.name + ': 수업 ' + p.lessons + '회' + (p.lastProgress ? ' · 최근 진도 ' + p.lastProgress : '') +
         (hw.planned ? ' · 숙제 제출 ' + hw.submitted + '/' + hw.planned + '일' : '') +
-        ' · 완성도 상 ' + (cp['상'] || 0) + ' 중 ' + (cp['중'] || 0) + ' 하 ' + (cp['하'] || 0) + ' 미평가 ' + (cp.unrated || 0));
+        (cp.scores?.length ? ' · 완성도 10점제 평균 ' + mrScoreAverage(cp.scores) + '점' : '') +
+        (!cp.scores?.length || cp['상'] || cp['중'] || cp['하'] ? ' · 완성도 상 ' + (cp['상'] || 0) + ' 중 ' + (cp['중'] || 0) + ' 하 ' + (cp['하'] || 0) : '') + ' 미평가 ' + (cp.unrated || 0));
     });
   }
   L.push('');

@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { reviewedQuestions, pageSummary, applyPageMarks, checkRanges, bookProgress, dailyLines } = require('../textbook-page-progress');
+const { reviewedQuestions, pageSummary, applyPageMarks, dayCounts, bankQuestion, bankLayout, checkRanges, bookProgress, dailyLines } = require('../textbook-page-progress');
 const { forecast } = require('../lesson-planner');
 
 const draft = (id, number, problemId, status = 'saved') => ({
@@ -31,18 +31,54 @@ test('a partial or unreviewed page never becomes complete and next is by actual 
   assert.equal(pageSummary([], {}, true).complete, false);
 });
 
-test('keeps the first attempt and its date even after corrections, and skips an unchanged mark', () => {
+test('keeps the first result, records every retry even with the same mark, and separates input mistakes', () => {
   const { items } = reviewedQuestions([draft('a', '1', 'p1'), draft('b', '2', 'p2')]);
-  const first = applyPageMarks({}, items, { a: 'X' }, '2026-12-13', 'first-at');
-  assert.equal(first.firstCount, 1);
-  const result = applyPageMarks(first.marks, items, { a: 'O', b: 'X' }, '2026-12-14', 'changed-at');
-  assert.deepEqual(result, { marks: {
-    a: { mark: 'O', firstMark: 'X', firstAt: 'first-at', firstDate: '2026-12-13', changedAt: 'changed-at', changedDate: '2026-12-14' },
-    b: { mark: 'X', firstMark: 'X', firstAt: 'changed-at', firstDate: '2026-12-14' },
-  }, firstCount: 1, correctedCount: 1 });
+  const first = applyPageMarks({}, items, { a: 'X', b: '' }, '2026-12-13', 't1', 'c1');
+  assert.deepEqual([first.firstCount, first.retryCount, first.correctedCount], [1, 0, 0]);
+  const again = applyPageMarks(first.marks, items, { a: 'retry:X', b: 'X' }, '2026-12-14', 't2', 'c1');
+  assert.deepEqual([again.firstCount, again.retryCount, again.correctedCount], [1, 1, 0]);
+  const solved = applyPageMarks(again.marks, items, { a: 'retry:O', b: 'fix:O' }, '2026-12-15', 't3', 'c1');
+  assert.deepEqual([solved.firstCount, solved.retryCount, solved.correctedCount], [0, 1, 1]);
+  assert.deepEqual(solved.marks, {
+    a: { mark: 'O', firstMark: 'X', firstAt: 't1', firstDate: '2026-12-13', firstClassId: 'c1',
+      retries: [{ mark: 'X', at: 't2', date: '2026-12-14', classId: 'c1' }, { mark: 'O', at: 't3', date: '2026-12-15', classId: 'c1' }] },
+    b: { mark: 'O', firstMark: 'O', firstAt: 't2', firstDate: '2026-12-14', firstClassId: 'c1', fixes: [{ from: 'X', to: 'O', at: 't3', date: '2026-12-15' }] },
+  });
   assert.equal(first.marks.a.mark, 'X');
-  const duplicate = applyPageMarks(result.marks, items, { a: 'O', b: 'X' }, '2026-12-14', 'duplicate-at');
-  assert.deepEqual(duplicate, { marks: result.marks, firstCount: 0, correctedCount: 0 });
+  // 재풀이 결과를 잘못 눌렀을 때는 마지막 재풀이만 고치고 최초 정오답은 지킨다.
+  const fixed = applyPageMarks(solved.marks, items, { a: 'fix:X' }, '2026-12-15', 't4', 'c1').marks.a;
+  assert.deepEqual([fixed.firstMark, fixed.mark, fixed.retries.map(row => row.mark)], ['X', 'X', ['X', 'X']]);
+  // 선택하지 않음·같은 값 고침·채점 전 다시 풀이·채점 후 최초 값은 아무것도 바꾸지 않는다.
+  for (const values of [{}, { a: '', b: '' }, { a: 'fix:O' }, { a: 'O', b: 'X' }]) {
+    assert.deepEqual(applyPageMarks(solved.marks, items, values, '2026-12-16', 't5'), { marks: solved.marks, firstCount: 0, retryCount: 0, correctedCount: 0 });
+  }
+  assert.deepEqual(applyPageMarks({}, items, { a: 'retry:O', b: 'fix:O' }, '2026-12-16', 't5').marks, {});
+  // 예전 방식으로 정정된 기록의 최초 정오답은 그대로다.
+  const legacy = { a: { mark: 'O', firstMark: 'X', firstAt: 't0', firstDate: '2026-12-01', changedAt: 't1', changedDate: '2026-12-02' } };
+  assert.equal(applyPageMarks(legacy, items, { a: 'fix:X' }, '2026-12-16', 't5').marks.a.firstMark, 'X');
+});
+
+test('day counts come from the marks, so repeated saves and fixes on the same day never drift', () => {
+  const { items } = reviewedQuestions([draft('a', '1', 'p1'), draft('b', '2', 'p2')]);
+  let { marks } = applyPageMarks({}, items, { a: 'X', b: 'X' }, '2026-12-14', 't1', 'c1');
+  assert.deepEqual(dayCounts(marks, '2026-12-14', 'c1'), { firstCount: 2, firstCorrect: 0, retryCount: 0, retryCorrect: 0 });
+  marks = applyPageMarks(marks, items, { a: 'fix:O', b: 'retry:O' }, '2026-12-14', 't2', 'c1').marks;
+  assert.deepEqual(dayCounts(marks, '2026-12-14', 'c1'), { firstCount: 2, firstCorrect: 1, retryCount: 1, retryCorrect: 1 });
+  assert.deepEqual(dayCounts(marks, '2026-12-14', 'c2'), { firstCount: 0, firstCorrect: 0, retryCount: 0, retryCorrect: 0 });
+  assert.deepEqual(dayCounts(marks, '2026-12-15', 'c1'), { firstCount: 0, firstCorrect: 0, retryCount: 0, retryCorrect: 0 });
+  assert.deepEqual(dailyLines({ a: { round: 'concept', book: '책', unit: '정수', printedPage: 9, ...dayCounts(marks, '2026-12-14', 'c1'), correctedCount: 1 },
+    b: { round: 'concept', book: '책', pdfPage: 3, ...dayCounts({}, '2026-12-14'), correctedCount: 1 } }),
+    ['· 개념회독: 책 · 정수 · 9쪽 · 새 풀이 2문항 (정답 1) · 다시 풀이 1문항 (정답 1)']);
+});
+
+test('registered problem-bank books give pages, sections and the same question shape', () => {
+  const row = (page, no, group, status = 'active') => ({ sourcePage: page, sourceProblemNo: String(no), problemNo: group + ' ' + no + '번', middleUnit: '삼각형', status });
+  const rows = [row(9, 1, '1단원 01 이등변삼각형'), row(10, 2, '1단원 01 이등변삼각형'), row(12, 1, '1단원 02 활용'), row(13, 2, '1단원 02 활용', 'deleted')];
+  assert.deepEqual(bankLayout(rows), { count: 3, pageCount: 12, ranges: [{ start: 9, end: 10 }, { start: 12, end: 12 }], collisions: 0,
+    sections: [{ name: '1단원 01 이등변삼각형', page: 9 }, { name: '1단원 02 활용', page: 12 }] });
+  assert.equal(bankLayout([row(1, 1, '중'), row(1, 1, '상')]).collisions, 1);
+  const { items } = reviewedQuestions([bankQuestion('TW-2', rows[1]), bankQuestion('TW-1', { ...rows[0], sourcePage: 10 }), bankQuestion('TW-9', { ...rows[3] })]);
+  assert.deepEqual(items, [{ id: 'TW-1', problemId: 'TW-1', number: '1', unit: '삼각형' }, { id: 'TW-2', problemId: 'TW-2', number: '2', unit: '삼각형' }]);
 });
 
 test('allows separated PDF ranges and rejects overlaps, unknown STEPs and out-of-file pages', () => {
