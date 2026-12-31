@@ -194,6 +194,21 @@
     return;
   }
 
+  const reportId = (type, scope) => [type, scope.studentId, scope.textbookId, scope.round, scope.trackId].join('__');
+  const levelOf = courseId => courseGradeLevel(courseId) || (courseById(courseId)?.name || '').match(/^\[?(초|중|고)/)?.[1] || '';
+
+  // 범위 안의 채점 기록만 모아 1회독 완료 여부와 재풀이 현황을 계산한다.
+  function bookState(track, book, round, textbookId, records) {
+    const ranges = book.progressPlans?.[round]?.ranges || [];
+    const rows = [...records.values()].filter(row => row.textbookId === textbookId && row.round === round);
+    const inside = rows.filter(row => ranges.some(range => range.sourceId === row.sourceId && row.pdfPage >= range.start && row.pdfPage <= range.end));
+    const progress = bookProgress(ranges, rows);
+    const type = MnmAlimtalk.secondRound(levelOf(track.courseId), track.book).eligible ? 'bookCompare' : 'bookDone';
+    const result = MnmAlimtalk.bookResult(inside);
+    const complete = progress.total > 0 && progress.complete === progress.total;
+    return { type, rows, result, complete, ready: complete && !MnmAlimtalk.bookBlockers(result, type).length };
+  }
+
   let active;
   let rangeEditor;
   const h = value => escapeHtml(String(value ?? ''));
@@ -336,29 +351,43 @@
   }
 
   async function open(studentId, trackId, date, classId='') {
-    const track = db.practiceProgress[studentId]?.tracks?.find(row => row.id === trackId);
+    const tracks = db.practiceProgress[studentId]?.tracks || [];
+    const opened = tracks.find(row => row.id === trackId);
+    let track = opened;
+    let retryNotice = '';
+    const second = opened && MnmAlimtalk.secondRound(levelOf(opened.courseId), opened.book);
+    if (second?.assigned) {
+      // '○○ 2회독' 배정은 원래 교재의 1회독 기록에 이어서 쓴다. 완료 처리된 1회독도 찾는다.
+      const bases = tracks.filter(row => row.id !== opened.id && row.courseId === opened.courseId && normalize(row.book) === second.base && (!opened.textbookId || !row.textbookId || row.textbookId === opened.textbookId));
+      if (bases.length === 1) { [track] = bases; trackId = track.id; }
+      else retryNotice = bases.length ? `1회독 ‘${second.base}’ 배정이 ${bases.length}개라 어느 기록의 오답인지 정할 수 없습니다.` : `1회독 ‘${second.base}’ 배정을 찾지 못해 오답을 연결할 수 없습니다.`;
+    }
+    const retryMode = track !== opened;
     if (session?.mode !== 'director' || !track || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
     close();
     const dialog = document.createElement('dialog');
     dialog.className = 'card';
     dialog.style.cssText = 'width:min(660px,calc(100% - 24px));max-height:85vh;overflow:auto;';
     dialog.setAttribute('aria-labelledby', 'textbookPageTitle');
-    dialog.innerHTML = `<div class="row between"><h3 id="textbookPageTitle">${h(track.book)} 문항 O/X</h3><button type="button" class="btn sm outline" data-close>닫기</button></div>
+    dialog.innerHTML = `<div class="row between"><h3 id="textbookPageTitle">${h(opened.book)} 문항 O/X</h3><button type="button" class="btn sm outline" data-close>닫기</button></div>
       <p role="status">교재 판본을 불러오는 중…</p><div data-picker></div><div data-record></div>`;
-    const ctx = active = { dialog, studentId, track, date, classId, sourceRequest: 0, records:new Map(), sources:[] };
+    const ctx = active = { dialog, studentId, track, date, classId, sourceRequest: 0, records:new Map(), sources:[], reports:new Map() };
     dialog.querySelector('[data-close]').onclick = close;
     dialog.addEventListener('close', () => { if (active === ctx) close(); });
     document.body.append(dialog);
     dialog.showModal();
     try {
-      const [shelf,records] = await Promise.all([
+      const [shelf,records,reports] = await Promise.all([
         fsdb.collection('textbooks').where('courseId', '==', track.courseId).get({ source: 'server' }),
         recordsQuery(studentId,trackId).get({ source:'server' }),
+        fsdb.collection('learningReports').where('studentId','==',studentId).get({ source:'server' }),
       ]);
       if (active !== ctx || session?.mode !== 'director') return;
       const books = new Map(shelf.docs.filter(doc => !track.textbookId || track.textbookId === doc.id)
         .map(doc => [doc.id, doc.data()]));
       ctx.records = new Map(records.docs.map(doc=>[doc.id,doc.data()]));
+      ctx.reports = new Map(reports.docs.map(doc=>[doc.id,doc.data()]));
+      ctx.books = books;
       const picker = dialog.querySelector('[data-picker]');
       picker.innerHTML = `<form><div class="row" style="gap:8px;flex-wrap:wrap;">
         <label style="max-width:100%;">교재 판본 <select name="book" style="max-width:100%;" required>${options([['', '선택'], ...[...books].map(([id, book]) => [id, bookName(book)])])}</select></label>
@@ -419,13 +448,30 @@
         const progress=bookProgress(ranges,rows);
         const next=progress.next;
         const nextSource=ctx.sources.find(source=>source.id===next?.sourceId);
+        const state=bookState(track,book,round,textbookId,ctx.records);
+        const result=state.result;
+        const waiting=wrongItems(rows).waiting.length;
+        const report=reportId(state.type,{studentId,textbookId,round,trackId});
         const candidates=window.lessonPlanner?.textbookPlans(ctx.classId,studentId,track.courseId,round) || [];
         host.innerHTML=`<div class="card" style="margin-top:8px;"><b>${rounds[round]} 교재 전체 진도</b>
           <p>${progress.total ? `완료 ${progress.complete}/${progress.total}쪽 · 부분 풀이 ${progress.partial}쪽 · ${ctx.sources.some(source=>source.bankSourceId)?'시작 전·확인 필요':'쪽 검수 필요'} ${progress.review}쪽 · 풀이 ${progress.attempted}문항 (최초 정답 ${progress.firstCorrect} · 남은 오답 ${progress.wrong})` : '교재 학습 범위를 지정해 주세요.'}</p>
           ${next?`<p>다음 · ${h(nextSource?.fileName || nextSource?.title || '')} ${next.printedPage ? h(next.printedPage)+'쪽 (PDF '+next.pdfPage+'쪽)' : 'PDF '+next.pdfPage+'쪽'} · ${next.needsReview?(nextSource?.bankSourceId?'시작 전':'문항표 확인 필요'):h(next.number)+'번'}</p>`:''}
+          ${state.type==='bookCompare'&&rows.length?`<p>2회독 대상 · 최초 오답 ${result.wrong} · 해결 ${result.solved} · 재오답 ${result.rewrong} · 재풀이 전 ${result.pending}</p>`:''}
+          ${state.type==='bookCompare'&&rows.length?`<button type="button" class="btn sm ${waiting?'gold':'outline'}" data-retry-list>오답 다시 풀이 (${waiting})</button> `:''}${ctx.reports.has(report)?'<button type="button" class="btn sm outline" data-report>보고서 초안 보기</button> ':state.ready?'<button type="button" class="btn sm outline" data-make-report>보고서 초안 만들기</button> ':''}
           ${nextSource?'<button type="button" class="btn sm outline" data-next>다음 쪽 열기</button> ':''}<button type="button" class="btn sm outline" data-ranges>범위·STEP 설정</button>
           ${candidates.length?`<form data-link><label>예정 진도 <select name="plan">${options(candidates.map(plan=>[plan.id,plan.label+(plan.binding?.trackId===trackId&&plan.binding?.textbookId===textbookId?' (연결됨)':plan.binding?' (다른 교재 연결됨)':'')]))}</select></label> <button class="btn sm outline">이 교재 연결</button></form>`:''}</div>`;
         host.querySelector('[data-ranges]').onclick=()=>openRanges(ctx,textbookId,book,round,ctx.sources,nextBook=>{books.set(textbookId,nextBook);ctx.refreshBook();});
+        const retry=host.querySelector('[data-retry-list]');
+        if(retry)retry.onclick=()=>{ctx.pageRequest=undefined;say(dialog,'');showRetries(ctx,content,textbookId,round);};
+        const open=host.querySelector('[data-report]');
+        if(open)open.onclick=()=>{ctx.pageRequest=undefined;say(dialog,'');showReport(ctx,content,report);};
+        const make=host.querySelector('[data-make-report]');
+        if(make)make.onclick=async()=>{
+          make.disabled=true;
+          try{await ensureReport(ctx,textbookId,round);if(active===ctx){ctx.refreshBook();if(ctx.reports.has(report))showReport(ctx,content,report);}}
+          catch(error){if(active===ctx)say(dialog,problemErrorText(error));}
+          finally{make.disabled=false;}
+        };
         const button=host.querySelector('[data-next]');
         if(button)button.onclick=()=>{select.source.value=next.sourceId;refreshSections();select.page.value=next.pdfPage;form.requestSubmit();};
         const link=host.querySelector('[data-link]');
@@ -488,8 +534,165 @@
       say(dialog, books.size ? '배정 교재와 같은 판본을 선택해 주세요.' : '이 학년·학기의 등록 교재가 없습니다. 아래에서 문제은행 교재를 연결하거나 교재 서재에서 판본을 등록해 주세요.');
       // Only select a verified assignment or a unique exact title. Never guess between editions.
       const exact=[...books].filter(([id,book])=>track.textbookId?id===track.textbookId:normalize(book.title)===normalize(track.book));
-      if(exact.length===1){select.book.value=exact[0][0];await select.book.onchange();}
+      const used=[...new Set([...ctx.records.values()].map(row=>row.textbookId))].filter(id=>books.has(id));
+      const start=retryMode&&used.length===1?used[0]:exact.length===1?exact[0][0]:'';
+      if(start){select.book.value=start;await select.book.onchange();}
+      if(active!==ctx)return;
+      if(retryNotice)say(dialog,retryNotice);
+      else if(retryMode){
+        const wrongIn=round=>wrongItems([...ctx.records.values()].filter(row=>row.textbookId===start&&row.round===round)).waiting.length;
+        const round=Object.keys(rounds).sort((a,b)=>wrongIn(b)-wrongIn(a))[0];
+        if(start&&ctx.records.size){select.round.value=round;ctx.refreshBook();await showRetries(ctx,dialog.querySelector('[data-record]'),start,round);say(dialog,`1회독 ‘${track.book}’의 오답 ${wrongIn(round)}문항을 이어서 풉니다.`);}
+        else say(dialog,`1회독 ‘${track.book}’의 채점 기록이 없습니다. 교재 판본을 골라 1회독부터 채점해 주세요.`);
+      }
     } catch (error) { if (active === ctx) say(dialog, problemErrorText(error)); }
+  }
+
+  // 완료 조건이 되면 보고서 초안을 한 번만 만든다. 이미 있으면 건드리지 않는다. 발송은 하지 않는다.
+  async function ensureReport(ctx, textbookId, round) {
+    const book = ctx.books.get(textbookId);
+    if (!bookState(ctx.track, book, round, textbookId, ctx.records).ready) return false;
+    const fresh = new Map((await recordsQuery(ctx.studentId, ctx.track.id).get({ source: 'server' })).docs.map(doc => [doc.id, doc.data()]));
+    const state = bookState(ctx.track, book, round, textbookId, fresh);
+    if (!state.ready) return false;
+    const scope = { studentId: ctx.studentId, trackId: ctx.track.id, textbookId, round };
+    const ref = fsdb.collection('learningReports').doc(reportId(state.type, scope));
+    const student = studentById(ctx.studentId);
+    const now = new Date().toISOString();
+    const made = await fsdb.runTransaction(async tx => {
+      const current = await tx.get(ref);
+      if (current.exists) return { data: current.data(), created: false };
+      const data = { ...scope, type: state.type, status: 'draft', revision: 1, createdAt: now, updatedAt: now, studentName: student?.name || '',
+        values: { 학생명: student?.name || '', 교재명: editionName(book), 완료일: ctx.date, 종합피드백: '', ...MnmAlimtalk.bookValues(state.result, state.type) } };
+      tx.set(ref, data);
+      return { data, created: true };
+    });
+    ctx.reports.set(ref.id, made.data);
+    return made.created;
+  }
+
+  function showReport(ctx, content, id) {
+    const report = ctx.reports.get(id);
+    const book = ctx.books.get(report.textbookId);
+    const numbers = MnmAlimtalk.bookValues(bookState(ctx.track, book, report.round, report.textbookId, ctx.records).result, report.type);
+    delete numbers.보완영역;
+    const changed = Object.entries(numbers).some(([key, value]) => String(value) !== String(report.values[key] ?? ''));
+    content.innerHTML = `<h4>${report.type === 'bookCompare' ? '교재 완료 비교 보고서' : '교재 완료 보고서'} 초안</h4>
+      ${changed ? '<p>초안을 만든 뒤 채점 기록이 바뀌었습니다. <button type="button" class="btn sm outline" data-recount>숫자만 다시 계산</button></p>' : ''}
+      <form><fieldset><label>보완 학습 영역<textarea name="보완영역" rows="4" style="width:100%;">${h(report.values.보완영역)}</textarea></label>
+      <label>원장 종합 피드백<textarea name="종합피드백" rows="5" style="width:100%;">${h(report.values.종합피드백)}</textarea></label>
+      <button class="btn gold">수정 내용 저장</button></fieldset></form>
+      <p data-check></p><pre style="white-space:pre-wrap;background:#faf8f2;padding:12px;border-radius:9px;" data-preview></pre><p><small>알림톡 발송은 템플릿 승인과 시험이 끝난 뒤에 열립니다. 지금은 확인과 수정만 할 수 있습니다.</small></p>`;
+    const form = content.querySelector('form'), fields = form.querySelector('fieldset');
+    const typed = () => ({ 보완영역: form.elements.보완영역.value, 종합피드백: form.elements.종합피드백.value });
+    const preview = () => {
+      const filled = MnmAlimtalk.fill(report.type, { ...report.values, ...typed() });
+      content.querySelector('[data-preview]').textContent = filled.text;
+      content.querySelector('[data-check]').textContent = `${filled.length}/${MnmAlimtalk.LIMIT}자${filled.problems.length ? ' · 확인 필요: ' + filled.problems.join(' ') : ''}`;
+    };
+    const store = async patch => {
+      if (fields.disabled || active !== ctx || session?.mode !== 'director') return;
+      fields.disabled = true;
+      try {
+        const ref = fsdb.collection('learningReports').doc(id);
+        const next = await fsdb.runTransaction(async tx => {
+          const current = (await tx.get(ref)).data();
+          if (current?.revision !== report.revision) throw Error('다른 화면에서 보고서를 수정했습니다. 다시 열어 주세요.');
+          const data = { ...current, status: 'edited', values: { ...current.values, ...patch }, revision: current.revision + 1, updatedAt: new Date().toISOString() };
+          tx.set(ref, data);
+          return data;
+        });
+        ctx.reports.set(id, next);
+        if (active === ctx && form.isConnected) { showReport(ctx, content, id); say(ctx.dialog, '보고서를 저장했습니다.'); }
+      } catch (error) { if (active === ctx) say(ctx.dialog, problemErrorText(error)); }
+      finally { fields.disabled = false; }
+    };
+    form.oninput = preview;
+    form.onsubmit = event => { event.preventDefault(); store(typed()); };
+    const recount = content.querySelector('[data-recount]');
+    if (recount) recount.onclick = () => store({ ...typed(), ...numbers });
+    preview();
+  }
+
+  // 1회독에서 틀렸고 아직 다시 풀지 않은 문항만 모은다. 다시 풀어도 틀린 문항은 미해결 오답으로 따로 보여준다.
+  function wrongItems(rows) {
+    const list = rows.flatMap(row => (row.identity || []).filter(item => row.marks?.[item.id]?.firstMark === 'X').map(item => ({ row, item, mark: row.marks[item.id] })))
+      .sort((a, b) => a.row.sourceId.localeCompare(b.row.sourceId) || a.row.pdfPage - b.row.pdfPage || a.item.number.localeCompare(b.item.number, 'ko', { numeric: true }));
+    const tried = entry => Boolean(entry.mark.retries?.length || entry.mark.changedAt);
+    return { waiting: list.filter(entry => !tried(entry)), unsolved: list.filter(entry => tried(entry) && entry.mark.mark === 'X') };
+  }
+
+  async function showRetries(ctx, content, textbookId, round) {
+    const { dialog } = ctx, book = ctx.books.get(textbookId);
+    const { waiting, unsolved } = wrongItems(bookState(ctx.track, book, round, textbookId, ctx.records).rows);
+    const place = ({ row, item }) => `${row.printedPage ? row.printedPage + '쪽' : 'PDF ' + row.pdfPage + '쪽'} ${item.number}번`;
+    content.innerHTML = `<h4>${h(editionName(book))} · 2회독 오답 다시 풀이</h4>
+      ${waiting.length ? `<form><fieldset><button type="button" class="btn sm outline" data-all>남은 문항 모두 O</button><ul>${waiting.map((entry, index) => `<li><label>${h(place(entry))} <select data-retry="${index}" aria-label="${h(place(entry))} 재풀이">${options([['', '아직 안 풂'], ['retry:O', 'O'], ['retry:X', 'X']])}</select></label> <small>${h(entry.row.itemUnits?.[entry.item.id] || entry.row.units || '')} · 최초 X ${h(entry.mark.firstDate)}</small></li>`).join('')}</ul>
+      <button class="btn gold">재풀이 저장</button></fieldset></form>` : '<p>다시 풀 오답이 없습니다.</p>'}
+      ${unsolved.length ? `<details open><summary>미해결 오답 ${unsolved.length}문항 (다시 풀어도 틀림)</summary><ul>${unsolved.map(entry => `<li>${h(place(entry))} <small>${h(entry.row.itemUnits?.[entry.item.id] || entry.row.units || '')}</small></li>`).join('')}</ul></details>` : ''}`;
+    const form = content.querySelector('form');
+    if (!form) return;
+    const fields = form.querySelector('fieldset');
+    form.querySelector('[data-all]').onclick = () => form.querySelectorAll('[data-retry]').forEach(select => { select.value = 'retry:O'; });
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (fields.disabled || active !== ctx || session?.mode !== 'director') return;
+      const values = new Map();
+      for (const select of form.querySelectorAll('[data-retry]')) if (select.value) {
+        const { row, item } = waiting[Number(select.dataset.retry)];
+        const id = [...ctx.records].find(([, saved]) => saved === row)[0];
+        values.set(id, { ...values.get(id), [item.id]: select.value });
+      }
+      if (!values.size) { say(dialog, '다시 푼 문항의 O/X를 골라 주세요.'); return; }
+      fields.disabled = true;
+      try {
+        const count = await saveRetries(ctx, book, values);
+        const created = await ensureReport(ctx, textbookId, round).catch(() => false);
+        if (active !== ctx || !form.isConnected) return;
+        ctx.refreshBook();
+        await showRetries(ctx, content, textbookId, round);
+        say(dialog, `재풀이 ${count}문항 저장${created ? ' · 비교 보고서 초안을 만들었습니다.' : ''}`);
+      } catch (error) { if (active === ctx && form.isConnected) say(dialog, problemErrorText(error)); }
+      finally { fields.disabled = false; }
+    };
+  }
+
+  // 여러 쪽의 재풀이를 한 번에 저장한다. 하나라도 다른 화면에서 바뀌었으면 전부 저장하지 않는다.
+  async function saveRetries(ctx, book, values) {
+    const collection = fsdb.collection('textbookPageResults');
+    const recordKey = ctx.classId + '_' + ctx.date;
+    const recordRef = ctx.classId ? fsdb.collection('classRecords').doc(recordKey) : null;
+    const now = new Date().toISOString();
+    const saved = await fsdb.runTransaction(async tx => {
+      const ids = [...values.keys()];
+      const [assigned, classDoc, record, ...docs] = await Promise.all([tx.get(fsdb.collection('practiceProgress').doc(ctx.studentId)),
+        recordRef && tx.get(fsdb.collection('classes').doc(ctx.classId)), recordRef && tx.get(recordRef), ...ids.map(id => tx.get(collection.doc(id)))]);
+      if (!assigned.data()?.tracks?.some(track => track.id === ctx.track.id)) throw Error('1회독 교재 배정을 확인해 주세요.');
+      if (recordRef && !classDoc.data()?.studentIds?.includes(ctx.studentId)) throw Error('해당 반의 학생 배정을 확인해 주세요.');
+      const daily = {}, rows = new Map();
+      let count = 0;
+      ids.forEach((id, index) => {
+        const current = docs[index].data();
+        if (!current || current.revision !== ctx.records.get(id)?.revision) throw Error('다른 화면에서 변경했습니다. 창을 닫고 다시 열어 주세요.');
+        const updated = applyPageMarks(current.marks, current.identity, values.get(id), ctx.date, now, ctx.classId);
+        count += updated.retryCount;
+        rows.set(id, { ...current, marks: updated.marks, revision: current.revision + 1, updatedAt: now });
+        daily[id] = { round: current.round, book: editionName(book), unit: current.units || '', pdfPage: current.pdfPage, printedPage: current.printedPage || null,
+          ...dayCounts(updated.marks, ctx.date, ctx.classId), correctedCount: record?.data()?.[ctx.studentId]?.textbookProgress?.[id]?.correctedCount || 0 };
+      });
+      for (const [id, row] of rows) tx.set(collection.doc(id), row);
+      if (recordRef) tx.set(recordRef, { [ctx.studentId]: { textbookProgress: daily } }, { merge: true });
+      return { rows, daily, count };
+    });
+    for (const [id, row] of saved.rows) ctx.records.set(id, row);
+    if (recordRef && session?.mode === 'director') {
+      const rows = db.classRecords[recordKey] || (db.classRecords[recordKey] = {});
+      const row = rows[ctx.studentId] || (rows[ctx.studentId] = {});
+      row.textbookProgress = { ...row.textbookProgress, ...saved.daily };
+      queueStudentRecordSync(recordKey);
+      scheduleRender();
+    }
+    return saved.count;
   }
 
   function showRecord(ctx, content, { scope, ref, book, page, bankId, saved }) {
@@ -596,7 +799,7 @@
               ...dayCounts(updated.marks,ctx.date,ctx.classId),correctedCount:(prior?.correctedCount||0)+updated.correctedCount};
             tx.set(recordRef,{[scope.studentId]:{textbookProgress:{[ref.id]:daily}}},{merge:true});
           }
-          const data = { ...scope, identity, units, printedPage, reviewed, marks: updated.marks,
+          const data = { ...scope, identity, units, itemUnits: Object.fromEntries(items.filter(item => item.unit).map(item => [item.id, item.unit])), printedPage, reviewed, marks: updated.marks,
             reviewedDate:reviewed ? (sameLayout && saved?.reviewed ? saved.reviewedDate||'' : ctx.date) : '',
             revision: (saved?.revision || 0) + 1, updatedAt: new Date().toISOString() };
           tx.set(ref, data);
@@ -611,10 +814,13 @@
         }
         if (active === ctx && form.isConnected) {
           ctx.records.set(ref.id,savedResult.data);
+          // 채점은 이미 저장됐으므로 보고서 초안을 못 만들어도 채점 실패로 알리지 않는다. '보고서 초안 만들기'로 다시 만들 수 있다.
+          const reported = await ensureReport(ctx,scope.textbookId,scope.round).catch(() => false);
+          if (active !== ctx || !form.isConnected) return;
           ctx.refreshBook();
           showRecord(ctx, content, { scope, ref, book, page, bankId, saved: savedResult.data });
           const status = dialog.querySelector('[role=status]');
-          status.textContent = `저장 · 새 풀이 ${updated.firstCount}문항 · 다시 풀이 ${updated.retryCount}문항 · 실수 고침 ${updated.correctedCount}문항 · ${status.textContent}`;
+          status.textContent = `저장 · 새 풀이 ${updated.firstCount}문항 · 다시 풀이 ${updated.retryCount}문항 · 실수 고침 ${updated.correctedCount}문항 · ${reported ? '보고서 초안 생성 · ' : ''}${status.textContent}`;
         }
       } catch (error) { if (active === ctx && form.isConnected) say(dialog, problemErrorText(error)); }
       finally { fields.disabled = false; }

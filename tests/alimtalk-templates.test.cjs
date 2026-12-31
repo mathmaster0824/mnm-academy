@@ -34,7 +34,14 @@ test('no first errors means 해당 없음, and unfinished work blocks the report
   assert.deepEqual(A.bookBlockers(open, 'bookCompare'), ['채점하지 않은 문항 1개', '다시 풀지 않은 오답 1개']);
   assert.deepEqual(A.bookBlockers(open, 'bookDone'), ['채점하지 않은 문항 1개']);
 });
-test('a second reading saved as its own record counts as the retry', () => {
-  const result = A.bookResult([row('1단원', { a: mark('X'), b: mark('X') })], [row('1단원', { a: mark('O'), b: mark('X') })]);
-  assert.deepEqual([result.solved, result.rewrong, result.pending], [1, 1, 0]);
+test('second round applies only to the listed books and links to the original title', () => {
+  const pick = (level, book) => { const { base, eligible, assigned } = A.secondRound(level, book); return [base, eligible, assigned]; };
+  assert.deepEqual(pick('중', '익힘책 2회독'), ['익힘책', true, true]);
+  for (const [level, book] of [['초', '유형책'], ['초', '쎈'], ['중', '익힘책'], ['중', '최상위라이트'], ['중', '최상위 라이트 중2-2'], ['중', '일품'], ['고', '라쎈'], ['고', '마플시너지']]) assert.deepEqual(pick(level, book), [book, true, false], book);
+  for (const [level, book] of [['초', '에이급'], ['초', '개념책 2회독'], ['중', '연산책'], ['중', '쎈'], ['초', '라쎈'], ['중', '고쟁이'], ['', '익힘책 2회독']]) assert.equal(A.secondRound(level, book).eligible, false, book);
+});
+test('an unsolved retry stays as an open weak area', () => {
+  const values = A.bookValues(A.bookResult([{ ...row('1단원, 2단원', { a: mark('X', 'X'), b: mark('X', 'O') }), itemUnits: { a: '1단원', b: '2단원' } }]), 'bookCompare');
+  assert.equal(values.보완영역, '· 1단원: 미해결 오답 1문항');
+  assert.equal(values.단원별비교분석, '· 1단원: 오답 1 → 1\n· 2단원: 오답 1 → 0');
 });

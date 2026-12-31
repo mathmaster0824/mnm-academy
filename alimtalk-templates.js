@@ -1,4 +1,4 @@
-/* 알림톡 템플릿 4종의 등록 문구와 채우기·계산 규칙(순수 함수). 발송 기능은 없다. 앱 화면에도 아직 연결하지 않았다.
+/* 알림톡 템플릿 4종의 등록 문구와 채우기·계산 규칙(순수 함수). 발송 기능은 없다. 앱에서는 교재 완료·비교 보고서 초안을 만들 때만 쓴다.
  * 문구는 2026-12-31 SOLAPI 검수 요청본과 한 글자도 다르면 안 된다(다르면 발송이 거절된다). 원칙: docs/ALIMTALK_PLAN.md */
 (function (root) {
   'use strict';
@@ -130,20 +130,28 @@
   const percent = (count, total) => total ? Math.round(count / total * 1000) / 10 : null;
   const rate = (count, total) => total ? percent(count, total) + '%' : NONE;
 
+  /* 2회독 = 같은 교재 1회독에서 틀린 문항만 다시 푸는 것. 개념회독·유형회독 구분과는 별개다.
+   * '익힘책 2회독'처럼 따로 배정해도 기록은 원래 교재(1회독 배정)의 오답에 이어서 남긴다. */
+  const SECOND_ROUND = { 초: ['유형책', '쎈'], 중: ['익힘책', '최상위라이트', '일품'], 고: ['라쎈', '마플시너지'] };
+  function secondRound(level, book) {
+    const title = String(book ?? '').normalize('NFKC').trim().replace(/\s+/g, ' ');
+    const base = title.replace(/\s*2회독$/, '');
+    const eligible = (SECOND_ROUND[level] || []).some(name => base.split(' ').includes(name) || (name.length > 2 && base.replace(/ /g, '').includes(name)));
+    return { base, eligible, assigned: eligible && base !== title };
+  }
+
   /* 교재 문항 기록 → 집계. rows: textbookPageResults 문서(한 학생·한 교재·한 회독).
-   * retryRows: 2회독을 별도 회독 기록으로 남긴 경우 그 문서. 같은 기록 안의 '다시 풀이'도 재학습으로 본다.
    * 최초 오답률 분모 = 전체 문항, 해결률·재오답률 분모 = 최초 오답 문항. 재풀이하지 않은 오답은 어느 쪽에도 넣지 않고 pending으로 센다. */
-  function bookResult(rows, retryRows = []) {
-    const second = new Map(retryRows.flatMap(row => Object.entries(row.marks || {})).map(([id, mark]) => [id, mark.mark]));
+  function bookResult(rows) {
     const zero = () => ({ total: 0, unmarked: 0, correct: 0, wrong: 0, solved: 0, rewrong: 0, pending: 0 });
     const all = zero(), units = new Map(), seen = new Set();
     for (const row of rows) for (const item of row.identity || []) {
       if (seen.has(item.id)) continue;
       seen.add(item.id);
-      const unit = item.unit || row.units || '단원 미확인';
+      const unit = row.itemUnits?.[item.id] || row.units || '단원 미확인';
       if (!units.has(unit)) units.set(unit, zero());
       const mark = row.marks?.[item.id];
-      const latest = second.get(item.id) || (mark?.retries?.length || mark?.changedAt ? mark.mark : '');
+      const latest = mark?.retries?.length || mark?.changedAt ? mark.mark : '';
       for (const sum of [all, units.get(unit)]) {
         sum.total++;
         if (!mark) sum.unmarked++;
@@ -154,7 +162,8 @@
     return { ...all, units: [...units].map(([name, sum]) => ({ name, ...sum })) };
   }
   function bookValues(result, type) {
-    const common = { 전체문항수: result.total || '' };
+    const weak = result.units.map(unit => ({ name: unit.name, count: type === 'bookCompare' ? unit.rewrong : unit.wrong })).filter(unit => unit.count).sort((a, b) => b.count - a.count).slice(0, 5);
+    const common = { 전체문항수: result.total || '', 보완영역: weak.map(unit => `· ${unit.name}: ${type === 'bookCompare' ? '미해결 오답' : '최초 오답'} ${unit.count}문항`).join('\n') };
     if (type === 'bookDone') return { ...common, 최초정답률: result.total ? percent(result.correct, result.total) : '',
       단원별정답률: result.units.map(unit => `· ${unit.name}: ${rate(unit.correct, unit.total)} (${unit.correct}/${unit.total})`).join('\n') };
     return { ...common, 최초오답수: result.wrong, 최초오답률: rate(result.wrong, result.total), 해결문항수: result.solved, 오답해결률: rate(result.solved, result.wrong),
@@ -167,7 +176,7 @@
       type === 'bookCompare' && result.pending && `다시 풀지 않은 오답 ${result.pending}개`].filter(Boolean);
   }
 
-  const api = { TEMPLATES, NONE, LIMIT, variablesOf, fill, rate, bookResult, bookValues, bookBlockers };
+  const api = { TEMPLATES, NONE, LIMIT, variablesOf, fill, rate, SECOND_ROUND, secondRound, bookResult, bookValues, bookBlockers };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.MnmAlimtalk = api;
 })(typeof window === 'undefined' ? globalThis : window);

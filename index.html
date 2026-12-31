@@ -5972,7 +5972,7 @@ async function collectStudentDeletionOps(stuId){
   }
 
   // studentId 필드로 찾을 수 있는 컬렉션.
-  for(const col of ['questions','kmm','feedbacks','schoolScores','weekendSubmissions','focusHistory','answerSubmissions']){
+  for(const col of ['questions','kmm','feedbacks','schoolScores','weekendSubmissions','focusHistory','answerSubmissions','learningReports']){
     const snap=await fsdb.collection(col).where('studentId','==',stuId).get();
     snap.docs.forEach(d=>ops.push({type:'delete',ref:d.ref}));
   }
@@ -10168,7 +10168,7 @@ async function migrateWeekStartBug(){
 // (2) 저장 = 사용자가 다시 누른 순간 바로 다운로드. 태블릿 브라우저는 오래 기다린 뒤의
 // 자동 다운로드를 조용히 막기 때문에, 저장은 반드시 새 버튼 클릭에서 시작한다.
 const BACKUP_ARRAY_COLS=['classes','students','courses','videos','questions','feedbacks','kmm','schoolExams','weekendClasses','solutionPhotos'];
-const BACKUP_MAP_COLS=['parentContacts','classRecords','weeklyPlans','fridaySupp','submissions','practiceProgress','textbookPageResults','schoolScores','timerState','weekendSubmissions','stadApplications','stadDaily','focusHistory','assignments','answerSubmissions','problems','problemDrafts','problemSources','problemKeys','textbooks','monthlyReports','weekendSettings','stadSettings','dashHwHidden','meta'];
+const BACKUP_MAP_COLS=['parentContacts','learningReports','classRecords','weeklyPlans','fridaySupp','submissions','practiceProgress','textbookPageResults','schoolScores','timerState','weekendSubmissions','stadApplications','stadDaily','focusHistory','assignments','answerSubmissions','problems','problemDrafts','problemSources','problemKeys','textbooks','monthlyReports','weekendSettings','stadSettings','dashHwHidden','meta'];
 const BACKUP_TEXT_PREVIEW_LIMIT=64000;
 let backupExport={};
 function paintBackupExport(){
@@ -13918,7 +13918,8 @@ initFirebase();
 <script src="textbook-batch-pipeline.js?v=20261216-zero-cost"></script>
 <script src="textbook-pdf-batch.js?v=20261216-shared-inbox"></script>
 <script src="textbook-shared-answers.js?v=20261216-shared-inbox"></script>
-<script src="textbook-page-progress.js?v=20261231-bank-retry"></script>
+<script src="alimtalk-templates.js?v=20261231"></script>
+<script src="textbook-page-progress.js?v=20261231-second-round"></script>
 <script src="lesson-planner.js?v=20261215-bulk"></script>
 <script src="video-watch.js?v=20261230"></script>
 <script src="monthly-schedule.js?v=20261224-rounded-star"></script>
