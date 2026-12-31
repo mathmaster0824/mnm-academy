@@ -82,7 +82,7 @@ const results = []; const check = (n, ok, d) => { results.push(ok); console.log(
     Object.entries(VIDEO_MOTION_MAP).forEach(([s, [u, p]]) => p.split('|').forEach((_, i) => L.push({ id: s + '#' + (i + 1), title: `[모션] 이름 ${i + 1}. 내용`, url: `https://mathmaster0824.github.io/mnm-academy/motion/${s}/?c=${101 + i}`, courseId: C(s), unit: courseUnitsList(C(s))[u], videoType: '개념' })));
     return { n: L.length, got: sortVideos(window.__shuffle(L)).map((v) => v.id), empty: L.filter((v) => !v.unit).length };
   });
-  { const slugs = [...new Set(real.got.map((x) => x.split('#')[0]))], W = '4-1-1 4-1-2 4-1-3 4-1-4 4-1-5 4-1-6 5-1-1 5-1-2 5-1-3 5-1-4 5-1-5 5-1-6 6-1-1 6-1-2 6-1-3 6-1-4 6-1-5 6-1-6 m1-1-1 m1-1-2 m1-1-3 m1-1-4 m1-1-5 m2-1-1 m2-1-2 m2-1-3 m2-1-4 m2-1-5 m3-1-1 m3-1-2 m3-1-3 m3-1-4 h1-1-1 h1-1-2'.split(' ');
+  { const slugs = [...new Set(real.got.map((x) => x.split('#')[0]))], W = '4-1-1 4-1-2 4-1-3 4-1-4 4-1-5 4-1-6 5-1-1 5-1-2 5-1-3 5-1-4 5-1-5 5-1-6 6-1-1 6-1-2 6-1-3 6-1-4 6-1-5 6-1-6 m1-1-1 m1-1-2 m1-1-3 m1-1-4 m1-1-5 m2-1-1 m2-1-2 m2-1-3 m2-1-4 m2-1-5 m3-1-1 m3-1-2 m3-1-3 m3-1-4 h1-1-1 h1-1-2 h2-1-1'.split(' ');
     const nums = slugs.every((s) => { const L = real.got.filter((x) => x.startsWith(s + '#')).map((x) => +x.split('#')[1]); return L.every((n, i) => n === i + 1); });
     check(`운영 모션 묶음 ${real.n}개: 교육과정 단원 순서, 묶음 번호 1, 2, … 순서`, same(slugs, W) && nums && !real.empty, slugs.join()); }
   // 이미 부여한 숙제: 뒤섞인 순서로 저장되어 있고, 옛 유튜브 영상(보관함에서 지워짐)과 모션 낱개·묶음이 섞여 있다
