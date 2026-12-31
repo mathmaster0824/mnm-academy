@@ -87,3 +87,22 @@ test('확정 유형 연결 버튼: 파일 없이도 빈 칸만 채우고 두 번
   const db=memdb(),o=new Office({db,storage:storage(),engine:engine(1),owner:'a'});for(const i of ['TW22-05-G001','TW22-01-T015','etc'])await db.set('problems',i,{problemText:i,imageUrl:'x'});
   assert.deepEqual(await o.linkTypes(),{total:2,filled:2,failed:[]});assert.deepEqual(await o.linkTypes(),{total:0,filled:0,failed:[]});assert.deepEqual(db.s.problems.get('etc'),{problemText:'etc',imageUrl:'x'});
 });
+test('유형 상태: 확정된 표준 유형만 연결하고, 미확정은 채점만 되며, 출판사 유형은 따로 남는다',async()=>{
+  const img='data:image/png;base64,AA==',P=(n,o)=>({id:'BK-t-01-000'+n,no:String(n),page:1,group:'본문',middleUnit:'단원 미분류',type:'short',answer:String(n),autoGrade:true,answerSpec:{kind:'number',value:String(n),unit:''},image:img,typeLabel:'교재 유형 A',publisherType:{section:'1구역',no:3,title:'교재 유형 A'},typeStatus:'unconfirmed',...o});
+  const std={typeStatus:'confirmed',standardType:{id:'M2-2-U01-T01',name:'이등변삼각형',basis:'heading'}},mk=p=>JSON.stringify({format:'mnm-problem-bundle',version:1,book:{id:'BK-t',title:'시험',totalProblems:p.length,pageTotals:{1:p.length}},problems:p,holds:[]});
+  const b=B.parseBundle(mk([P(1,std),P(2)]));
+  const [a,c]=b.problems.map(p=>B.bundleDocs(b.book,p,{url:'u',key:'k'},null,'n'));
+  assert.deepEqual([a.problem.primaryTypeId,a.problem.primaryTypeName,a.problem.classificationPending,a.problem.primaryUnitId,a.problem.publisherType.title],['M2-2-U01-T01','이등변삼각형',false,'M2-2-U01','교재 유형 A']);
+  assert.deepEqual([c.problem.primaryTypeId,c.problem.primaryTypeName,c.problem.classificationPending,c.problem.publisherType.title,c.key.autoGradeAllowed],['','',true,'교재 유형 A',true]);
+  for(const bad of [{typeStatus:'confirmed'},{standardType:std.standardType},{...std,standardType:{id:'M2-2-U99-T01',name:'x'}},{...std,standardType:{id:'M2-2-U01-T01',name:'다른 이름'}},{typeStatus:'maybe'}])assert.throws(()=>B.parseBundle(mk([P(1,bad)])),/유형/);
+});
+test('다시 등록하면 비어 있던 유형만 채우고, 이미 있는 유형과 정답은 그대로 둔다',async()=>{
+  const db=memdb(),img='data:image/png;base64,AA==',S0=storage();S0.imageOk=async()=>true;
+  const mk=(st,t)=>({format:'mnm-problem-bundle',version:1,book:{id:'BK-t',title:'시험'},problems:[1,2].map(n=>({id:'BK-t-01-000'+n,no:String(n),page:1,group:'본문',middleUnit:'단원 미분류',type:'short',answer:String(n),autoGrade:true,answerSpec:{kind:'number',value:String(n),unit:''},image:img,typeStatus:st,...(t?{standardType:{id:t,name:require('../problem-types.js').TYPES.find(x=>x.id===t).name,basis:'item'}}:{})}))});
+  const d={db,storage:S0,entries:c=>db.entries(c),now:()=>'n'};
+  await B.registerBundle(d,mk('unconfirmed'),()=>{});const keys=JSON.stringify([...db.s.problemKeys]);
+  await db.update('problems','BK-t-01-0002',{primaryTypeId:'M2-2-U01-T02',primaryTypeName:'직각삼각형의 합동',classificationPending:false});
+  const r=await B.registerBundle(d,mk('confirmed','M2-2-U01-T01'),()=>{});
+  assert.equal(r.typeFilled,1);assert.equal(r.changedExisting.length,0);assert.equal(JSON.stringify([...db.s.problemKeys]),keys);
+  assert.deepEqual([...db.s.problems.values()].map(p=>p.primaryTypeId),['M2-2-U01-T01','M2-2-U01-T02']);
+});

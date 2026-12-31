@@ -3,10 +3,14 @@
  * 순서: 기존 문항 기록 → 시험 등록 10문항 → 다시 읽어 확인 → 이상이 없을 때만 나머지 등록 → 기존 문항 불변 확인.
  * 이미 있는 문항과 정답은 절대 고치지 않는다. 유료 AI 호출 없음. 묶음에는 정답이 있으므로 GitHub에 올리지 않는다. */
 (function(root){
-  const NODE=typeof require!=='undefined'&&typeof module!=='undefined',TM=NODE?require('../problem-type-map.js'):root.MnmProblemTypeMap,AG=NODE?require('../answer-grading.js'):root.MnmAnswerGrading;
+  const NODE=typeof require!=='undefined'&&typeof module!=='undefined',PT=NODE?require('../problem-types.js'):root.MnmProblemTypes,TM=NODE?require('../problem-type-map.js'):root.MnmProblemTypeMap,AG=NODE?require('../answer-grading.js'):root.MnmAnswerGrading;
   const FORBIDDEN=['answer','acceptedAnswers','correctAnswer','solution','explanation','answerText','answerKey'],TEST_SIZE=10,PARALLEL=4;
   const has=v=>String(v??'').trim()!=='',isImage=v=>/^data:image\/(png|jpeg);base64,/.test(v||'');
   const norm=v=>String(v??'').trim().replace(/\s+/g,'').replace(/[\u2460-\u2469]/g,c=>String(c.charCodeAt(0)-0x2460+1)).replace(/[\uFF10-\uFF19]/g,c=>String(c.charCodeAt(0)-0xFF10));
+  // 묶음에 적힌 확정 유형. 표준 유형 목록에 있고 이름까지 같을 때만 쓴다
+  const standardOf=p=>p.typeStatus==='confirmed'&&p.standardType&&PT.TYPES.find(t=>t.id===p.standardType.id&&t.name===p.standardType.name)||null;
+  // 문항에 저장할 유형 칸. 앱의 확정 유형표가 우선하고, 둘 다 없으면 미확정(취약 유형 분석·유형별 출제에서 빠진다)
+  function typeOf(p){const m=TM.typeFields(p.id);if(m)return m;const t=standardOf(p);return t?{curriculumId:t.course,primaryUnitId:t.id.slice(0,8),primaryTypeId:t.id,primaryTypeName:t.name,problemTypeName:t.name,classificationPending:false,classificationSource:p.standardType.basis==='heading'?'director-approved-heading':'director-approved'}:{}}
   function bundleError(b){
     if(!b||b.format!=='mnm-problem-bundle')return '문제 묶음 파일이 아닙니다.';
     if(b.version!==1)return '지원하지 않는 묶음 버전입니다.';
@@ -32,6 +36,9 @@
       if(p.type!=='constructed'&&!has(p.answer))return at+'정답이 없습니다.';
       if(p.gradingGuide!==undefined&&(p.type!=='constructed'||typeof p.gradingGuide!=='string'||p.gradingGuide.length>2000))return at+'채점 기준 글이 올바르지 않습니다.';
       if(p.type==='constructed'&&(p.autoGrade===true||p.answerSpec))return at+'직접 채점 문항은 자동 채점할 수 없습니다.';
+      if(p.typeStatus!==undefined&&!['confirmed','unconfirmed'].includes(p.typeStatus))return at+'유형 상태를 알 수 없습니다.';
+      if((p.typeStatus==='confirmed')!==!!p.standardType)return at+'유형 상태와 표준 유형이 서로 맞지 않습니다.';
+      if(p.standardType&&!standardOf(p))return at+'M&m 표준 유형 ID가 아닙니다.';
       if(p.type==='mc'&&!/^[1-5]$/.test(p.answer))return at+'객관식 정답은 1~5여야 합니다.';
       if(whole&&!book.pageTotals[p.page])return at+'쪽 정보가 교재와 맞지 않습니다.';
       if(p.answerSpec){const e=AG.specError(p.answerSpec,p.type);if(e)return at+e;if(p.autoGrade===true&&AG.grade(p.answerSpec,p.answer)!=='correct')return at+'정답과 채점 기준이 서로 맞지 않습니다.'}
@@ -52,7 +59,8 @@
       primaryTypeId:'',primaryTypeName:'',solutionSkills:[],conceptTags:[],conditionTags:[],sourceTypeLabel:p.typeLabel||'',predictedDifficulty:p.difficulty||null,classificationPending:true,
       materialKind:'textbook',pastExam:false,isPastExam:false,imageUrl:image.url,cropKey:image.key,sourceId:book.id,sourceName:book.title,sourcePage:p.page||null,problemNo:p.group+' '+p.no+'번',sourceProblemNo:String(p.no),
       occurrenceId:p.id,sourceKey,sourceKeys:[sourceKey],originTypes:['bundle'],dedupFingerprint:'bundle1:'+p.id,dedupFingerprintVersion:'bundle-1',dedupMode:'bundle',status:'active',createdAt:now,updatedAt:now};
-    Object.assign(problem,TM.typeFields(p.id)||{});   // 원장이 확정한 유형표에 있는 문항만 유형을 연결한다
+    if(p.publisherType)problem.publisherType={section:String(p.publisherType.section||''),no:p.publisherType.no??null,title:String(p.publisherType.title||'')};   // 출판사 유형은 표준 유형과 따로 보관
+    Object.assign(problem,typeOf(p));   // 원장이 확정한 유형표에 있는 문항만 유형을 연결한다
     problem.searchTokens=searchTokens(problem);
     const key={problemId:p.id,answer,acceptedAnswers:answer?[answer]:[],explanation:p.gradingGuide||'',explanationPhotos:solution?[solution.url]:[],autoGradeAllowed:p.autoGrade===true,answerVerify:p.autoGrade===true?'choice-or-number':'unverified',
       answerVerifyBasis:p.basis||'',answerSourceFile:book.title,answerSourcePage:p.page||null,answerLinkBasis:'student-teacher-overlay',updatedAt:now};
@@ -66,8 +74,10 @@
   const changedDocs=(before,after)=>[...before].filter(([k,v])=>after.get(k)!==v).map(([k])=>k);
 
   // 이미 있는 문항의 빈 유형 칸만 채우고, 다시 읽어 다른 칸이 그대로인지 확인한다.
-  async function fillType(d,id,cur){
-    const f=TM.missingType(id,cur);if(!f)return false;
+  async function fillType(d,id,cur,p){
+    let f=TM.missingType(id,cur);
+    if(!f&&p&&cur&&standardOf(p)&&!TM.typeFields(id)&&!['primaryTypeId','primaryTypeName','problemTypeName'].some(k=>has(cur[k]))&&!has(cur.classificationHold)){f=typeOf(p);for(const k of ['curriculumId','primaryUnitId'])if(has(cur[k]))delete f[k]}
+    if(!f)return false;
     await d.db.update('problems',id,f);
     if(stable(await d.db.get('problems',id))!==stable({...cur,...f}))throw new Error('유형 연결 뒤 다른 칸이 달라졌습니다');
     return true;
@@ -143,7 +153,7 @@
     const r={title:b.book.title,total:b.problems.length,saved:0,exists:0,keyFilled:0,typeFilled:0,unitFilled:0,failed:[],tested:test.length,testFailed:[],stopped:false,changedExisting:[]};
     let done=0;const mine=new Set();
     const pool=async(rows,label)=>{let next=0,streak=0;await Promise.all(Array.from({length:PARALLEL},async()=>{while(next<rows.length&&!r.stopped){const p=rows[next++];
-      try{const s=await registerOne(d,b.book,p);r[s]++;if(s==='keyFilled')mine.add('problemKeys/'+p.id);if(s!=='saved'&&await fillType(d,p.id,await d.db.get('problems',p.id))){r.typeFilled++;mine.add('problems/'+p.id)}if(s==='exists'&&await fillUnit(d,p)){r.unitFilled++;mine.add('problemKeys/'+p.id)}streak=0}catch(e){r.failed.push({id:p.id,reason:String(e&&e.message||e).slice(0,160)});if(++streak>=3)r.stopped=true}
+      try{const s=await registerOne(d,b.book,p);r[s]++;if(s==='keyFilled')mine.add('problemKeys/'+p.id);if(s!=='saved'&&await fillType(d,p.id,await d.db.get('problems',p.id),p)){r.typeFilled++;mine.add('problems/'+p.id)}if(s==='exists'&&await fillUnit(d,p)){r.unitFilled++;mine.add('problemKeys/'+p.id)}streak=0}catch(e){r.failed.push({id:p.id,reason:String(e&&e.message||e).slice(0,160)});if(++streak>=3)r.stopped=true}
       done++;onStep(done,r.total,label);if(done%20===0&&d.beat)await d.beat().catch(()=>{})}}))};
     await pool(test,'시험 등록');
     for(const p of test)if(!r.failed.some(f=>f.id===p.id)){const e=await verifyOne(d,p);if(e)r.testFailed.push({id:p.id,reason:e})}
