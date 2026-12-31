@@ -59,10 +59,10 @@ async function main() {
     const save = page.getByRole('button', { name: '2. 파일로 저장하기' });
     await page.getByRole('button', { name: '1. 백업 준비하기' }).click();
     await page.waitForFunction(() => Boolean(window.releaseMeta));
-    assert.match(await status.textContent(), /34\/34 \(meta\)/);
+    assert.match(await status.textContent(), /35\/35 \(meta\)/);
     await page.getByRole('button', { name: '텍스트로 보기' }).click();
     const preview = page.locator('#backupTextContent');
-    assert.match(await preview.inputValue(), /34\/34 \(meta\)/);
+    assert.match(await preview.inputValue(), /35\/35 \(meta\)/);
     await page.evaluate(() => { scheduleRender(); window.releaseMeta(); });
     await page.waitForFunction(() => /준비 완료.*4,276/.test(document.querySelector('#backupStatus').textContent));
     assert.equal(await save.isVisible(), true, 'Firestore render must not hide the finished download button');
@@ -75,7 +75,7 @@ async function main() {
     assert.equal(await preview.isVisible(), true);
     assert.match(await preview.inputValue(), /"_backupMeta"/);
     assert.equal(await page.locator('#backupTextNote').isVisible(), true);
-    assert.equal(await page.evaluate(() => window.backupReads.length), 34);
+    assert.equal(await page.evaluate(() => window.backupReads.length), 35);
     assert.equal(await page.evaluate(() => window.backupReads.every(([, source]) => source === 'server')), true);
     console.log('PASS text preview reuses the prepared data and survives a render');
 
