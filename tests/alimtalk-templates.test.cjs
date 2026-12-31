@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const A = require('../alimtalk-templates');
-const mark = (first, ...retries) => ({ firstMark: first, mark: retries.at(-1) || first, ...(retries.length && { retries: retries.map(value => ({ mark: value })) }) });
+const mark = (first, ...retries) => ({ firstMark: first, mark: retries.at(-1) || first, ...(retries.length && { retries: retries.map(value => ({ mark: value, pass: 2 })) }) });
 const row = (units, marks) => ({ units, identity: Object.keys(marks).map(id => ({ id })), marks: Object.fromEntries(Object.entries(marks).filter(([, value]) => value)) });
 
 test('registered variables match the submitted templates', () => {
@@ -44,4 +44,12 @@ test('an unsolved retry stays as an open weak area', () => {
   const values = A.bookValues(A.bookResult([{ ...row('1단원, 2단원', { a: mark('X', 'X'), b: mark('X', 'O') }), itemUnits: { a: '1단원', b: '2단원' } }]), 'bookCompare');
   assert.equal(values.보완영역, '· 1단원: 미해결 오답 1문항');
   assert.equal(values.단원별비교분석, '· 1단원: 오답 1 → 1\n· 2단원: 오답 1 → 0');
+});
+test('a same-day correction is not second-round study', () => {
+  const corrected = { firstMark: 'X', mark: 'O', retries: [{ mark: 'O' }] };
+  const legacy = { firstMark: 'X', mark: 'O', changedAt: 't' };
+  const both = { firstMark: 'X', mark: 'O', retries: [{ mark: 'O' }, { mark: 'X', pass: 2 }, { mark: 'O' }] };
+  const result = A.bookResult([row('1단원', { a: corrected, b: legacy, c: both })]);
+  assert.deepEqual([result.wrong, result.solved, result.rewrong, result.pending], [3, 0, 1, 2]);
+  assert.equal(A.bookBlockers(result, 'bookCompare').length, 1);
 });

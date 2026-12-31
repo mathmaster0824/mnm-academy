@@ -141,7 +141,7 @@
   }
 
   /* 교재 문항 기록 → 집계. rows: textbookPageResults 문서(한 학생·한 교재·한 회독).
-   * 최초 오답률 분모 = 전체 문항, 해결률·재오답률 분모 = 최초 오답 문항. 재풀이하지 않은 오답은 어느 쪽에도 넣지 않고 pending으로 센다. */
+   * 최초 오답률 분모 = 전체 문항, 해결률·재오답률 분모 = 최초 오답 문항. 2회독으로 다시 풀지 않은 오답은 어느 쪽에도 넣지 않고 pending으로 센다. */
   function bookResult(rows) {
     const zero = () => ({ total: 0, unmarked: 0, correct: 0, wrong: 0, solved: 0, rewrong: 0, pending: 0 });
     const all = zero(), units = new Map(), seen = new Set();
@@ -151,7 +151,8 @@
       const unit = row.itemUnits?.[item.id] || row.units || '단원 미확인';
       if (!units.has(unit)) units.set(unit, zero());
       const mark = row.marks?.[item.id];
-      const latest = mark?.retries?.length || mark?.changedAt ? mark.mark : '';
+      // 1회독 중 당일 정정은 재학습으로 치지 않는다. 2회독(pass:2)의 마지막 결과만 본다.
+      const latest = (mark?.retries || []).filter(row => row.pass === 2).at(-1)?.mark || '';
       for (const sum of [all, units.get(unit)]) {
         sum.total++;
         if (!mark) sum.unmarked++;

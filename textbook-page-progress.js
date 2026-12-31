@@ -40,8 +40,9 @@
     };
   }
 
-  // 값: 'O'|'X' 최초 채점 · 'retry:O'|'retry:X' 다시 풀이(결과가 같아도 1회로 남긴다) · 'fix:O'|'fix:X' 가장 최근 입력 실수 바로잡기.
-  // mark는 항상 최신 결과, firstMark는 최초 정오답이다. 다시 풀이는 firstMark를 바꾸지 않는다.
+  // 값: 'O'|'X' 최초 채점 · 'retry:' 1회독 중 오답 정정 · 'second:' 2회독 재풀이(정정과 별개, pass:2로 구분)
+  //     · 'fix:' 가장 최근 입력 실수 바로잡기 · 'first:' 정정·재풀이 뒤에 최초 채점 입력 실수 바로잡기.
+  // mark는 항상 최신 결과, firstMark는 최초 정오답이다. 정정과 재풀이는 firstMark를 바꾸지 않는다.
   function applyPageMarks(previous, items, values, lessonDate, savedAt, classId='') {
     const marks = { ...previous };
     let firstCount = 0;
@@ -49,15 +50,19 @@
     let correctedCount = 0;
     const by = classId && {classId};
     for (const item of items) {
-      const [, action, mark] = /^(?:(retry|fix):)?([OX])$/.exec(values[item.id]) || [];
+      const [, action, mark] = /^(?:(retry|second|fix|first):)?([OX])$/.exec(values[item.id]) || [];
       const before = marks[item.id];
       if (!mark || Boolean(before) !== Boolean(action)) continue;
       if (!before) {
         marks[item.id] = { mark, firstMark: mark, firstAt: savedAt, firstDate: lessonDate, ...(classId && {firstClassId:classId}) };
         firstCount++;
-      } else if (action === 'retry') {
-        marks[item.id] = { ...before, mark, retries: [...before.retries || [], { mark, at: savedAt, date: lessonDate, ...by }] };
+      } else if (action === 'retry' || action === 'second') {
+        marks[item.id] = { ...before, mark, retries: [...before.retries || [], { mark, at: savedAt, date: lessonDate, ...by, ...(action === 'second' && { pass: 2 }) }] };
         retryCount++;
+      } else if (action === 'first') {
+        if (mark === before.firstMark || !(before.retries?.length || before.changedAt)) continue;
+        marks[item.id] = { ...before, firstMark: mark, fixes: [...before.fixes || [], { target: 'first', from: before.firstMark, to: mark, at: savedAt, date: lessonDate }] };
+        correctedCount++;
       } else if (mark !== before.mark) {
         const next = { ...before, mark, fixes: [...before.fixes || [], { from: before.mark, to: mark, at: savedAt, date: lessonDate }] };
         if (before.retries?.length) next.retries = [...before.retries.slice(0,-1), { ...before.retries.at(-1), mark }];
@@ -75,10 +80,12 @@
     const mine = (day, owner) => day === date && (!owner || owner === classId);
     const rows = Object.values(marks);
     const first = rows.filter(row => mine(row.firstDate, row.firstClassId));
-    const retries = rows.flatMap(row => row.retries || []).filter(row => mine(row.date, row.classId));
+    const attempts = rows.flatMap(row => row.retries || []).filter(row => mine(row.date, row.classId));
+    const retries = attempts.filter(row => row.pass !== 2), second = attempts.filter(row => row.pass === 2);
     const correct = list => list.filter(value => value === 'O').length;
     return { firstCount: first.length, firstCorrect: correct(first.map(row => row.firstMark)),
-      retryCount: retries.length, retryCorrect: correct(retries.map(row => row.mark)) };
+      retryCount: retries.length, retryCorrect: correct(retries.map(row => row.mark)),
+      secondCount: second.length, secondCorrect: correct(second.map(row => row.mark)) };
   }
 
   // 문제은행(problems)에 등록된 문항을 검수 문항과 같은 모양으로 읽는다.
@@ -179,10 +186,10 @@
     return [title,source.fileName||source.title||source.id,printedPage?printedPage+'쪽 (PDF '+pdfPage+'쪽)':'PDF '+pdfPage+'쪽'].filter(Boolean).join(' / ');
   }
   function dailyLines(records) {
-    return Object.values(records || {}).filter(row => Object.hasOwn(rounds,row?.round) && typeof row.book==='string' && (row.firstCount || row.retryCount || row.correctedCount)).sort((a,b) =>
+    return Object.values(records || {}).filter(row => Object.hasOwn(rounds,row?.round) && typeof row.book==='string' && (row.firstCount || row.retryCount || row.secondCount || row.correctedCount)).sort((a,b) =>
       a.round.localeCompare(b.round)||a.book.localeCompare(b.book,'ko')||a.pdfPage-b.pdfPage).map(row => {
       const right = (count) => Number.isInteger(count) ? ` (정답 ${count})` : '';
-      const counts = [row.firstCount && `새 풀이 ${row.firstCount}문항${right(row.firstCorrect)}`,row.retryCount && `다시 풀이 ${row.retryCount}문항${right(row.retryCorrect)}`,
+      const counts = [row.firstCount && `새 풀이 ${row.firstCount}문항${right(row.firstCorrect)}`,row.retryCount && `오답 정정 ${row.retryCount}문항${right(row.retryCorrect)}`,row.secondCount && `2회독 재풀이 ${row.secondCount}문항${right(row.secondCorrect)}`,
         // 입력 실수 고침은 학부모 보고 대상이 아니다. firstCorrect가 없는 예전 기록의 정정만 그대로 보여준다.
         !Number.isInteger(row.firstCorrect) && row.correctedCount && `정정 ${row.correctedCount}문항`].filter(Boolean).join(' · ');
       return counts && `· ${rounds[row.round]}: ${row.book} · ${row.unit || '단원 미확인'} · ${row.printedPage ? row.printedPage+'쪽' : 'PDF '+row.pdfPage+'쪽'} · ${counts}`;
@@ -614,12 +621,12 @@
     preview();
   }
 
-  // 1회독에서 틀렸고 아직 다시 풀지 않은 문항만 모은다. 다시 풀어도 틀린 문항은 미해결 오답으로 따로 보여준다.
+  // 1회독 최초 오답 중 2회독으로 아직 풀지 않은 문항만 모은다. 당일 정정한 문항도 포함한다. 2회독에서도 틀리면 미해결 오답이다.
   function wrongItems(rows) {
     const list = rows.flatMap(row => (row.identity || []).filter(item => row.marks?.[item.id]?.firstMark === 'X').map(item => ({ row, item, mark: row.marks[item.id] })))
       .sort((a, b) => a.row.sourceId.localeCompare(b.row.sourceId) || a.row.pdfPage - b.row.pdfPage || a.item.number.localeCompare(b.item.number, 'ko', { numeric: true }));
-    const tried = entry => Boolean(entry.mark.retries?.length || entry.mark.changedAt);
-    return { waiting: list.filter(entry => !tried(entry)), unsolved: list.filter(entry => tried(entry) && entry.mark.mark === 'X') };
+    const second = entry => (entry.mark.retries || []).filter(row => row.pass === 2).at(-1)?.mark;
+    return { waiting: list.filter(entry => !second(entry)), unsolved: list.filter(entry => second(entry) === 'X') };
   }
 
   async function showRetries(ctx, content, textbookId, round) {
@@ -627,13 +634,13 @@
     const { waiting, unsolved } = wrongItems(bookState(ctx.track, book, round, textbookId, ctx.records).rows);
     const place = ({ row, item }) => `${row.printedPage ? row.printedPage + '쪽' : 'PDF ' + row.pdfPage + '쪽'} ${item.number}번`;
     content.innerHTML = `<h4>${h(editionName(book))} · 2회독 오답 다시 풀이</h4>
-      ${waiting.length ? `<form><fieldset><button type="button" class="btn sm outline" data-all>남은 문항 모두 O</button><ul>${waiting.map((entry, index) => `<li><label>${h(place(entry))} <select data-retry="${index}" aria-label="${h(place(entry))} 재풀이">${options([['', '아직 안 풂'], ['retry:O', 'O'], ['retry:X', 'X']])}</select></label> <small>${h(entry.row.itemUnits?.[entry.item.id] || entry.row.units || '')} · 최초 X ${h(entry.mark.firstDate)}</small></li>`).join('')}</ul>
+      ${waiting.length ? `<form><fieldset><button type="button" class="btn sm outline" data-all>남은 문항 모두 O</button><ul>${waiting.map((entry, index) => `<li><label>${h(place(entry))} <select data-retry="${index}" aria-label="${h(place(entry))} 재풀이">${options([['', '아직 안 풂'], ['second:O', 'O'], ['second:X', 'X']])}</select></label> <small>${h(entry.row.itemUnits?.[entry.item.id] || entry.row.units || '')} · 최초 X ${h(entry.mark.firstDate)}${entry.mark.mark === 'O' ? ' · 1회독에서 정정함' : ''}</small></li>`).join('')}</ul>
       <button class="btn gold">재풀이 저장</button></fieldset></form>` : '<p>다시 풀 오답이 없습니다.</p>'}
       ${unsolved.length ? `<details open><summary>미해결 오답 ${unsolved.length}문항 (다시 풀어도 틀림)</summary><ul>${unsolved.map(entry => `<li>${h(place(entry))} <small>${h(entry.row.itemUnits?.[entry.item.id] || entry.row.units || '')}</small></li>`).join('')}</ul></details>` : ''}`;
     const form = content.querySelector('form');
     if (!form) return;
     const fields = form.querySelector('fieldset');
-    form.querySelector('[data-all]').onclick = () => form.querySelectorAll('[data-retry]').forEach(select => { select.value = 'retry:O'; });
+    form.querySelector('[data-all]').onclick = () => form.querySelectorAll('[data-retry]').forEach(select => { select.value = 'second:O'; });
     form.onsubmit = async event => {
       event.preventDefault();
       if (fields.disabled || active !== ctx || session?.mode !== 'director') return;
@@ -715,12 +722,13 @@
     content.innerHTML = `<h4>${h(header)}</h4><p>${h(units || '단원 확인 필요')} · PDF ${scope.pdfPage}쪽</p>
       <form><fieldset><label>인쇄 교재 쪽(선택) <input type="number" name="printed" min="1" max="10000" value="${h(saved?.printedPage || '')}"></label>
       <label><input type="checkbox" name="reviewed" ${confirmed ? 'checked' : ''} ${page.ambiguous ? 'disabled' : ''}> 원본에서 이 쪽의 문항 번호를 모두 확인함</label>
-      <div class="row" style="gap:6px;flex-wrap:wrap;"><button type="button" class="btn sm outline" data-all="O">미풀이 전체 O</button><button type="button" class="btn sm outline" data-all="X">미풀이 전체 X</button>${items.some(item => previous[item.id]?.mark === 'X') ? '<button type="button" class="btn sm outline" data-all="retry:O">틀린 문항 모두 다시 풀어 맞음</button>' : ''}</div>
+      <div class="row" style="gap:6px;flex-wrap:wrap;"><button type="button" class="btn sm outline" data-all="O">미풀이 전체 O</button><button type="button" class="btn sm outline" data-all="X">미풀이 전체 X</button>${items.some(item => previous[item.id]?.mark === 'X') ? '<button type="button" class="btn sm outline" data-all="retry:O">틀린 문항 모두 정정 O</button>' : ''}</div>
       <ul>${items.map(item => {
         const prior = previous[item.id];
         const other = prior?.mark === 'O' ? 'X' : 'O';
-        const choices = prior ? [['', '그대로 · 지금 ' + prior.mark], ['retry:O', '다시 풀어 O'], ['retry:X', '다시 풀어 X'], ['fix:' + other, '입력 실수 → ' + other]] : [['', '미풀이'], ['O', 'O'], ['X', 'X']];
-        const tries = prior?.retries?.length ? ` · 다시 풀이 ${prior.retries.map(row => row.mark).join('→')} (${prior.retries.at(-1).date})` : '';
+        const choices = prior ? [['', '그대로 · 지금 ' + prior.mark], ['retry:O', '오답 정정 O'], ['retry:X', '오답 정정 X'], ['fix:' + other, '방금 입력 실수 → ' + other],
+          ...(prior.retries?.length || prior.changedAt ? [['first:' + (prior.firstMark === 'O' ? 'X' : 'O'), '최초 채점 실수 → ' + (prior.firstMark === 'O' ? 'X' : 'O')]] : [])] : [['', '미풀이'], ['O', 'O'], ['X', 'X']];
+        const tries = prior?.retries?.length ? ` · ${prior.retries.map(row => (row.pass === 2 ? '2회독 ' : '정정 ') + row.mark).join(' → ')} (${prior.retries.at(-1).date})` : '';
         return `<li><label>${h(item.number)}번 <select data-mark="${h(prior?.mark || '')}" aria-label="${h(item.number)}번 O/X">${options(choices)}</select></label>${prior ? ` <small>최초 ${h(prior.firstMark)} · ${h(prior.firstDate)}${h(tries)}</small>` : ''}</li>`;
       }).join('')}</ul>
       <button class="btn gold">O/X 저장</button></fieldset></form>
@@ -820,7 +828,7 @@
           ctx.refreshBook();
           showRecord(ctx, content, { scope, ref, book, page, bankId, saved: savedResult.data });
           const status = dialog.querySelector('[role=status]');
-          status.textContent = `저장 · 새 풀이 ${updated.firstCount}문항 · 다시 풀이 ${updated.retryCount}문항 · 실수 고침 ${updated.correctedCount}문항 · ${reported ? '보고서 초안 생성 · ' : ''}${status.textContent}`;
+          status.textContent = `저장 · 새 풀이 ${updated.firstCount}문항 · 오답 정정 ${updated.retryCount}문항 · 실수 고침 ${updated.correctedCount}문항 · ${reported ? '보고서 초안 생성 · ' : ''}${status.textContent}`;
         }
       } catch (error) { if (active === ctx && form.isConnected) say(dialog, problemErrorText(error)); }
       finally { fields.disabled = false; }

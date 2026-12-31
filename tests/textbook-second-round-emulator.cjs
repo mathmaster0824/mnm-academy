@@ -96,17 +96,24 @@ async function main() {
     await grade(12, [1]);
     await dialog.getByText('최초 오답 2 · 해결 0 · 재오답 0 · 재풀이 전 2', { exact: false }).waitFor();
     assert.equal((await reports()).length, 0);
+    // 당일 정정(12쪽 1번 → O)을 해도 2회독 대상에서 빠지지 않고 보고서도 생기지 않는다.
+    await click('틀린 문항 모두 정정 O');
+    await click('O/X 저장');
+    await dialog.getByText(/오답 정정 1문항/).waitFor();
+    await dialog.getByText('최초 오답 2 · 해결 0 · 재오답 0 · 재풀이 전 2', { exact: false }).waitFor();
+    assert.equal((await reports()).length, 0);
     const saved = JSON.stringify((await results()).map(row => row.identity));
     // 1회독을 완료 처리한 뒤 '익힘책 2회독'을 연다.
     await page.evaluate(id => { db.practiceProgress[id].tracks[0].done = true; }, studentId);
     await open('second');
     await dialog.getByText('1회독 ‘익힘책’의 오답 2문항을 이어서 풉니다.').waitFor();
     assert.equal(await dialog.locator('[data-retry]').count(), 2);
-    await dialog.getByLabel('PDF 9쪽 2번 재풀이').selectOption('retry:O');
+    await dialog.getByText('1회독에서 정정함', { exact: false }).waitFor();
+    await dialog.getByLabel('PDF 9쪽 2번 재풀이').selectOption('second:O');
     await click('재풀이 저장');
     await dialog.getByText('재풀이 1문항 저장', { exact: true }).waitFor();
     assert.equal((await reports()).length, 0);
-    await dialog.getByLabel('PDF 12쪽 1번 재풀이').selectOption('retry:X');
+    await dialog.getByLabel('PDF 12쪽 1번 재풀이').selectOption('second:X');
     await click('재풀이 저장');
     await dialog.getByText('재풀이 1문항 저장 · 비교 보고서 초안을 만들었습니다.', { exact: true }).waitFor();
     await dialog.getByText('미해결 오답 1문항', { exact: false }).waitFor();
@@ -115,7 +122,7 @@ async function main() {
     assert.equal(rows.length, 3);
     assert.ok(rows.every(row => row.trackId === 'first' && row.round === 'practice'));
     assert.equal(JSON.stringify(rows.map(row => row.identity)), saved);
-    assert.deepEqual(rows.flatMap(row => Object.values(row.marks)).filter(row => row.firstMark === 'X').map(row => row.retries.map(item => item.mark).join('')).sort(), ['O', 'X']);
+    assert.deepEqual(rows.flatMap(row => Object.values(row.marks)).filter(row => row.firstMark === 'X').map(row => row.retries.map(item => (item.pass || 1) + item.mark).join('')).sort(), ['1O2X', '2O']);
     let [report] = await reports();
     assert.equal(report.type, 'bookCompare');
     const { 전체문항수, 최초오답수, 최초오답률, 해결문항수, 오답해결률, 재오답문항수, 재오답률, 보완영역 } = report.values;
@@ -129,9 +136,9 @@ async function main() {
     if (process.env.MNM_SHOT) await page.screenshot({ path: process.env.MNM_SHOT.replace('.png', '2.png') });
     await dialog.getByLabel('PDF 쪽', { exact: true }).fill('12');
     await click('문항 불러오기');
-    await dialog.getByLabel('1번 O/X', { exact: true }).selectOption('retry:O');
+    await dialog.getByLabel('1번 O/X', { exact: true }).selectOption('fix:O');
     await click('O/X 저장');
-    await dialog.getByText(/다시 풀이 1문항/).waitFor();
+    await dialog.getByText(/실수 고침 1문항/).waitFor();
     [report] = await reports();
     assert.equal((await reports()).length, 1);
     assert.deepEqual([report.status, report.values.종합피드백, report.values.재오답문항수], ['edited', '꾸준히 잘했습니다.', 1]);

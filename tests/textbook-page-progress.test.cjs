@@ -61,14 +61,30 @@ test('keeps the first result, records every retry even with the same mark, and s
 test('day counts come from the marks, so repeated saves and fixes on the same day never drift', () => {
   const { items } = reviewedQuestions([draft('a', '1', 'p1'), draft('b', '2', 'p2')]);
   let { marks } = applyPageMarks({}, items, { a: 'X', b: 'X' }, '2026-12-14', 't1', 'c1');
-  assert.deepEqual(dayCounts(marks, '2026-12-14', 'c1'), { firstCount: 2, firstCorrect: 0, retryCount: 0, retryCorrect: 0 });
+  assert.deepEqual(dayCounts(marks, '2026-12-14', 'c1'), { firstCount: 2, firstCorrect: 0, retryCount: 0, retryCorrect: 0, secondCount: 0, secondCorrect: 0 });
   marks = applyPageMarks(marks, items, { a: 'fix:O', b: 'retry:O' }, '2026-12-14', 't2', 'c1').marks;
-  assert.deepEqual(dayCounts(marks, '2026-12-14', 'c1'), { firstCount: 2, firstCorrect: 1, retryCount: 1, retryCorrect: 1 });
-  assert.deepEqual(dayCounts(marks, '2026-12-14', 'c2'), { firstCount: 0, firstCorrect: 0, retryCount: 0, retryCorrect: 0 });
-  assert.deepEqual(dayCounts(marks, '2026-12-15', 'c1'), { firstCount: 0, firstCorrect: 0, retryCount: 0, retryCorrect: 0 });
+  assert.deepEqual(dayCounts(marks, '2026-12-14', 'c1'), { firstCount: 2, firstCorrect: 1, retryCount: 1, retryCorrect: 1, secondCount: 0, secondCorrect: 0 });
+  assert.deepEqual(dayCounts(marks, '2026-12-14', 'c2'), { firstCount: 0, firstCorrect: 0, retryCount: 0, retryCorrect: 0, secondCount: 0, secondCorrect: 0 });
+  assert.deepEqual(dayCounts(marks, '2026-12-15', 'c1'), { firstCount: 0, firstCorrect: 0, retryCount: 0, retryCorrect: 0, secondCount: 0, secondCorrect: 0 });
   assert.deepEqual(dailyLines({ a: { round: 'concept', book: '책', unit: '정수', printedPage: 9, ...dayCounts(marks, '2026-12-14', 'c1'), correctedCount: 1 },
     b: { round: 'concept', book: '책', pdfPage: 3, ...dayCounts({}, '2026-12-14'), correctedCount: 1 } }),
-    ['· 개념회독: 책 · 정수 · 9쪽 · 새 풀이 2문항 (정답 1) · 다시 풀이 1문항 (정답 1)']);
+    ['· 개념회독: 책 · 정수 · 9쪽 · 새 풀이 2문항 (정답 1) · 오답 정정 1문항 (정답 1)']);
+});
+
+test('same-day correction and second-round study are separate, and only an input mistake clears a first error', () => {
+  const { items } = reviewedQuestions([draft('a', '1', 'p1')]);
+  let { marks } = applyPageMarks({}, items, { a: 'X' }, '2026-12-14', 't1', 'c1');
+  marks = applyPageMarks(marks, items, { a: 'retry:O' }, '2026-12-14', 't2', 'c1').marks;
+  assert.deepEqual([marks.a.firstMark, marks.a.retries[0].pass], ['X', undefined]);
+  marks = applyPageMarks(marks, items, { a: 'second:X' }, '2027-01-10', 't3', 'c1').marks;
+  assert.deepEqual([marks.a.firstMark, marks.a.mark, marks.a.retries[1].pass], ['X', 'X', 2]);
+  const day = dayCounts(marks, '2027-01-10', 'c1');
+  assert.deepEqual([day.retryCount, day.secondCount, day.secondCorrect], [0, 1, 0]);
+  assert.match(dailyLines({ a: { round: 'practice', book: '책', pdfPage: 3, ...day } })[0], /2회독 재풀이 1문항 \(정답 0\)$/);
+  // 방금 누른 2회독 결과를 고쳐도 2회독 기록으로 남는다.
+  assert.deepEqual(applyPageMarks(marks, items, { a: 'fix:O' }, '2027-01-10', 't4', 'c1').marks.a.retries[1], { mark: 'O', at: 't3', date: '2027-01-10', classId: 'c1', pass: 2 });
+  const cleared = applyPageMarks(marks, items, { a: 'first:O' }, '2027-01-10', 't4', 'c1');
+  assert.deepEqual([cleared.marks.a.firstMark, cleared.marks.a.mark, cleared.correctedCount, cleared.marks.a.fixes[0].from], ['O', 'X', 1, 'X']);
 });
 
 test('registered problem-bank books give pages, sections and the same question shape', () => {

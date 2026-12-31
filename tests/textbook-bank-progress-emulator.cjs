@@ -104,8 +104,8 @@ async function main() {
     // 다시 풀어 또 틀림 → 다시 풀어 맞음. 최초 X는 남고 횟수는 두 번이다.
     await dialog.locator('select[data-mark]').first().selectOption('retry:X');
     await save();
-    await dialog.getByText(/다시 풀이 1문항 · 실수 고침 0문항/).waitFor();
-    await dialog.getByRole('button', { name: '틀린 문항 모두 다시 풀어 맞음' }).click();
+    await dialog.getByText(/오답 정정 1문항 · 실수 고침 0문항/).waitFor();
+    await dialog.getByRole('button', { name: '틀린 문항 모두 정정 O' }).click();
     await save();
     await dialog.getByText('남은 오답 0', { exact: false }).waitFor();
     const rows = (await admin.collection('textbookPageResults').get()).docs.map(doc => doc.data());
