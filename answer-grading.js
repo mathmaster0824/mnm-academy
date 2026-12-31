@@ -2,8 +2,11 @@
 /* 정답 종류별 채점 기준(problemKeys.answerSpec). 결과: 'correct' | 'wrong' | 'pending'
  * 확실할 때만 O/X를 매긴다. 값은 같은데 꼴이 다르거나 읽지 못한 답은 'pending'(확인중)으로 남겨 원장이 정한다.
  *  number     정수·분수·소수. 값이 같으면 정답. 약분하지 않은 분수·대분수처럼 꼴이 다르면 확인중
- *  choice     선택지 번호 묶음. 순서와 무관하게 전부 맞아야 정답(하나라도 빠지거나 더하면 오답)
+ *  choice     선택지 번호 묶음. 답이 여럿이면 unordered:true(순서가 의미 없음을 확인한 문항)일 때만 순서 무관으로 채점
  *  labelSet   ㄱ·ㄴ·ㄷ 고르기. 채점 방식은 choice와 같다
+ *  numberSet  두 근처럼 순서가 의미 없는 수 여러 개. unordered:true 필수
+ *  tuple      순서쌍 (a, b)·⑴⑵ 답·"차례로" 답. 자리까지 같아야 정답, 순서가 바뀌면 오답
+ *  tupleSet   순서쌍 여러 개. 순서쌍끼리의 차례는 무관, 순서쌍 안의 자리는 구분. unordered:true 필수
  *  expression 수식·순서쌍 등. 적은 글자까지 같으면 정답, 아니면 확인중(식의 같고 다름은 기계가 단정하지 않는다) */
 (function(root){
   const base=v=>String(v??'').trim().replace(/\s+/g,'').replace(/[\u2460-\u2469]/g,c=>String(c.charCodeAt(0)-0x2460+1)+',')
@@ -27,14 +30,29 @@
     const items=parts.every(x=>allowed.test(x))?parts:/^[ㄱ-ㅎ]+$/.test(t)?[...t]:null;
     return items&&new Set(items);
   }
-  const KINDS=['number','choice','labelSet','expression'];
+  const num=x=>{const n=readNumber(x);return n&&{key:n.n+'/'+n.d,plain:n.plain}};
+  // '-2, 2' 또는 '(-2, 2)' → 수 목록. 못 읽으면 null
+  function readList(text){const t=base(text).replace(/^\((.*)\)$/,'$1');if(/[()]/.test(t))return null;const v=t.split(',').map(num);return v.length>1&&v.every(Boolean)?v:null}
+  function readTuples(text){const t=base(text);if(!/^\([^()]+\)(,?\([^()]+\))*$/.test(t))return null;const v=t.match(/\([^()]+\)/g).map(readList);return v.every(Boolean)?v:null}
+  const same=(a,b)=>a.length===b.length&&a.every((x,i)=>x===b[i]);
+  const KINDS=['number','choice','labelSet','numberSet','tuple','tupleSet','expression'],LISTS=['numberSet','tuple','tupleSet'];
+  // 기준값(배열)을 읽는다. 수는 문자열로 적는다: tuple ["-2","2"], tupleSet [["-2","2"],["2","-2"]]
+  const keyList=v=>Array.isArray(v)&&v.length?v.map(num):null;
   // 기준 자체가 올바른지. 등록 전에 반드시 확인한다. 문제가 없으면 ''
   function specError(spec,type){
     if(!spec||!KINDS.includes(spec.kind))return '채점 기준 종류를 알 수 없습니다.';
     if(spec.kind==='number'){const n=readNumber(spec.value);return !n?'숫자 정답을 읽을 수 없습니다.':n.plain?'':'정답 분수가 약분되지 않았습니다.';}
     if(spec.kind==='expression')return base(spec.value)?'':'정답이 비어 있습니다.';
+    if(LISTS.includes(spec.kind)){
+      const sets=spec.kind==='tupleSet'?(Array.isArray(spec.value)?spec.value:[]).map(keyList):[keyList(spec.value)];
+      if(!sets.length||!sets.every(s=>s&&s.length>1&&s.every(x=>x&&x.plain)))return '여러 개인 숫자 정답을 읽을 수 없습니다.';
+      if(spec.kind!=='tuple'&&spec.unordered!==true)return '순서가 의미 없는 문항인지 확인되지 않았습니다.';
+      if(spec.kind==='tuple'&&spec.unordered)return '순서쌍은 순서 무관으로 채점할 수 없습니다.';
+      return type==='mc'?'객관식에는 쓸 수 없는 기준입니다.':'';
+    }
     const list=Array.isArray(spec.value)?spec.value.map(String):[],ok=spec.kind==='choice'?/^[1-5]$/:/^[ㄱ-ㅎ]$/;
     if(!list.length||!list.every(v=>ok.test(v))||new Set(list).size!==list.length)return '고르는 정답이 올바르지 않습니다.';
+    if(list.length>1&&spec.unordered!==true)return '순서가 의미 없는 문항인지 확인되지 않았습니다.';
     return type==='mc'&&list.length>1?'답이 여러 개인 문항은 하나만 고르는 객관식으로 등록할 수 없습니다.':'';
   }
   function grade(spec,answer){
@@ -46,6 +64,12 @@
       if(!given)return 'pending';
       if(given.n!==key.n||given.d!==key.d)return 'wrong';
       return given.plain?'correct':'pending';
+    }
+    if(LISTS.includes(spec.kind)){
+      const many=spec.kind==='tupleSet',given=many?readTuples(answer):readList(answer);if(!given)return 'pending';
+      const flat=many?given.flat():given,text=v=>many?v.map(s=>s.map(x=>x.key).join()):v.map(x=>x.key),key=text(many?spec.value.map(keyList):keyList(spec.value)),got=text(given);
+      if(!(spec.kind==='tuple'?same(key,got):same([...key].sort(),[...got].sort())))return 'wrong';
+      return flat.every(x=>x.plain)?'correct':'pending';
     }
     if(spec.kind==='expression')return base(answer)===base(spec.value)?'correct':'pending';
     const given=readSet(answer,spec.kind==='choice'?/^[1-5]$/:/^[ㄱ-ㅎ]$/);

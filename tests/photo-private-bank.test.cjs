@@ -9,16 +9,24 @@ test('로그인·역할별 열람',async()=>{
   try{
     const open=async(key,t)=>w.fetch(new Request('https://w.test/photo?key='+encodeURIComponent(key),t?{headers:{Authorization:'Bearer '+t}}:{}),env,{waitUntil(){}});
     const director=token(uid,pid),student=token('stu',pid),forged=token('nobody',pid);
-    for(const key of ['mnm/problem-bank/problem-crop/1.png','mnm/problem-bank/problem-solution/1.png','mnm/office/office-pdf/1.pdf','mnm/problem-bank/lock-check/none']){
+    for(const key of ['mnm/problem-bank/problem-crop/1.png','mnm/problem-bank/problem-solution/1.png','mnm/office/office-pdf/1.pdf','mnm/director/pdf-import/j/crops/1-1.png','mnm/director/pdf-import/j/pages/1.png','mnm/problem-bank/lock-check/none']){
       const n=gets.length;assert.equal((await open(key)).status,401);assert.equal((await open(key,forged)).status,401);assert.equal((await open(key,'x.y.z')).status,401);assert.equal((await open(key,student)).status,403);
       assert.equal(gets.length,n,'막힌 요청은 보관소를 읽지도 않는다');
     }
     const ok=await open('mnm/problem-bank/problem-crop/1.png',director);assert.equal(ok.status,200);assert.equal(ok.headers.get('cache-control'),'private, no-store');
     // 학생 숙제 사진 등 다른 사진은 지금까지와 같다
     assert.equal((await open('mnm/s1/homework/1.jpg')).status,200);
+    assert.equal((await open('mnm/s1/general/1.jpg',student)).status,200);assert.equal((await open('mnm/director/general/1.jpg')).status,200);
+    assert.equal((await open('mnm/director/pdf-import/j/source.pdf',director)).status,400);
     // 슬래시·대소문자·중복 인코딩으로 돌아가지 못한다
     for(const key of ['/mnm/problem-bank/problem-crop/1.png','//mnm/problem-bank/problem-crop/1.png','mnm/x/../problem-bank/problem-crop/1.png','mnm//problem-bank/problem-crop/1.png']){
       gets.length=0;const r=await open(key);assert.ok(r.status!==200||!gets.some(k=>k==='mnm/problem-bank/problem-crop/1.png'),key+' '+r.status);
     }
   }finally{global.fetch=old}
+});
+test('AI 정책을 정하지 않으면 지금 운영과 같고, OFF를 켤 때만 막힌다',async()=>{
+  const m=await import('data:text/javascript;base64,'+Buffer.from(src+'\nexport {runAnalysisModel as __run,aiPolicyMode as __mode};').toString('base64'));let calls=0,puts=0;
+  const env=p=>({...(p?{AI_POLICY:p}:{}),AI:{async run(){calls++;return 'ok'}},PHOTOS:{async get(){return null},async put(){puts++}}});
+  assert.equal(await m.__run(env(),{}),'ok');assert.deepEqual([calls,puts,m.__mode(env())],[1,0,'UNSET']);
+  await assert.rejects(m.__run(env('OFF'),{}),/차단/);await assert.rejects(m.__run(env('오타'),{}),/차단/);assert.equal(calls,1);
 });

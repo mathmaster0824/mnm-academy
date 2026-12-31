@@ -3,7 +3,7 @@
  * 보관소가 막기 전에도 그대로 동작한다: 먼저 평소처럼 열어 보고, 막히면 로그인으로 다시 받는다. */
 (function(root){
   const MAX=300,cache=new Map();   // 원래 주소 → blob 주소(오래된 것부터 비운다)
-  const isPrivate=url=>{try{const u=new URL(url,'https://x.invalid');return u.pathname==='/photo'&&/^mnm\/(problem-bank|office)\//.test(u.searchParams.get('key')||'')}catch(_){return false}};
+  const isPrivate=url=>{try{const u=new URL(url,'https://x.invalid');return u.pathname==='/photo'&&/^mnm\/(problem-bank|office|director\/pdf-import)\//.test(u.searchParams.get('key')||'')}catch(_){return false}};
   const director=()=>typeof session!=='undefined'&&session?.mode==='director';
   function now(url){const hit=cache.get(url);return hit&&hit.blob?hit.blob:url}
   function load(url){

@@ -19,7 +19,7 @@ test('사진 올리기·보기와 상태 확인은 AI 없이 동작한다',async
   const tok='h.'+Buffer.from(JSON.stringify({user_id:'bcCt2VfFy2dyS786zXGpH0fuHIi2',sub:'bcCt2VfFy2dyS786zXGpH0fuHIi2',exp:9e9,aud:'math-master-6a888',iss:'https://securetoken.google.com/math-master-6a888'})).toString('base64url')+'.s',H={Authorization:'Bearer '+tok,'X-MNM-Role':'director'};
   const go=(p,o)=>c.worker.fetch(new Request('https://w'+p,o),env,{waitUntil(){}}),f=new FormData();f.append('file',new File([new Uint8Array([1,2,3])],'a.png',{type:'image/png'}));f.append('category','homework');f.append('studentId','s1');
   const up=await go('/upload',{method:'POST',headers:H,body:f}),o=await up.json();assert.ok(up.ok&&o.key,JSON.stringify(o));
-  assert.equal((await go('/photo?key='+encodeURIComponent(o.key))).status,200);const h=await (await go('/health')).json();assert.equal(h.aiPolicy,'OFF');assert.equal(h.ok,true);
-  await env.PHOTOS.put('mnm/x.png','img',{httpMetadata:{contentType:'image/png'}});const a=await go('/analyze-problem',{method:'POST',headers:{...H,'Content-Type':'application/json'},body:JSON.stringify({cropKey:o.key})});
+  assert.equal((await go('/photo?key='+encodeURIComponent(o.key))).status,200);const h=await (await go('/health')).json();assert.equal(h.aiPolicy,'UNSET');assert.equal(h.ok,true);
+  env.AI_POLICY='OFF';assert.equal((await (await go('/health')).json()).aiPolicy,'OFF');await env.PHOTOS.put('mnm/x.png','img',{httpMetadata:{contentType:'image/png'}});const a=await go('/analyze-problem',{method:'POST',headers:{...H,'Content-Type':'application/json'},body:JSON.stringify({cropKey:o.key})});
   assert.ok(!a.ok);assert.equal(calls,0);
 });

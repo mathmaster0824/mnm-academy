@@ -19,7 +19,7 @@ const fixtures = {
 };
 
 function simulate({publicBucket = false, publicCustom = false, expires = false, authDenied = false,
-  mismatch = false, race = false, broken = false, changeDuringSmoke = false, alreadyLive = false} = {}) {
+  mismatch = false, race = false, broken = false, unlocked = false, aiPolicy = 'UNSET', changeDuringSmoke = false, alreadyLive = false} = {}) {
   let deployed = alreadyLive ? next : old;
   let number = 0;
   const writes = [];
@@ -43,10 +43,10 @@ function simulate({publicBucket = false, publicCustom = false, expires = false, 
             pdfBackgroundSupported: true, pdfMultipartSupported: true,
             workerVersion: deployed === old ? 'old-worker' : version,
             textbookArchiveOnly: deployed !== old, textbookSeparatedRolesSupported: deployed !== old,
-            textbookDeferredPageCount: deployed !== old});
+            textbookDeferredPageCount: deployed !== old, ...(deployed !== old && {aiPolicy})});
         }
         if (changeDuringSmoke && deployed === next) { deployed = concurrent; number++; }
-        if (pathname === '/photo') return new Response(null, {status: broken ? 404 : 400});
+        if (pathname === '/photo') return new Response(null, {status: broken ? 404 : /source\.pdf$/.test(search) ? 400 : unlocked ? 404 : 401});
         assert.match(pathname, /^\/pdf-imports(?:\/[0-9]{64}\/source)?$/);
         return new Response(null, {status: 401});
       }
@@ -140,6 +140,14 @@ test('a failed public protection check restores the previous Worker version', as
   await assert.rejects(deployPhotoWorker(run.opts), /Unauthenticated access/);
   assert.deepEqual(run.published, [next, old]);
   assert(run.logs.some(message => message.includes(`Restored previous Worker version ${old}`)));
+});
+
+test('open textbook images or a changed AI policy restore the previous Worker version', async () => {
+  for (const [state, message] of [[{unlocked: true}, /open without a login/], [{aiPolicy: 'OFF'}, /changed the AI policy/]]) {
+    const run = simulate(state);
+    await assert.rejects(deployPhotoWorker(run.opts), message);
+    assert.deepEqual(run.published, [next, old]);
+  }
 });
 
 test('rollback leaves a deployment from another actor in place', async () => {

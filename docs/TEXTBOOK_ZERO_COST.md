@@ -1,7 +1,7 @@
 # 교재 등록 추가 비용 0원 — 개발 브랜치 변경 (feat/textbook-zero-cost)
 
 ## 변경
-1. **AI 실행 정책** (`worker/mnm-photo-api.js`, `runAnalysisModel` 단일 관문): `AI_POLICY` = `OFF`(기본) / `FREE_ONLY` / `APPROVED`.
+1. **AI 실행 정책** (`worker/mnm-photo-api.js`, `runAnalysisModel` 단일 관문): `AI_POLICY` = `UNSET`(기본, 기존과 같은 동작) / `OFF`(차단, 원장 별도 승인 후) / `FREE_ONLY` / `APPROVED`.
    - OFF: Workers AI 호출 완전 차단. 차단 횟수는 R2 `ai-usage/<날짜>.json`에 기록, `/health`의 `aiPolicy`·`aiUsageToday`로 확인.
    - FREE_ONLY: `AI_FREE_VERIFIED=true`(무료 한도를 사람이 확인) **그리고** `AI_FREE_DAILY_CALLS`(일일 상한) 설정 + 계수가 상한 미만일 때만. 확인 불가·계수 읽기 실패 시 자동 중단. Workers AI 사용량(neuron)은 Worker에서 조회할 수 없으므로 호출 횟수 상한으로 보수적으로 제한한다.
    - APPROVED: `AI_APPROVED_UNTIL`(YYYY-MM-DD, 원장 승인 기간) 전까지만.

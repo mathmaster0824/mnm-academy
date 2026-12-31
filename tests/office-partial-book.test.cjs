@@ -46,5 +46,5 @@ test('맞지 않는 묶음은 거절한다',()=>{
   const bad=(f,re)=>{const b=cp(pack({problems:range(0,4,ready),holds:range(4,6,hold)}));f(b);assert.match(B.bundleError(b),re)};
   assert.equal(B.bundleError(pack({problems:range(0,4,ready),holds:range(4,6,hold)})),'');
   bad(b=>{b.book.totalProblems=29},/전체 문항 수/);bad(b=>{b.holds[0].id=b.problems[0].id},/중복/);bad(b=>{b.problems[0].page=99},/쪽 정보/);bad(b=>{delete b.problems[0].answerSpec},/채점 기준이 없/);
-  bad(b=>{b.problems[1].answerSpec.value=[4]},/서로 맞지/);bad(b=>{b.problems[1].answerSpec.value=[3,4]},/하나만/);bad(b=>{b.holds[0].reason=''},/보류 이유/);bad(b=>{delete b.book.totalProblems;delete b.book.pageTotals},/전체 문항 수가 없/);
+  bad(b=>{b.problems[1].answerSpec.value=[4]},/서로 맞지/);bad(b=>{b.problems[1].answerSpec={kind:'choice',unordered:true,value:[3,4]}},/하나만/);bad(b=>{b.problems[1].answerSpec.value=[3,4]},/순서가 의미 없는/);bad(b=>{b.holds[0].reason=''},/보류 이유/);bad(b=>{delete b.book.totalProblems;delete b.book.pageTotals},/전체 문항 수가 없/);
 });
