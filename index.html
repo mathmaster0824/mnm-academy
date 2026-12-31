@@ -13324,10 +13324,25 @@ async function directorGradeAllPending(assignmentId){
 function renderDirectorAnswerReview(a,stuId){
   const id=answerSubmissionId(a.id,stuId), sub=db.answerSubmissions[id]; if(!sub)return '<div class="empty">아직 답지를 제출하지 않았어요.</div>';
   const results=(sub.review&&sub.review.finalResults)||sub.autoResults||[];
-  return `<div style="margin-top:8px;">${(a.problems||[]).map((p,i)=>{const r=results[i]||{};return `<div class="row" style="padding:6px 0;border-bottom:1px solid var(--line);"><b style="width:40px;">${p.no||i+1}번</b><span style="min-width:90px;">${escapeHtml((sub.originalAnswers||[])[i]||'(서술형)')}</span><span class="badge ${r.state==='correct'?'green':r.state==='wrong'?'red':'yellow'}">${answerResultLabel(r.state)}</span><input type="number" min="0" max="${p.points||1}" step="0.5" id="reviewPts_${id}_${i}" value="${r.earnedPoints??''}" placeholder="점수" style="width:70px;"></div>`;}).join('')}<button class="btn sm gold" style="margin-top:8px;" onclick="finalizeAnswerReview('${a.id}','${stuId}')">최종 채점 저장</button></div>`;
+  return `<div style="margin-top:8px;">${(a.problems||[]).map((p,i)=>{const r=results[i]||{};return `<div class="row" style="padding:6px 0;border-bottom:1px solid var(--line);"><b style="width:40px;">${p.no||i+1}번</b><span style="min-width:90px;">${escapeHtml((sub.originalAnswers||[])[i]||'(서술형)')}</span><span class="badge ${r.state==='correct'?'green':r.state==='wrong'?'red':'yellow'}">${answerResultLabel(r.state)}</span><input type="number" min="0" max="${p.points||1}" step="0.5" id="reviewPts_${id}_${i}" value="${r.earnedPoints??''}" placeholder="점수" style="width:70px;">${r.state==='pending'||r.state==='grading'||!r.state?`<button type="button" class="btn sm outline" onclick="document.getElementById('reviewPts_${id}_${i}').value='${Number(p.points||1)}'">○</button><button type="button" class="btn sm outline" onclick="document.getElementById('reviewPts_${id}_${i}').value='0'">×</button>`:''}${p.problemId?`<button type="button" class="btn sm outline" onclick="showReviewAnswerKey(this,'${a.id}',${i})">정답 보기</button>`:''}</div>`;}).join('')}<button class="btn sm gold" style="margin-top:8px;" onclick="finalizeAnswerReview('${a.id}','${stuId}')">최종 채점 저장</button></div>`;
+}
+// 원장 채점용: 정답과 풀이 그림을 그 자리에 보여 준다(학생 화면에는 없는 버튼, 정답은 원장만 읽을 수 있다).
+async function showReviewAnswerKey(btn,assignmentId,index){
+  const p=db.assignments[assignmentId]?.problems?.[index];if(!p?.problemId)return;
+  btn.disabled=true;let html='';
+  try{
+    const doc=await fsdb.collection('problemKeys').doc(p.problemId).get(),k=doc.exists?doc.data()||{}:{};
+    html=(k.answer?`<b>정답</b> ${escapeHtml(k.answer)}`:'<b>정답 글자 없음</b> · 풀이를 보고 채점해 주세요')+(k.explanationPhotos||[]).map(x=>`<br><img src="${escapeHtml(photoSrc(x))}" style="max-width:100%;margin-top:6px;">`).join('');
+  }catch(e){ console.error('정답 조회 실패',e);html='정답을 불러오지 못했어요. 다시 눌러주세요.';btn.disabled=false; }
+  let box=btn.parentElement.nextElementSibling;
+  if(!box?.hasAttribute('data-review-key')){box=document.createElement('div');box.setAttribute('data-review-key','');box.style.cssText='padding:8px 10px;background:#f6f4ec;border-radius:8px;font-size:13px;';btn.parentElement.after(box);}
+  box.innerHTML=html;
 }
 async function finalizeAnswerReview(assignmentId,stuId){
   const a=db.assignments[assignmentId], id=answerSubmissionId(assignmentId,stuId), sub=db.answerSubmissions[id]; if(!a||!sub)return;
+  // 확인중 문항을 비워 둔 채 저장하면 0점 오답이 되므로, 원장이 정하기 전에는 저장하지 않는다.
+  const open=(a.problems||[]).map((p,i)=>{const el=document.getElementById(`reviewPts_${id}_${i}`),auto=sub.autoResults?.[i];return el&&el.value===''&&(auto?.earnedPoints===undefined||auto?.earnedPoints===null)?`${p.no||i+1}번`:'';}).filter(Boolean);
+  if(open.length){alert(`아직 정하지 않은 문항이 있어요: ${open.join(', ')}\n○ 또는 ×를 누르거나 점수를 입력해 주세요. 저장하지 않았습니다.`);return;}
   const finalResults=(a.problems||[]).map((p,i)=>{const raw=document.getElementById(`reviewPts_${id}_${i}`)?.value;const max=Number(p.points||1);const earned=raw===''?(sub.autoResults?.[i]?.earnedPoints??0):Math.max(0,Math.min(max,Number(raw)));return {state:isUnknownAnswer((sub.originalAnswers||[])[i])&&earned===0?'unknown':earned>=max?'correct':'wrong',earnedPoints:earned,maxPoints:max};});
   const earned=finalResults.reduce((n,r)=>n+Number(r.earnedPoints||0),0), max=finalResults.reduce((n,r)=>n+Number(r.maxPoints||0),0);
   const review={finalResults,earnedPoints:earned,maxPoints:max,finalizedAt:new Date().toISOString()};
