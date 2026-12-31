@@ -136,6 +136,7 @@ function renderMonthlyReports(){
       <div class="row" style="gap:8px;"><b>대상 월</b><input type="month" value="${escapeHtml(st.month)}" onchange="mrSetMonth(this.value)"></div>
       <div class="row" style="gap:6px;">
         <button class="btn sm gold" ${st.busy?'disabled':''} onclick="mrGenerate()">${st.busy==='all'?'만드는 중…':'이 달 초안 만들기 · 새 자료 반영'}</button>
+        <button class="btn sm outline" onclick="reportDesk.open('monthly',{month:'${escapeHtml(st.month)}'})">알림톡 성장 보고서 준비</button>
       </div>
     </div>
     <div style="font-size:11px;color:#8a8674;margin-top:6px;">이미 수정한 리포트는 덮어쓰지 않고, 새 초안을 따로 보관한 뒤 알려드려요. 같은 자료로 다시 눌러도 변화 없이 넘어갑니다.</div>

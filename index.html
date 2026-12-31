@@ -3261,7 +3261,7 @@ function renderClassDetail(cls){
   ${renderClassAnswerSheetAdmin(cls)}
 
   <div class="card">
-    <h3 style="margin-top:0;">📋 오늘의 일일 리포트</h3>
+    <div class="row between"><h3 style="margin-top:0;">📋 오늘의 일일 리포트</h3><button class="btn sm outline" onclick="reportDesk.open('daily',{date:'${date}',classId:'${cls.id}'})">알림톡 보고서 준비</button></div>
     <p style="font-size:12px;color:#8a8674;margin:0 0 10px;">위 수업 기록 표에 입력하신 내용을 바탕으로, 바로 카톡에 보낼 수 있는 문구가 자동으로 만들어져요.</p>
     ${students.length ? students.map(s=>{
       const r = rec[s.id] || {};
@@ -3284,7 +3284,9 @@ function renderClassDetail(cls){
   </div>
   `;
 }
-function buildDailyReportText(s, date, r, dayGroup, clsId){
+function buildDailyReportText(s, date, r, dayGroup, clsId){ return dailyReportParts(s, date, r, dayGroup, clsId).text; }
+// 복사용 문구(text)와 알림톡 보고서가 같은 계산을 쓰도록 항목별 값도 함께 돌려준다.
+function dailyReportParts(s, date, r, dayGroup, clsId){
   const trafficEmoji = {green:'🟢',yellow:'🟡',red:'🔴'}[dailyTrafficForStudentDate(s.id, date)] || '⚪';
   const stepTxt = r.stepId ? (stepShortLabel(r.stepId)||stepLabel(r.stepId)||r.stepLabelSnapshot||'-') : (r.stepLabelSnapshot||'-');
   const extraStepsTxt = (r.extraSteps&&r.extraSteps.length)
@@ -3335,7 +3337,8 @@ function buildDailyReportText(s, date, r, dayGroup, clsId){
   const warnTxt = datedWarnings.length ? `\n· 누적 수동 경고: ${datedWarnings.length}회${todayWarnings.length?' · 당일 사유 '+todayWarnings.join(' / '):''}` : '';
   const doneToday = (db.practiceProgress[s.id]?.tracks||[]).filter(t=>t.done && t.doneDate===date);
   const bookDoneTxt = doneToday.length ? '\n' + doneToday.map(t=>`🎉 ${t.book} 교재를 완료했습니다!`).join('\n') : '';
-  return `[M&m 수학훈련소] ${s.name} 학생 오늘의 학습 리포트 · ${fmtDate(date)}
+  const practiceTxt = [r.practiceBook&&{book:r.practiceBook,range:r.practiceRange},...(r.extraPractice||[])].filter(Boolean).map(e=>`${e.book}${e.range?' '+e.range:''}`).join(', ');
+  const text = `[M&m 수학훈련소] ${s.name} 학생 오늘의 학습 리포트 · ${fmtDate(date)}
 ${trafficEmoji} 출석: ${r.attendance||'-'}
 ${examLine}${kmmMakeupTxt}
 · 오늘 ${r.stepType==='유형'?'유형학습':'개념학습'}: ${stepTxt}${extraStepsTxt}${lessonDetailLine}
@@ -3343,6 +3346,10 @@ ${r.practiceBook? `· 문제 적용: ${r.practiceBook}${r.practiceRange? ' '+r.p
 · 숙제 제출 이행: ${hwCompletionText}
 · 숙제 완성도: ${hwQualityTxt}${videos?'\n'+videos:''}${earlierVideoChecks?'\n· 이전에 부여한 동영상 숙제 직접 확인 '+earlierVideoChecks+'건':''}
 ${r.note? `· 특이사항: ${r.note}` : ''}${warnTxt}${bookDoneTxt}`;
+  return {text,traffic:trafficEmoji,attendance:r.attendance||'',kmm:todayKmm?{score:Number(todayKmm.score)}:null,score:hasScore?Number(r.dailyTestScore):null,
+    step:stepTxt==='-'&&!extraStepsTxt?'':`${r.stepType==='유형'?'유형학습':'개념학습'} · ${stepTxt}${extraStepsTxt}`,detail:lessonDetailTxt,practice:practiceTxt,textbooks:textbookLines?textbookLines.split('\n'):[],
+    homework:hwCompletionText,quality:hwQualityTxt,videos:[videos.replace('· 동영상 숙제: ',''),earlierVideoChecks?`이전 숙제 직접 확인 ${earlierVideoChecks}건`:''].filter(Boolean).join(' · '),
+    note:r.note||'',warnings:datedWarnings.length?`${datedWarnings.length}회${todayWarnings.length?' · 당일 사유 '+todayWarnings.join(' / '):''}`:'',booksDone:doneToday.map(t=>t.book).join(', ')};
 }
 function allStepOptions(){
   let opts=''; db.courses.forEach(c=>{ c.steps.forEach(st=>{ opts+=`<option value="${st.id}">[${c.name}] ${st.name}</option>`; }); }); return opts;
@@ -5908,7 +5915,7 @@ function renderStudents(){
   <div class="card">
     <div class="row between">
       <span style="color:#7a7666;font-size:13px;">${filter==='active'?'재원':filter==='withdrawn'?'퇴원':'전체'} ${list.length}명</span>
-      <div class="row" style="gap:6px;flex-wrap:wrap;"><button class="btn sm gold" onclick="parentContacts.openAll()">학부모 연락처</button>
+      <div class="row" style="gap:6px;flex-wrap:wrap;"><button class="btn sm gold" onclick="parentContacts.openAll()">학부모 연락처</button><button class="btn sm outline" onclick="reportDesk.open('book')">알림톡 보고서 준비</button>
       <button class="btn sm outline" onclick="promptReissueAll()">학년 규칙으로 전체 코드 재발급</button></div>
     </div>
   </div>
@@ -13870,6 +13877,7 @@ function renderMonthlyReports(){
       <div class="row" style="gap:8px;"><b>대상 월</b><input type="month" value="${escapeHtml(st.month)}" onchange="mrSetMonth(this.value)"></div>
       <div class="row" style="gap:6px;">
         <button class="btn sm gold" ${st.busy?'disabled':''} onclick="mrGenerate()">${st.busy==='all'?'만드는 중…':'이 달 초안 만들기 · 새 자료 반영'}</button>
+        <button class="btn sm outline" onclick="reportDesk.open('monthly',{month:'${escapeHtml(st.month)}'})">알림톡 성장 보고서 준비</button>
       </div>
     </div>
     <div style="font-size:11px;color:#8a8674;margin-top:6px;">이미 수정한 리포트는 덮어쓰지 않고, 새 초안을 따로 보관한 뒤 알려드려요. 같은 자료로 다시 눌러도 변화 없이 넘어갑니다.</div>
@@ -13925,6 +13933,7 @@ initFirebase();
 <script src="monthly-schedule.js?v=20261224-rounded-star"></script>
 <script src="quick-school-scores.js?v=20261217"></script>
 <script src="parent-contacts.js?v=20261231"></script>
+<script src="report-desk.js?v=20261231"></script>
 </body>
 </html>
 
