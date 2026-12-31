@@ -168,6 +168,12 @@ async function main() {
     assert.equal(JSON.stringify(await reports()), stored);
     const daily = (await admin.doc('classRecords/class-1_' + date).get()).data()[studentId];
     assert.equal(daily.note, '기존 기록');
+    // 채점을 저장하면 그날 유형학습 진도로 이어지고, 직접 적는 칸(lanes)은 만들지 않는다.
+    assert.equal(daily.lanes, undefined);
+    const linked = await page.evaluate(row => mrLessonLanes(row), daily);
+    assert.equal(linked.practice.auto, true);
+    assert.ok([linked.practice.stepLabelSnapshot, ...linked.practice.extraStepLabelSnapshots].includes('닮음'));
+    assert.equal(linked.concept.auto, undefined);
     assert.equal(await problemDump(), before);
     assert.deepEqual(errors, []);
     console.log('PASS 2회독 → 1회독 오답 연결 · 오답만 재풀이 · 완료 시 비교 보고서 1회 · 원장 수정 보존 · 대상 외 교재 기본 보고서 · 등록 문항 변경 0건');

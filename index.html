@@ -3402,7 +3402,17 @@ function lastRecordedStep(stuId, beforeDate, lane){
     if(date >= beforeDate) return;
     if(!best || date > best.date) best = {date, stepId};
   });
+  (currentSubState._laneHistory?.[stuId]||[]).forEach(row=>{
+    if(row[lane] && row.date<beforeDate && (!best || row.date>best.date)) best={date:row.date,stepId:row[lane]};
+  });
   return best;
+}
+// 지난 시간 진도를 오늘 칸에 넣는다. 이미 적은 진도가 있으면 버튼이 나오지 않는다.
+function loadLastLane(clsId,date,stuId,lane){
+  const last=lastRecordedStep(stuId,date,lane), rowKey=`${clsId}_${date}_${stuId}_${lane}`, st=lessonLaneState();
+  if(!last || mrLessonLanes(db.classRecords[clsId+'_'+date]?.[stuId])[lane].stepId) return;
+  delete st.course[rowKey]; delete st.unit[rowKey];
+  return updateLessonLane(clsId,date,stuId,lane,'stepId',last.stepId);
 }
 // 한 영역의 한 칸만 저장한다. 다른 영역과 예전 형식의 기록은 건드리지 않는다.
 async function updateLessonLane(clsId,date,stuId,lane,field,val){
@@ -3453,7 +3463,7 @@ function renderLessonLane(clsId,date,stuId,rec,lane){
   const name=MR_LANES[lane], part=mrLessonLanes(rec)[lane], last=lastRecordedStep(stuId,date,lane), at=`'${clsId}','${date}','${stuId}','${lane}'`;
   const rowKey=`${clsId}_${date}_${stuId}_${lane}`, graded=mrTextbookLane(rec,lane), adding=lessonLaneState().adding[rowKey];
   return `<div class="class-record-box" data-lane="${lane}"><h4>${name}</h4>
-    ${last?`<div style="font-size:10px;color:#8a8674;margin-bottom:5px;">지난 시간(${fmtDate(last.date)}): ${escapeHtml(stepShortLabel(last.stepId))}</div>`:''}
+    ${last?`<div style="font-size:10px;color:#8a8674;margin-bottom:5px;">지난 시간(${fmtDate(last.date)}): ${escapeHtml(stepShortLabel(last.stepId)||'(삭제된 STEP)')}${!part.stepId&&stepShortLabel(last.stepId)?` <button type="button" class="btn sm outline" style="font-size:10px;padding:2px 7px;" onclick="loadLastLane(${at})">지난 진도 불러오기</button>`:''}</div>`:''}
     ${renderStepPicker(rowKey,name,part.stepId,courseIdForStep(last?.stepId),`updateLessonLane(${at},'stepId',this.value)`,`onStepCourseChange(${at},this.value)`)}
     ${graded.length?`<div style="font-size:10.5px;color:#2c7a3d;margin-bottom:4px;">📗 교재 채점 진도: ${escapeHtml(graded.join(', '))}${part.auto?' <b>(자동 반영)</b>':' · 직접 적은 기록을 그대로 씁니다'}</div>`:''}
     <label style="font-size:10px;color:#8a8674;display:block;margin:2px 0;">수업 상세 <span style="color:#b08a2e;">(일일리포트에 표시)</span></label>
@@ -6491,6 +6501,9 @@ function ensureVideoHomeworkArchive(clsId){
       if(doc.id.slice(0,-11)!==clsId) return;
       Object.entries(doc.data()).forEach(([stuId,row])=>{
         if(row?.videoAssignments?.length) cacheVideoRecord(doc.id,stuId,row);
+        // 7일보다 오래된 지난 진도도 영역별로 찾을 수 있게 STEP만 기억한다.
+        const lanes=mrLessonLanes(row), steps=((state._laneHistory||={})[stuId]||=[]);
+        if(lanes.concept.stepId||lanes.practice.stepId) steps.push({date:doc.id.slice(-10),concept:lanes.concept.stepId,practice:lanes.practice.stepId});
       });
     });
   }).catch(e=>{

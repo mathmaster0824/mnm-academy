@@ -23,6 +23,8 @@ async function main() {
     batch.set(admin.doc('parentContacts/a'), { studentId: 'a', contacts: [{ phone: '01000001005', relation: '모', consent: true }], revision: 1 });
     const legacy = { attendance: '출석', dailyTestScore: 85, stepType: '유형', stepId: 's1', stepLabelSnapshot: '[중2-2] 이등변삼각형', extraSteps: ['s2'], extraStepLabelSnapshots: ['[중2-2] 직각삼각형'], lessonDetail: '예전 상세' };
     batch.set(admin.doc('classRecords/c1_' + date), { a: legacy, b: { attendance: '출석', textbookProgress: { p: { round: 'practice', book: '책', unit: '닮음', progressLabel: '닮은 도형', printedPage: 9, pdfPage: 9, firstCount: 4, firstCorrect: 3 } } } });
+    batch.set(admin.doc('classRecords/c1_2026-11-18'), { b: { attendance: '출석', stepType: '유형', stepId: 't1', stepLabelSnapshot: '옛' } });
+    batch.set(admin.doc('classRecords/c1_2026-11-20'), { b: { attendance: '출석', stepId: 's2', stepLabelSnapshot: '옛' } });
     batch.set(admin.doc('studentCodes/ca'), { studentId: 'a', status: 'active' });
     batch.set(admin.doc('studentPins/ca'), { pin: '1234' });
     batch.set(admin.doc('studentSessions/learner'), { studentId: 'a', code: 'ca', pin: '1234' });
@@ -52,7 +54,7 @@ async function main() {
       db.classes = [{ id: 'c1', name: '중2반', dayGroup: '월수금', studentIds: ['a', 'b'] }];
       db.courses = [{ id: 'k2', name: '중2-2', steps: [{ id: 's1', name: 'Unit 1. 삼각형 > STEP 1 이등변삼각형' }, { id: 's2', name: 'Unit 1. 삼각형 > STEP 2 직각삼각형' }, { id: 's3', name: 'Unit 2. 닮음 > STEP 1 닮은 도형' }] },
         { id: 'k3', name: '중3-1', steps: [{ id: 't1', name: 'Unit 1. 제곱근 > STEP 1 제곱근의 뜻' }] }];
-      db.classRecords = Object.fromEntries((await fsdb.collection('classRecords').get()).docs.map(doc => [doc.id, doc.data()]));
+      db.classRecords = Object.fromEntries((await fsdb.collection('classRecords').get()).docs.filter(doc => doc.id.endsWith('12-14')).map(doc => [doc.id, doc.data()]));
       document.getElementById('loginScreen').style.display = 'none';
       document.getElementById('appShell').style.display = 'block';
       currentView = 'classes'; currentSubState = { classId: 'c1', classDate: '2026-12-14', _classDateLoaded: { 'c1_2026-12-14': true } };
@@ -95,6 +97,16 @@ async function main() {
     const autoText = await page.evaluate(date => buildDailyReportText(studentById('b'), date, db.classRecords['c1_' + date].b, '월수금', 'c1'), date);
     assert.match(autoText, /· 오늘 유형학습: 닮은 도형/);
     assert.equal((await saved('b', Boolean)).lanes, undefined);
+    // 한 달 전의 지난 진도도 영역마다 따로 찾아 오늘 칸에 넣는다.
+    const lane = name => card('나학생').locator('[data-lane=' + name + ']'), load = name => lane(name).getByRole('button', { name: '지난 진도 불러오기' });
+    await lane('concept').getByText('지난 시간(11/20(금)): [중2-2] 직각삼각형', { exact: false }).waitFor();
+    await lane('practice').getByText('지난 시간(11/18(수)): [중3-1] 제곱근의 뜻', { exact: false }).waitFor();
+    await load('concept').click();
+    const loaded = await saved('b', row => row.lanes?.concept?.stepId === 's2');
+    assert.equal(loaded.lanes.practice, undefined);
+    assert.equal(await field('나학생', '개념학습 STEP').inputValue(), 's2');
+    assert.equal(await load('concept').count(), 0);
+    assert.equal(await load('practice').count(), 1);
     await field('나학생', '유형학습 학년학기').selectOption('k2');
     await field('나학생', '유형학습 STEP').selectOption('s1');
     const manual = await saved('b', row => row.lanes?.practice?.stepId === 's1');
