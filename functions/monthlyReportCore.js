@@ -63,6 +63,109 @@ function mrSubmissionKind(sub) {
  *  kmm [{date,score,range}]
  *  stepLabelOf(stepId, rec) → 표시용 STEP 이름 (없으면 스냅샷 사용)
  */
+function mrVideoKey(item) {
+  return item.assignmentId ? JSON.stringify(['id',item.assignmentId]) : JSON.stringify(['legacy',item.title,item.url,item.assignedAt]);
+}
+function mrVideoReview(reviews,item) {
+  var key=mrVideoKey(item);
+  return (reviews || []).find(function (row) { return row.key===key; });
+}
+function mrVideoState(item,reviews) {
+  var evidence=mrVideoReview(reviews,item);
+  var last=evidence?.events?.at(-1);
+  return {done:Boolean(item.done || last?.confirmed), direct:Boolean(last?.confirmed), photo:Boolean(item.done && item.photos?.length), at:last?.at || ''};
+}
+function mrVideoSummary(records) {
+  var counts={total:0,completed:0,direct:0,photo:0};
+  records.forEach(function (rec) {
+    (rec.videoAssignments || []).forEach(function (item) {
+      var state=mrVideoState(item,rec.videoAssignmentReviews);
+      counts.total++;
+      if(state.done) counts.completed++;
+      if(state.direct) counts.direct++;
+      if(state.photo) counts.photo++;
+    });
+  });
+  return counts;
+}
+function mrVideoLine(stats) {
+  if(!stats?.total) return '';
+  return '· 동영상 숙제: '+stats.completed+'/'+stats.total+' 완료 · 원장 직접 확인 '+stats.direct+'건 · 필기사진 인증 '+stats.photo+'건';
+}
+
+// 10점제 점수(앱의 homeworkScoreValue와 같은 기준). 이 파일은 앱 밖에서도 단독으로 돌아야 하므로 여기 둔다. 0점도 점수다.
+function mrHomeworkScore(rec) {
+  var score = rec && rec.homeworkQualityScore;
+  return score && score.version === 1 && Number.isFinite(score.total) && score.total >= 0 && score.total <= 10 ? score.total : null;
+}
+function mrScoreAverage(scores) {
+  return (scores.reduce(function (a, b) { return a + b; }, 0) / scores.length).toFixed(1);
+}
+
+/* 수업일 하나의 개념학습·유형학습 기록. 두 영역은 서로 독립이다.
+ * - 새 입력: rec.lanes.concept / rec.lanes.practice. 예전 입력(rec.stepId·stepType·lessonDetail 등)은 고치지 않고 당시 구분의 영역으로 읽는다.
+ * - 수동 진도가 비어 있을 때만 교재 채점 진도(textbookProgress[].progressLabel)로 채워 보여준다(auto). 저장된 수동 기록은 바꾸지 않는다. */
+var MR_LANES = { concept: '개념학습', practice: '유형학습' };
+function mrTextbookLane(rec, lane) {
+  var labels = [];
+  Object.keys((rec && rec.textbookProgress) || {}).map(function (id) { return rec.textbookProgress[id]; })
+    .filter(function (row) { return row && row.round === lane && row.firstCount > 0 && row.progressLabel; })
+    .sort(function (a, b) { return a.pdfPage - b.pdfPage; })
+    .forEach(function (row) { if (labels.indexOf(row.progressLabel) < 0) labels.push(row.progressLabel); });
+  return labels;
+}
+// 그날 이 영역의 교재 채점 흔적(쪽·풀이 수). '학습 안 함'과 충돌하는지, 원장이 확인한 뒤 채점이 더 생겼는지 비교한다.
+function mrGradedMark(rec, lane) {
+  var rows = (rec && rec.textbookProgress) || {};
+  return Object.keys(rows).filter(function (id) { var row = rows[id]; return row && row.round === lane && (row.firstCount || row.retryCount || row.secondCount); }).sort()
+    .map(function (id) { return [id, rows[id].firstCount || 0, rows[id].retryCount || 0, rows[id].secondCount || 0].join(':'); }).join('|');
+}
+/* 상태(part.status): 'done' 학습 진행 · 'skipped' 학습 안 함 · '' 미기록. 상태를 고르지 않아도 적은 내용이나 교재 채점이 있으면 학습 진행이다.
+ * 학습 안 함이면 그날 내용은 진도로 세지 않고 part.kept에 그대로 돌려준다(저장된 기록은 지우지 않는다).
+ * 학습 안 함인데 채점 기록이 있으면 part.conflict. 원장이 '학습 안 함 유지'를 확인하면 그때의 채점 흔적을 skipChecked에 남긴다. */
+function mrLessonLanes(rec) {
+  rec = rec || {};
+  var legacy = rec.stepType === '유형' ? 'practice' : 'concept', out = {};
+  Object.keys(MR_LANES).forEach(function (lane) {
+    var own = (rec.lanes && rec.lanes[lane]) || {}, part = { ownStep: own.stepId !== undefined, ownExtras: own.extraSteps !== undefined };
+    ['stepId', 'stepLabelSnapshot', 'lessonDetail', 'extraSteps', 'extraStepLabelSnapshots'].forEach(function (key) {
+      var value = own[key] !== undefined ? own[key] : lane === legacy ? rec[key] : undefined;
+      part[key] = /^extra/.test(key) ? (Array.isArray(value) ? value : []) : value || '';
+    });
+    if (!part.stepId && !part.stepLabelSnapshot && !part.extraSteps.length) {
+      var labels = mrTextbookLane(rec, lane);
+      if (labels.length) { part.auto = true; part.stepLabelSnapshot = labels[0]; part.extraStepLabelSnapshots = labels.slice(1); }
+    }
+    var filled = Boolean(part.stepId || part.stepLabelSnapshot || part.extraSteps.length || mrHasText(part.lessonDetail));
+    part.status = own.status === 'skipped' ? 'skipped' : own.status === 'done' || filled ? 'done' : '';
+    part.filled = filled;
+    if (part.status === 'skipped') {
+      var graded = mrGradedMark(rec, lane);
+      part = { status: 'skipped', filled: filled, conflict: Boolean(graded) && own.skipChecked !== graded, kept: part, ownStep: part.ownStep, ownExtras: part.ownExtras,
+        stepId: '', stepLabelSnapshot: '', lessonDetail: '', extraSteps: [], extraStepLabelSnapshots: [] };
+    }
+    out[lane] = part;
+  });
+  return out;
+}
+// 비어 있지 않은 영역만 글로 바꾼다. labelOf(STEP ID, 기록) → 이름
+function mrLessonLines(rec, labelOf) {
+  var lanes = mrLessonLanes(rec), split = Boolean((rec && rec.lanes) || lanes.concept.auto || lanes.practice.auto);
+  return Object.keys(MR_LANES).map(function (lane) {
+    var part = lanes[lane];
+    var step = part.stepId ? ((part.ownStep && part.stepLabelSnapshot) || labelOf(part.stepId, part) || part.stepLabelSnapshot) : part.stepLabelSnapshot;
+    var extras = part.extraSteps.length ? part.extraSteps.map(function (id, i) { return (part.ownExtras && part.extraStepLabelSnapshots[i]) || labelOf(id, part) || part.extraStepLabelSnapshots[i] || ''; }) : part.extraStepLabelSnapshots;
+    var detail = mrHasText(part.lessonDetail) ? String(part.lessonDetail).replace(/\s*\n+\s*/g, ' ').trim() : '';
+    return { lane: lane, name: MR_LANES[lane], split: split, auto: Boolean(part.auto), step: step || '', extras: extras.filter(Boolean), detail: detail };
+  }).filter(function (line) { return line.step || line.extras.length || line.detail; });
+}
+
+// 학습 안 함과 채점 기록이 어긋나 원장 확인이 필요한 영역 이름
+function mrLaneConflicts(rec) {
+  var lanes = mrLessonLanes(rec);
+  return Object.keys(MR_LANES).filter(function (lane) { return lanes[lane].conflict; }).map(function (lane) { return MR_LANES[lane]; });
+}
+
 function mrBuildMonthlyReport(input) {
   var range = mrMonthRange(input.month);
   var today = input.today || range.end;
@@ -81,14 +184,20 @@ function mrBuildMonthlyReport(input) {
   });
 
   // 2) 진도 + 수업 상세
-  var progress = [];
+  var progress = [], skips = {}, conflicts = [];
   records.forEach(function (r) {
-    var rec = r.rec || {};
-    var step = rec.stepId ? (stepLabelOf(rec.stepId, rec) || rec.stepLabelSnapshot || '') : (rec.stepLabelSnapshot || '');
-    var extras = (rec.extraSteps || []).map(function (id, i) { return stepLabelOf(id, rec) || (rec.extraStepLabelSnapshots || [])[i] || ''; }).filter(Boolean);
-    var detail = mrHasText(rec.lessonDetail) ? String(rec.lessonDetail).replace(/\s*\n+\s*/g, ' ').trim() : '';
-    if (!step && !extras.length && !detail) return;
-    progress.push({ date: r.date, clsId: r.clsId, step: step, extras: extras, detail: detail });
+    // 학습 안 함은 진도 미달이 아니라 '미진행 일수'로만 센다. 결석한 날과 아직 확인하지 않은 충돌은 세지 않는다.
+    var lanes = mrLessonLanes(r.rec);
+    Object.keys(MR_LANES).forEach(function (lane) {
+      if (lanes[lane].conflict) conflicts.push(mrMd(r.date) + ' ' + MR_LANES[lane]);
+      else if (lanes[lane].status === 'skipped' && r.rec.attendance !== '결석') skips[lane] = (skips[lane] || 0) + 1;
+    });
+    // lane은 나눠 적은 기록에만 붙인다. 예전 기록만 있는 달의 리포트는 '변화 없음'으로 그대로 남는다.
+    mrLessonLines(r.rec, stepLabelOf).forEach(function (line) {
+      var entry = { date: r.date, clsId: r.clsId, step: line.step, extras: line.extras, detail: line.detail };
+      if (line.split) entry.lane = line.lane;
+      progress.push(entry);
+    });
   });
 
   // 3) 숙제 제출 이행: 주간계획에 숙제가 적힌 날(리스타트 기준일 이후, 오늘까지)을 기준으로 반별 집계
@@ -119,12 +228,14 @@ function mrBuildMonthlyReport(input) {
   var submittedDays = {}; (input.submissions || []).forEach(function (s) { if (mrSubmissionKind(s.sub) === 'submitted') submittedDays[s.date] = true; });
 
   // 4) 숙제 완성도 (수업 중 기록한 값만, 미기록은 미평가)
-  var comp = { '상': 0, '중': 0, '하': 0, unrated: 0, perClass: {} };
-  classes.forEach(function (c) { comp.perClass[c.id] = { '상': 0, '중': 0, '하': 0, unrated: 0 }; });
+  var comp = { '상': 0, '중': 0, '하': 0, unrated: 0, scores: [], perClass: {} };
+  classes.forEach(function (c) { comp.perClass[c.id] = { '상': 0, '중': 0, '하': 0, unrated: 0, scores: [] }; });
   records.forEach(function (r) {
     var lv = r.rec && r.rec.homeworkCompletionLevel;
-    var pc = comp.perClass[r.clsId] || (comp.perClass[r.clsId] = { '상': 0, '중': 0, '하': 0, unrated: 0 });
-    if (lv === '상' || lv === '중' || lv === '하') { comp[lv]++; pc[lv]++; } else { comp.unrated++; pc.unrated++; }
+    var pc = comp.perClass[r.clsId] || (comp.perClass[r.clsId] = { '상': 0, '중': 0, '하': 0, unrated: 0, scores: [] });
+    var numeric=mrHomeworkScore(r.rec);
+    if(numeric!==null){comp.scores.push(numeric);pc.scores.push(numeric);}
+    else if (lv === '상' || lv === '중' || lv === '하') { comp[lv]++; pc[lv]++; } else { comp.unrated++; pc.unrated++; }
   });
 
   // 5) 점수
@@ -147,6 +258,10 @@ function mrBuildMonthlyReport(input) {
   if (progress.length) {
     var last = progress[progress.length - 1];
     var lastTxt = last.step || last.detail;
+    if (progress.some(function (p) { return p.lane; })) lastTxt = Object.keys(MR_LANES).map(function (lane) {
+      var own = progress.filter(function (p) { return p.lane === lane; }).pop();
+      return own ? MR_LANES[lane] + ' ' + (own.step || own.detail) : '';
+    }).filter(Boolean).join(', ') || lastTxt;
     if (lastTxt) dir.push('이번 달 마지막 진도(' + lastTxt + ')에 이어 다음 단계를 진행할 예정입니다.');
   }
   if (tests.length >= 2 && tests[tests.length - 1].score < tests[0].score - 5) dir.push('일일테스트 점수가 월초보다 내려가 있어 취약 단원 점검과 복습을 병행하겠습니다.');
@@ -174,7 +289,12 @@ function mrBuildMonthlyReport(input) {
     scores: { dailyTests: tests, average: avg, kmm: kmm }, notes: notes, nextDirection: dir,
     perClass: multi ? perClass : []
   };
-  return { data: data, text: mrRenderText(input.student, data, clsName, multi), sig: mrHash(JSON.stringify(data)) };
+  // 점수가 있는 달에만 넣어, 등급만 쓰던 기존 리포트는 '변화 없음'으로 그대로 남는다.
+  if(comp.scores.length) data.completeness.scores=comp.scores;
+  var videos=mrVideoSummary(records.map(function (r) { return r.rec || {}; }));
+  if(videos.total) data.videoHomework=videos;
+  if(Object.keys(skips).length) data.laneSkips=skips;
+  return { data: data, text: mrRenderText(input.student, data, clsName, multi), sig: mrHash(JSON.stringify(data)), conflicts: conflicts };
 }
 
 function mrRenderText(student, d, clsName, multi) {
@@ -190,12 +310,13 @@ function mrRenderText(student, d, clsName, multi) {
   }
   L.push('');
   L.push('2. 진도와 수업 내용');
-  if (!d.progress.length) L.push('· ' + MR_NONE);
+  if (!d.progress.length && !d.laneSkips) L.push('· ' + MR_NONE);
   d.progress.forEach(function (p) {
-    var head = (multi && clsName[p.clsId] ? '[' + clsName[p.clsId] + '] ' : '') + (p.step || '');
+    var head = (multi && clsName[p.clsId] ? '[' + clsName[p.clsId] + '] ' : '') + (p.lane ? MR_LANES[p.lane] + (p.step ? ' ' : '') : '') + (p.step || '');
     if (p.extras.length) head += (head ? ' + ' : '') + p.extras.join(', ');
     L.push('· ' + mrMd(p.date) + ' ' + head + (p.detail ? (head ? ' — ' : '') + p.detail : ''));
   });
+  if (d.laneSkips) L.push('· 미진행(진도 평가에서 제외): ' + Object.keys(MR_LANES).filter(function (lane) { return d.laneSkips[lane]; }).map(function (lane) { return MR_LANES[lane] + ' ' + d.laneSkips[lane] + '일'; }).join(', '));
   L.push('');
   L.push('3. 숙제 제출 이행');
   if (d.homework.hasPlan) {
@@ -207,10 +328,14 @@ function mrRenderText(student, d, clsName, multi) {
   } else if (d.homework.submittedDays) {
     L.push('· 제출 완료 ' + d.homework.submittedDays + '일 (주간 숙제 계획 기록 없음)');
   } else L.push('· ' + MR_NONE);
+  var videoLine=mrVideoLine(d.videoHomework);
+  if(videoLine) L.push(videoLine);
   L.push('');
   L.push('4. 숙제 완성도 (수업 시간 확인)');
   var c = d.completeness, ratedN = c['상'] + c['중'] + c['하'];
-  if (!ratedN && !c.unrated) L.push('· ' + MR_NONE);
+  if(c.scores?.length)L.push('· 10점제 평균 '+mrScoreAverage(c.scores)+'점 ('+c.scores.length+'회 평가)');
+  if (!ratedN && !c.unrated && !c.scores?.length) L.push('· ' + MR_NONE);
+  else if(!ratedN&&c.scores?.length) { if(c.unrated) L.push('· 미평가 '+c.unrated+'회'); }
   else L.push('· 상 ' + c['상'] + ' · 중 ' + c['중'] + ' · 하 ' + c['하'] + ' · 미평가 ' + c.unrated);
   L.push('');
   L.push('5. 점수');
@@ -231,7 +356,8 @@ function mrRenderText(student, d, clsName, multi) {
       var hw = p.homework || {}, cp = p.completeness || {};
       L.push('· ' + p.name + ': 수업 ' + p.lessons + '회' + (p.lastProgress ? ' · 최근 진도 ' + p.lastProgress : '') +
         (hw.planned ? ' · 숙제 제출 ' + hw.submitted + '/' + hw.planned + '일' : '') +
-        ' · 완성도 상 ' + (cp['상'] || 0) + ' 중 ' + (cp['중'] || 0) + ' 하 ' + (cp['하'] || 0) + ' 미평가 ' + (cp.unrated || 0));
+        (cp.scores?.length ? ' · 완성도 10점제 평균 ' + mrScoreAverage(cp.scores) + '점' : '') +
+        (!cp.scores?.length || cp['상'] || cp['중'] || cp['하'] ? ' · 완성도 상 ' + (cp['상'] || 0) + ' 중 ' + (cp['중'] || 0) + ' 하 ' + (cp['하'] || 0) : '') + ' 미평가 ' + (cp.unrated || 0));
     });
   }
   L.push('');
@@ -266,5 +392,5 @@ function mrApplyGenerated(existing, built, nowISO, studentName) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { MR_VERSION: MR_VERSION, mrMonthRange: mrMonthRange, mrPrevMonthOf: mrPrevMonthOf, mrWeekStartsOfMonth: mrWeekStartsOfMonth, mrBuildMonthlyReport: mrBuildMonthlyReport, mrApplyGenerated: mrApplyGenerated, mrSubmissionKind: mrSubmissionKind, mrAddDays: mrAddDays };
+  module.exports = { mrLaneConflicts: mrLaneConflicts, mrGradedMark: mrGradedMark, MR_VERSION: MR_VERSION, mrMonthRange: mrMonthRange, mrPrevMonthOf: mrPrevMonthOf, mrWeekStartsOfMonth: mrWeekStartsOfMonth, mrBuildMonthlyReport: mrBuildMonthlyReport, mrApplyGenerated: mrApplyGenerated, mrSubmissionKind: mrSubmissionKind, mrAddDays: mrAddDays, mrLessonLanes: mrLessonLanes, mrLessonLines: mrLessonLines };
 }

@@ -19,22 +19,22 @@ const results = []; const check = (n, ok, d) => { results.push(!!ok); console.lo
     const toast = () => document.getElementById('spToast')?.textContent || '';
     const btn = id => document.querySelector(`[onclick="answerQuestion('${id}')"]`);
     // 1) 성공 → 초록 안내, 저장 1회, 버튼 원상복구
-    let writes = []; window.fsUpdate = async (c, id, d) => { writes.push([c, id, d]); return true; };
+    let writes = []; window.updateActiveQuestion = async (id, d) => { writes.push(['questions', id, d]); return true; };
     document.getElementById('ans_q1').value = '이렇게 푸세요';
     await answerQuestion('q1');
     o.okWrite = writes.length === 1 && writes[0][1] === 'q1' && writes[0][2].answerText === '이렇게 푸세요' && writes[0][2].status === '답변완료';
     o.okToast = /✅ 답변을 등록했어요/.test(toast()) && /전체/.test(toast());
     // 2) 저장 실패(false) → 빨간 안내 + 입력 유지 + 버튼 복구
-    document.getElementById('spToast')?.remove(); window.fsUpdate = async () => false;
+    document.getElementById('spToast')?.remove(); window.updateActiveQuestion = async () => false;
     document.getElementById('ans_q2').value = '답변 내용'; await answerQuestion('q2');
     o.failToast = /답변을 저장하지 못했어요/.test(toast()); o.failKeep = document.getElementById('ans_q2').value === '답변 내용';
     o.failBtn = btn('q2').disabled === false && /답변 등록/.test(btn('q2').textContent);
     // 3) 예외 → 안내 + 버튼 복구
-    document.getElementById('spToast')?.remove(); window.fsUpdate = async () => { throw new Error('boom'); };
+    document.getElementById('spToast')?.remove(); window.updateActiveQuestion = async () => { throw new Error('boom'); };
     document.getElementById('ans_q3').value = 'x'; await answerQuestion('q3');
     o.errToast = /오류가 났어요/.test(toast()); o.errBtn = btn('q3').disabled === false;
     // 4) 중복 클릭 → 한 번만 저장, 진행 중 버튼 문구
-    let n = 0; window.fsUpdate = async () => { n++; await new Promise(r => setTimeout(r, 200)); return true; };
+    let n = 0; window.updateActiveQuestion = async () => { n++; await new Promise(r => setTimeout(r, 200)); return true; };
     document.getElementById('ans_q4').value = 'y'; const p1 = answerQuestion('q4'); const mid = btn('q4').textContent + '|' + btn('q4').disabled; const p2 = answerQuestion('q4'); await Promise.all([p1, p2]);
     o.dbl = n === 1; o.mid = mid;
     return o;

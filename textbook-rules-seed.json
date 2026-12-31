@@ -1,0 +1,33 @@
+[
+ {
+  "fingerprint": {
+   "key": "0.76|2|number4|inline|blue-low",
+   "aspect": 0.76,
+   "columns": 2,
+   "numberStyle": "number4",
+   "answerTable": false,
+   "blue": "blue-low"
+  },
+  "series": "유형만렙(22개정 공통수학1 교사용)",
+  "version": 1,
+  "params": {
+   "numberToken": "4자리 숫자, 글자 높이 16pt 이상, 제어문자(\\x08) 제거 후 판정",
+   "columns": [
+    0,
+    0.5,
+    1
+   ],
+   "rowSplit": "같은 줄 번호는 다음 번호 직전까지(번호 오른쪽에 정답)",
+   "blueMinRatio": 0.015,
+   "blueCell": 6,
+   "pageSizeSource": "bbox 쪽 크기(mediabox 680x899)를 사용 — pdfinfo의 trim 크기 사용 금지"
+  },
+  "verified": {
+   "book": "22개정 유형만렙 공통수학1 교사용본문 196쪽",
+   "problems": 1233,
+   "numbersFound": 1233,
+   "blueMatched": 1233,
+   "answerCorrectnessChecked": false
+  }
+ }
+]

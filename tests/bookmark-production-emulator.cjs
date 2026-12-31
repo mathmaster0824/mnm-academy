@@ -619,6 +619,7 @@ async function main() {
 
     await page.evaluate(id=>BT.printTrack(id,'old-manual',true),studentA);
     await countButton(1).waitFor();
+    const [beforeArchiveDelete]=await storedQueue();
     await refresh(page);
     const archive=page.locator('#btOutputArchive');
     const archiveCount=n=>archive.getByRole('heading',{name:'출력 보관함 '+n+'건',exact:true});
@@ -636,6 +637,8 @@ async function main() {
     await removeSelected.click();
     await confirmRemoval(page,2);
     await archiveCount(allCount-2).waitFor();
+    await countButton(0).waitFor();
+    assert.deepEqual(await storedQueue(),[]);
     assert.equal(await archiveItem('bt_manual').count(),0);
     assert.equal(await archiveItem('track_old-selected').count(),0);
     assert.deepEqual((await tracker()).cards,originals);
@@ -644,7 +647,7 @@ async function main() {
     await archiveCount(allCount-2).waitFor();
     assert.equal(await archiveItem('bt_manual').count(),0);
     assert.equal(await archiveItem('unassigned').count(),1);
-    pass('출력 보관함의 선택 삭제는 필터에 표시된 선택 항목만 제거하고 재접속 뒤 유지');
+    pass('출력 보관함 선택 삭제는 해당 항목과 대기 상태만 지우고 재접속 후에도 유지');
 
     await archiveItem('track_'+individual.id).check();
     await archiveItem('unassigned').check();
@@ -661,11 +664,7 @@ async function main() {
     await clearArchive.click();
     await confirmRemoval(page,allCount-4);
     await archiveCount(0).waitFor();
-    await countButton(1).waitFor();
-    if(await countButton(1).getAttribute('aria-expanded')==='false')await countButton(1).click();
-    const storedQueuePrint=await popupFor(page,()=>queue.getByRole('button',{name:'전체 인쇄',exact:true}).click());
-    assert.deepEqual(await storedQueuePrint.locator('.bt-card h2').allTextContents(),['연산책']);
-    await storedQueuePrint.close();
+    await countButton(0).waitFor();
     await page.reload();
     await refresh(page);
     await archiveCount(0).waitFor();
@@ -676,12 +675,19 @@ async function main() {
     assert.deepEqual(cleared.templates,originalTracker.templates);
     assert.equal(cleared.approvedAreaVersion,originalTracker.approvedAreaVersion);
     assert.deepEqual(await Promise.all([studentA,studentB,studentC].map(async id=>(await owner.doc('practiceProgress/'+id).get()).data())),originalProgress);
-    pass('출력 보관함 일괄 완료·전체 비우기 이후 대기함 인쇄와 원본·승인 기준·학생 진도 보존');
+    pass('출력 보관함 일괄 완료·전체 비우기 이후 원본·승인 기준·학생 진도 보존');
 
     await page.evaluate(({courseId,studentA})=>{BT.choose(courseId,'연산책');BT.student(studentA);},{courseId,studentA});
     await page.getByRole('button',{name:'출력 보관함 추가'}).click();
     await archiveCount(1).waitFor();
     assert.equal(await archiveItem('bt_manual').count(),1);
+    // A different device may still have an old unversioned queue entry.
+    await page.evaluate(({key,entry})=>{
+      const {id,token}=entry;
+      localStorage.setItem(key,JSON.stringify([{id,token}]));
+      window.dispatchEvent(new StorageEvent('storage',{key}));
+    },{key:queueStorageKey,entry:beforeArchiveDelete});
+    await countButton(0).waitFor();
     assert.deepEqual((await tracker()).cards,originals);
     const oldPrint=await popupFor(page,()=>archive.getByRole('button',{name:'선택 카드 인쇄 미리보기'}).click());
     await oldPrint.evaluate(()=>{window.print=()=>{};});
@@ -706,10 +712,6 @@ async function main() {
     pass('보관함에 다시 추가할 때 같은 원본 ID 재사용, 오래된 인쇄 창에서 재추가 항목 보호, 숨긴 카드 재인쇄');
 
     const beforeRelogin=await tracker();
-    await countButton(1).waitFor();
-    if(await countButton(1).getAttribute('aria-expanded')==='false')await countButton(1).click();
-    await queue.getByRole('button',{name:'전체 비우기',exact:true}).click();
-    await confirmRemoval(page,1);
     await countButton(0).waitFor();
     await page.evaluate(()=>{sessionStorage.setItem('test-bookmark-auth','signed-in');saveSessionLocal();});
     await page.reload();
@@ -726,9 +728,39 @@ async function main() {
     await countButton(1).waitFor();
     await waitQueued(readd,true);
     assert.deepEqual((await storedQueue()).map(entry=>entry.id),[removed.id]);
-    assert.deepEqual(await tracker(),beforeRelogin);
+    const afterRelogin=await tracker();
+    assert.equal(typeof afterRelogin.outputArchive[removed.id],'string');
+    assert.deepEqual(afterRelogin,{...beforeRelogin,outputArchive:{...beforeRelogin.outputArchive,[removed.id]:afterRelogin.outputArchive[removed.id]}});
     assert.deepEqual(await Promise.all([studentA,studentB,studentC].map(async id=>(await owner.doc('practiceProgress/'+id).get()).data())),originalProgress);
-    pass('전체 비우기·새로고침·테스트 원장 재로그인 뒤 숨긴 책갈피도 같은 ID로 다시 담기');
+    await refresh(page);
+    await archive.getByLabel('인쇄할 반').selectOption('');
+    await archiveItem(removed.id).waitFor();
+    await archiveCount(2).waitFor();
+    pass('전체 비우기와 재로그인 후 반별 페이지에서 다시 담으면 같은 ID가 출력 보관함에도 다시 나타남');
+
+    for(const method of ['삭제','선택 삭제','전체 비우기']){
+      const row=archiveItem(removed.id).locator('xpath=../..');
+      if(method==='선택 삭제')await archiveItem(removed.id).check();
+      if(method==='삭제')await row.getByRole('button',{name:method,exact:true}).click();
+      else await archive.getByRole('button',{name:method,exact:true}).click();
+      await confirmRemoval(page,method==='전체 비우기'?2:1);
+      await archiveItem(removed.id).waitFor({state:'detached'});
+      await countButton(0).waitFor();
+      assert.ok(!(await storedQueue()).some(entry=>entry.id===removed.id));
+      await refresh(page,'classes');
+      await openClass(classB);
+      await waitQueued(readd,false);
+      await readd.click();
+      await waitQueued(readd,true);
+      await countButton(1).waitFor();
+      await page.reload();
+      await refresh(page);
+      await archiveItem(removed.id).waitFor();
+      assert.equal(await archiveItem(removed.id).count(),1);
+    }
+    assert.deepEqual((await tracker()).cards,originals);
+    assert.deepEqual(await Promise.all([studentA,studentB,studentC].map(async id=>(await owner.doc('practiceProgress/'+id).get()).data())),originalProgress);
+    pass('출력 보관함 개별·선택·전체 삭제 후 같은 책갈피를 반별 화면에서 3회 재등록, 새로고침과 기존 진도 보존');
 
     const allFixturePath=process.env.MNM_BOOKMARK_ALL_APPROVED_FIXTURE;
     if(allFixturePath){

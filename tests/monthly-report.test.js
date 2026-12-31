@@ -48,3 +48,27 @@ assert.strictEqual(r3.action,'newer'); assert(!('edited' in r3.doc)); assert.str
 assert.strictEqual(C.mrPrevMonthOf('2026-01-01'),'2025-12'); assert.strictEqual(C.mrMonthRange('2026-12').endEx,'2027-01-01');
 assert.deepStrictEqual(C.mrWeekStartsOfMonth('2026-09'),['2026-08-31','2026-09-07','2026-09-14','2026-09-21','2026-09-28']);
 console.log('MONTHLY OK');
+
+// 앱 화면과 이 파일의 생성 로직이 같아야 위 검사가 실제 앱을 검사한 것이 된다.
+require('child_process').execFileSync(process.execPath,[require('path').join(__dirname,'../scripts/check-monthly-core-sync.js')]);
+// 10점제 숙제 완성도: 보고서 데이터·본문·반별 요약에 모두 전달된다(0점 포함, 등급과 섞여도 각각 집계).
+const q=total=>({homeworkQualityScore:{version:1,total}});
+const scored={month:'2026-12',today:'2027-01-01',student,classes,plans:[],submissions:[],kmm:[],records:[
+  {clsId:'cls_y',date:'2026-12-17',rec:rec(q(0))},{clsId:'cls_y',date:'2026-12-22',rec:rec(q(9.5))},{clsId:'cls_x',date:'2026-12-23',rec:rec(q(7))},
+  {clsId:'cls_y',date:'2026-12-08',rec:rec({homeworkCompletionLevel:'중'})},{clsId:'cls_x',date:'2026-12-30',rec:rec({})},
+  {clsId:'cls_x',date:'2026-12-29',rec:rec({homeworkQualityScore:{version:1,total:11}})}]};
+const s1=C.mrBuildMonthlyReport(scored);
+assert.deepStrictEqual(s1.data.completeness,{'상':0,'중':1,'하':0,unrated:2,scores:[0,9.5,7]});
+assert(s1.text.includes('· 10점제 평균 5.5점 (3회 평가)')); assert(s1.text.includes('· 상 0 · 중 1 · 하 0 · 미평가 2'));
+assert(/Y반: .*완성도 10점제 평균 4\.8점 · 완성도 상 0 중 1 하 0 미평가 0/.test(s1.text)); assert(/X반: .*완성도 10점제 평균 7\.0점 미평가 2/.test(s1.text));
+const only=C.mrBuildMonthlyReport({...scored,classes:[classes[0]],records:[scored.records[0]]});
+assert(only.text.includes('10점제 평균 0.0점 (1회 평가)')&&!only.text.includes('상 0')&&!/4\. 숙제 완성도[^\n]*\n· 기록 없음/.test(only.text));
+// 등급만 있던 리포트는 데이터 모양이 그대로라 다시 만들어도 '변화 없음'이다.
+assert(!('scores' in a.data.completeness)); assert.strictEqual(C.mrApplyGenerated(r1.doc,a,t0,'나').action,'skip');
+// 점수가 빠진 채 저장된 리포트: 미수정은 갱신, 원장 수정본은 보존한 채 새 초안만 알린다.
+const oldData=JSON.parse(JSON.stringify(s1.data)); delete oldData.completeness.scores;
+const oldDoc=C.mrApplyGenerated(null,{data:oldData,text:'점수 빠진 초안',sig:'old'},t0,'나').doc;
+assert.strictEqual(C.mrApplyGenerated(oldDoc,s1,t0,'나').action,'update');
+const kept=C.mrApplyGenerated({...oldDoc,edited:{text:'원장 수정본'},status:'edited'},s1,t0,'나');
+assert.strictEqual(kept.action,'newer'); assert(!('edited' in kept.doc)&&!('status' in kept.doc));
+console.log('MONTHLY 10점제 OK');

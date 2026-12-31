@@ -10,7 +10,8 @@
 // - 올리기: 원장·학생만, 사진/PDF만, 15MB까지. 누가 올렸는지 사진에 기록한다.
 // - 지우기: 원장은 모두, 학생은 자기가 올린 사진만.
 // - AI 분석: 원장만.
-// - 사진 보기(GET /photo): <img> 태그는 증표를 보낼 수 없으므로 그대로 둔다. 주소에 무작위 문자열이 있어 짐작할 수 없다.
+// - 교재·문제·정답 그림과 원본 보기: 원장 로그인만.
+// - 그 밖의 사진 보기(GET /photo): <img> 태그는 증표를 보낼 수 없으므로 그대로 둔다. 주소에 무작위 문자열이 있어 짐작할 수 없다.
 
 const DIRECTOR_UID = "bcCt2VfFy2dyS786zXGpH0fuHIi2";
 const DEFAULT_PROJECT_ID = "math-master-6a888";
@@ -111,7 +112,43 @@ function isModelLicenseError(err) {
   return /5016|prompt[\s\S]*agree|license|acceptable use policy/i.test(msg);
 }
 
+// ---------- AI 실행 정책: UNSET(기본) / OFF / FREE_ONLY / APPROVED ----------
+// UNSET: 정책을 정하지 않은 상태. 지금까지와 똑같이 동작한다(원장이 차단을 별도로 승인하면 AI_POLICY=OFF 로 켠다).
+// OFF: 모든 Workers AI 호출 차단. FREE_ONLY: 무료 한도 확인(AI_FREE_VERIFIED=true)과 일일 호출 상한(AI_FREE_DAILY_CALLS)이
+// 모두 설정되고 R2 계수가 상한 안일 때만 허용. 확인할 수 없으면 차단. APPROVED: 원장 승인 만료일(AI_APPROVED_UNTIL, YYYY-MM-DD) 전까지만 허용.
+function aiPolicyMode(env) {
+  const m = String(env?.AI_POLICY || "UNSET").trim().toUpperCase();
+  return m === "FREE_ONLY" || m === "APPROVED" || m === "UNSET" ? m : "OFF";
+}
+function aiDayKey(now = new Date()) { return new Date(now.getTime() + 9 * 3600e3).toISOString().slice(0, 10); }
+async function aiUsageRead(env, day) {
+  try { const o = await env.PHOTOS.get(`ai-usage/${day}.json`); return o ? await o.json() : { day, calls: 0, blocked: 0 }; }
+  catch (_) { return { day, calls: 0, blocked: 0, unreadable: true }; }
+}
+async function aiUsageWrite(env, u) { try { await env.PHOTOS.put(`ai-usage/${u.day}.json`, JSON.stringify(u), { httpMetadata: { contentType: "application/json" } }); } catch (_) {} }
+async function aiGate(env) {
+  const mode = aiPolicyMode(env), day = aiDayKey();
+  if (mode === "UNSET") return;
+  const deny = async (reason) => {
+    const u = await aiUsageRead(env, day); u.blocked = (u.blocked || 0) + 1; await aiUsageWrite(env, u);
+    const e = new Error(`AI 사용이 차단되었습니다(정책 ${mode}): ${reason}`); e.code = "AI_POLICY_BLOCKED"; throw e;
+  };
+  if (!env?.AI) return deny("AI 바인딩 없음");
+  if (mode === "OFF") return deny("기본값 OFF — 원장 승인 후에만 켤 수 있습니다");
+  const u = await aiUsageRead(env, day);
+  if (u.unreadable) return deny("호출 계수를 읽을 수 없어 자동 중단");
+  if (mode === "FREE_ONLY") {
+    const cap = Number(env.AI_FREE_DAILY_CALLS);
+    if (String(env.AI_FREE_VERIFIED) !== "true" || !Number.isFinite(cap) || cap <= 0) return deny("무료 한도를 확인할 수 없어 자동 중단");
+    if ((u.calls || 0) >= cap) return deny("오늘 무료 호출 상한 도달");
+  } else {
+    const until = String(env.AI_APPROVED_UNTIL || "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(until) || day > until) return deny("원장 승인 기간이 없거나 만료");
+  }
+  u.calls = (u.calls || 0) + 1; await aiUsageWrite(env, u);
+}
 async function runAnalysisModel(env, input) {
+  await aiGate(env);
   try {
     return await env.AI.run(ANALYSIS_MODEL, input);
   } catch (err) {
@@ -326,6 +363,9 @@ export default {
         storage: "R2",
         binding: "PHOTOS",
         ai: Boolean(env.AI),
+        aiPolicy: aiPolicyMode(env),
+        ...(aiPolicyMode(env) === "UNSET" ? {} : { aiUsageToday: await aiUsageRead(env, aiDayKey()) }),
+        privateBankLocked: true,
         aiLicenseAutoRetry: true,
         authRequired: true,
         workerVersion: PDF_JOB_VERSION,
@@ -410,13 +450,21 @@ export default {
         const key = safeKey(url.searchParams.get("key") || "");
         if (!key || privatePdfOriginalKey(key)) return json({ ok: false, error: "key is required" }, 400, corsHeaders);
 
+        // 교재 문항·풀이·정답·원본은 원장 로그인으로만 열린다. 있는지 없는지도 알려 주지 않는다.
+        const locked = privateBankKey(key);
+        if (locked) {
+          const auth = await authorize(request, env);
+          if (!auth) return unauthorized();
+          if (auth.role !== "director") return forbidden();
+        }
+
         const object = await env.PHOTOS.get(key);
         if (!object) return json({ ok: false, error: "Photo not found" }, 404, corsHeaders);
 
         const headers = new Headers(corsHeaders);
         object.writeHttpMetadata(headers);
         headers.set("etag", object.httpEtag);
-        headers.set("cache-control", "private, max-age=3600");
+        headers.set("cache-control", locked ? "private, no-store" : "private, max-age=3600");
 
         return new Response(object.body, { headers });
       } catch (err) {
@@ -570,13 +618,17 @@ export default {
 
 
 // Appended to mnm-photo-api.js. R2 checkpoints + scheduled events survive browser closure.
-const PDF_JOB_VERSION = '2026-12-08-textbook-archive-release';
+const PDF_JOB_VERSION = '2026-12-31-private-bank';
 const PDF_SOURCE_MAX_BYTES = 512 * 1024 * 1024;
 const PDF_SOURCE_PART_BYTES = 8 * 1024 * 1024;
 const PDF_JOB_ROOT = '_pdf-import/jobs/';
 const PDF_TICK_KEY = '_pdf-import/scheduler.json';
 const PDF_LOCK_KEY = '_pdf-import/lease.json';
 const pdfJsonOptions = {httpMetadata:{contentType:'application/json'}};
+// 문제은행(problem-bank), AI 사무실 원본(office), 문제공방이 나눈 교재 쪽·문항 그림(director/pdf-import)
+function privateBankKey(key){
+  return /^mnm\/(problem-bank|office|director\/pdf-import)\//.test(key);
+}
 function privatePdfOriginalKey(key){
   return key.startsWith("_pdf-import/") || /^mnm\/director\/pdf-import\/[^/]+\/source\.pdf$/.test(key);
 }

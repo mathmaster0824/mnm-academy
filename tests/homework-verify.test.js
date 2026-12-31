@@ -285,6 +285,270 @@ const LESSON = '2026-10-14', MON = '2026-10-12', TUE = '2026-10-13';
     secondarySummary?.submitted === true && secondarySummary.effectiveState === 'approved' && secondarySummary.clsId === 'cls_mon',
     JSON.stringify(secondarySummary));
 
+  const older = await page.evaluate(async () => {
+    const date='2026-09-30', key='stu_old_'+date, firstAt='2026-10-01T15:23:00.000Z';
+    const stored={studentId:'stu_old',classId:'cls_old',date,status:'미인증',reviewCount:1,
+      hwPhotos:['earlier-photo.jpg'],firstSubmittedAt:firstAt,submittedAt:firstAt};
+    window.__store.submissions[key]=stored;
+    session={mode:'student',studentId:'stu_old'};
+    db.students=[{id:'stu_old',classId:'cls_old',name:'과거 숙제 학생',status:'active'}];
+    db.classes=[{id:'cls_old',studentIds:['stu_old'],dayGroup:'mon-wed'}];
+    db.submissions={};
+    todayISO=()=> '2026-12-14';
+    currentSubState={subDate:date};
+    window.render=()=>{document.getElementById('mainArea').innerHTML=renderSubmissionCard('stu_old',false);};
+    const loading=renderSubmissionCard('stu_old',false).includes('기존 숙제 인증을 확인하는 중');
+    for(let i=0;i<50 && olderStudentHomework.get(key)?.status==='loading';i++) await new Promise(r=>setTimeout(r,10));
+    const kept=renderSubmissionCard('stu_old',false).includes('earlier-photo.jpg');
+    await submitHomework('stu_old',date);
+    const beforeChoice=(await fsdb.collection('submissions').doc(key).get()).data();
+    const dialog=document.getElementById('homeworkPracticeDialog');
+    const prompted=!!dialog&&dialog.open&&dialog.textContent.includes('풀이과정이 누락되었습니다.');
+    dialog.querySelector('[data-back]').click();
+    const afterBack=(await fsdb.collection('submissions').doc(key).get()).data();
+    const keptDraft=currentSubState._draftSub.hwPhotos[0]==='earlier-photo.jpg';
+    await submitHomework('stu_old',date);
+    document.getElementById('homeworkPracticeDialog').querySelector('[data-print]').click();
+    const timerDialog=document.getElementById('homeworkTimerDialog');
+    const timerPrompted=!!timerDialog&&timerDialog.open&&timerDialog.textContent.includes('감점됩니다');
+    timerDialog.querySelector('[data-not-measured]').click();
+    for(let i=0;i<100&&db.submissions[key]?.status!=='제출완료';i++)await new Promise(r=>setTimeout(r,10));
+    const saved=(await fsdb.collection('submissions').doc(key).get()).data();
+    const classified=homeworkPracticeState(saved)==='print'&&homeworkPracticeState({...saved,practicePhotos:['work.jpg']})==='attached'&&homeworkPracticeState({...saved,homeworkPracticeException:''})==='missing'&&homeworkPracticeState({verifyMethod:'teacher-direct'})==='direct';
+    const canceled=beforeChoice.status==='미인증'&&afterBack.status==='미인증'&&keptDraft;
+    return {loading,kept,prompted,canceled,classified,timerPrompted,timerException:saved.homeworkTimerException,exception:saved.homeworkPracticeException,date:saved.date,status:saved.status,firstAt:saved.firstSubmittedAt,actual:Date.parse(saved.submittedAt),photo:saved.hwPhotos[0]};
+  });
+  check('4주 이전 날짜 숙제 조회와 재제출에서 기존 사진·최초 시각 보존, 새 제출 시각 별도 저장',
+    older.loading && older.kept && older.date==='2026-09-30' && older.status==='제출완료' &&
+    older.firstAt==='2026-10-01T15:23:00.000Z' && older.actual>Date.parse(older.firstAt) && older.photo==='earlier-photo.jpg',JSON.stringify(older));
+
+  check('풀이 누락 경고에서 돌아가기 시 저장 안 함·사진 유지, 프린트 선택 시 예외 기록, 분류 4종 구분',older.prompted&&older.canceled&&older.classified&&older.exception==='print'&&older.timerPrompted&&older.timerException==='not-measured',JSON.stringify(older));
+
+  const practiceFlow=await page.evaluate(async () => {
+    const date='2026-12-14',sid='stu_old',key=sid+'_'+date;
+    session={mode:'student',studentId:sid};
+    currentSubState={_draftSubKey:key,_draftSub:{hwPhotos:[],practicePhotos:[],timerPhotos:[],memo:''}};
+    await submitHomework(sid,date);
+    const dialog=document.getElementById('homeworkPracticeDialog');
+    dialog.querySelector('[data-print]').click();
+    await new Promise(r=>setTimeout(r,20));
+    const rejectedEmptyPrint=!window.__store.submissions[key]&&!!currentSubState._draftSub;
+    currentSubState._draftSub.hwPhotos=['homework.jpg'];
+    currentSubState._draftSub.practicePhotos=['practice.jpg'];
+    await submitHomework(sid,date);
+    const timerDialog=document.getElementById('homeworkTimerDialog');
+    const timerPrompted=!!timerDialog&&timerDialog.open;
+    timerDialog.querySelector('[data-attach]').click();
+    const timerBackPreserved=!window.__store.submissions[key]&&currentSubState._draftSub.practicePhotos[0]==='practice.jpg';
+    currentSubState._draftSub.timerPhotos=['timer.jpg'];
+    await submitHomework(sid,date);
+    const saved=window.__store.submissions[key];
+    session={mode:'director'};
+    currentSubState={};
+    // Use the same fixed clock as the Dec 14 fixture for the recent-record
+    // cutoff. This prevents the test from expiring as the real date advances.
+    const originalDateDaysAgoISO=dateDaysAgoISO;
+    let html;
+    try{
+      dateDaysAgoISO=days=>shiftISODate(date,-Number(days||0));
+      html=renderHomeworkReview();
+    }finally{ dateDaysAgoISO=originalDateDaysAgoISO; }
+    return {rejectedEmptyPrint,timerPrompted,timerBackPreserved,timerAttached:homeworkTimerState(saved)==='attached'&&saved?.homeworkTimerException==='',normal:saved?.status==='제출완료'&&saved?.homeworkPracticeException===''&&homeworkPracticeState(saved)==='attached',listed:html.includes('풀이과정 첨부')&&html.includes('과거 날짜 조회')===false&&html.includes('풀이과정 제출 현황')};
+  });
+  check('빈 프린트 과제 제출 차단, 풀이 사진이 있으면 바로 제출하고 원장 전체 목록 분류에 표시',practiceFlow.rejectedEmptyPrint&&practiceFlow.normal&&practiceFlow.listed&&practiceFlow.timerPrompted&&practiceFlow.timerBackPreserved&&practiceFlow.timerAttached,JSON.stringify(practiceFlow));
+  const arithmeticFlow=await page.evaluate(async()=>{
+    const sid='stu_old',date='2026-12-15',key=sid+'_'+date;
+    todayISO=()=> '2026-12-17';
+    session={mode:'student',studentId:sid};
+    currentSubState={_draftSubKey:key,_draftSub:{hwPhotos:[],practicePhotos:[],timerPhotos:[],memo:''}};
+    await submitHomework(sid,date);
+    document.getElementById('homeworkPracticeDialog').querySelector('[data-arithmetic]').click();
+    await new Promise(r=>setTimeout(r,30));
+    const noEmpty=!window.__store.submissions[key]&&!!currentSubState._draftSub;
+    currentSubState._draftSub.hwPhotos=['arithmetic.jpg'];
+    await submitHomework(sid,date);
+    document.getElementById('homeworkPracticeDialog').querySelector('[data-arithmetic]').click();
+    const timerDialog=document.getElementById('homeworkTimerDialog');
+    const timerPrompted=!!timerDialog&&timerDialog.open;
+    timerDialog.querySelector('[data-not-measured]').click();
+    for(let i=0;i<100&&(!window.__store.submissions[key]||db.submissions[key]?.homeworkPracticeException!=='arithmetic');i++)await new Promise(r=>setTimeout(r,10));
+    const saved=window.__store.submissions[key];
+    session={mode:'director'};
+    currentSubState={hwPracticeFilter:'arithmetic',hwHistoryDate:date};
+    const html=renderHomeworkReview();
+    return {noEmpty,timerPrompted,exception:saved?.homeworkPracticeException, timer:saved?.homeworkTimerException,status:saved?.status,classified:homeworkPracticeState(saved)==='arithmetic',badge:renderHomeworkPracticeBadge(saved).includes('연산 과제'),filter:html.includes('연산 과제 1건'),score:homeworkScoreEvidence([date],()=>({...saved,timerPhotos:['timer.jpg'],homeworkTimerException:''}),sid).base};
+  });
+  check('연산 예외: 과제 사진 필수, 타이머 확인 유지, 예외 기록과 원장 분류, 풀이 감점 없음',arithmeticFlow.noEmpty&&arithmeticFlow.timerPrompted&&arithmeticFlow.exception==='arithmetic'&&arithmeticFlow.timer==='not-measured'&&arithmeticFlow.status==='제출완료'&&arithmeticFlow.classified&&arithmeticFlow.badge&&arithmeticFlow.filter&&arithmeticFlow.score===8,JSON.stringify(arithmeticFlow));
+  const noteFlow=await page.evaluate(async()=>{
+    const sid='stu_note_test',cid='cls_note_test',date='2026-12-16',key=sid+'_'+date,planKey=cid+'_'+weekStartISO(date);
+    const oldSession=session,oldState=currentSubState,oldStudents=db.students,oldClasses=db.classes,oldRender=window.render;
+    try{
+      db.students=[...db.students,{id:sid,name:'서술노트 시험 학생',classId:cid,status:'active'}];
+      db.classes=[...db.classes,{id:cid,studentIds:[sid],dayGroup:'mon-wed'}];
+      session={mode:'student',studentId:sid};
+      window.render=()=>{};
+      const plan={[sid]:{wed:'서술노트 3문제'}};
+      db.weeklyPlans[planKey]=plan;
+      await fsdb.collection('weeklyPlans').doc(planKey).set(plan);
+      currentSubState={_draftSubKey:key,_draftSub:{hwPhotos:[],practicePhotos:[],timerPhotos:[],homeworkPracticeRequired:true}};
+      await submitHomework(sid,date);
+      let d=document.getElementById('homeworkPracticeDialog');
+      const offered=!!d?.querySelector('[data-written-note]')&&!!d?.querySelector('[data-print]')&&!!d?.querySelector('[data-arithmetic]');
+      d.querySelector('[data-written-note]').click();
+      await new Promise(r=>setTimeout(r,30));
+      const noEmpty=!window.__store.submissions[key]&&!!currentSubState._draftSub;
+      currentSubState._draftSub.hwPhotos=['note.jpg'];
+      await submitHomework(sid,date);
+      document.getElementById('homeworkPracticeDialog').querySelector('[data-written-note]').click();
+      const timerDialog=document.getElementById('homeworkTimerDialog');
+      const timerPrompted=!!timerDialog?.open;
+      timerDialog.querySelector('[data-not-measured]').click();
+      for(let i=0;i<100&&(!window.__store.submissions[key]||db.submissions[key]?.homeworkPracticeException!=='written-note');i++)await new Promise(r=>setTimeout(r,10));
+      const saved=window.__store.submissions[key];
+      session={mode:'director'};
+      currentSubState={hwPracticeFilter:'written-note',hwHistoryDate:date};
+      const html=renderHomeworkReview();
+      const points=homeworkScoreEvidence([date],()=>({...saved,timerPhotos:['timer.jpg'],homeworkTimerException:''}),sid,()=>true,'2026-12-17').base;
+      const timerPoints=homeworkScoreEvidence([date],()=>saved,sid,()=>true,'2026-12-17').base;
+      return {offered,noEmpty,timerPrompted,submitted:saved?.status==='제출완료'&&saved?.homeworkPracticeException==='written-note'&&saved.hwPhotos?.[0]==='note.jpg'&&!saved.practicePhotos?.length,
+        classified:homeworkPracticeState(saved)==='written-note',oldRuleRemoved:!Object.hasOwn(saved,'homeworkPracticeRequired')&&homeworkPracticeState({...saved,homeworkPracticeRequired:true})==='written-note',
+        filter:html.includes('서술노트 과제 1건')&&html.includes('서술노트 과제 (학생 확인)'),points:points===8,timerPoints:timerPoints===7,
+        normalRequired:homeworkPracticeState({...saved,homeworkPracticeException:''})==='missing'};
+    }finally{
+      for(const id of ['homeworkPracticeDialog','homeworkTimerDialog']){const d=document.getElementById(id);if(d){d.close();d.remove();}}
+      delete db.weeklyPlans[planKey];delete db.submissions[key];await fsdb.collection('weeklyPlans').doc(planKey).delete();await fsdb.collection('submissions').doc(key).delete();
+      db.students=oldStudents;db.classes=oldClasses;session=oldSession;currentSubState=oldState;window.render=oldRender;
+    }
+  });
+  check('서술노트 예외: 숙제 사진 필수, 별도 풀이 사진 면제, 타이머 감점 및 점수, 원장 분류',Object.values(noteFlow).every(Boolean),JSON.stringify(noteFlow));
+  const quality=await page.evaluate(async()=>{
+    const dates=['2026-12-14','2026-12-15'];
+    const good={status:'제출완료',submittedAt:'2026-12-14T10:00:00Z',hwPhotos:['hw'],practicePhotos:['p'],timerPhotos:['t']};
+    const evidence=(a,b)=>homeworkScoreEvidence(dates,d=>d===dates[0]?a:b,'stu_old',()=>true,'2026-12-17');
+    const full=evidence(good,good);
+    const missing=evidence({...good,practicePhotos:[],timerPhotos:[]},{...good,practicePhotos:[],timerPhotos:[]});
+    const print=evidence({...good,practicePhotos:[],homeworkPracticeException:'print'},good);
+    const incomplete=evidence(good,null);
+    return {normal:calculateHomeworkQuality(full,1,null).total,excellent:calculateHomeworkQuality(full,2,null).total,missing:calculateHomeworkQuality(missing,1,null).total,print:print.base,incomplete:incomplete.base,manual:calculateHomeworkQuality(incomplete,-2,5).total,poor:calculateHomeworkQuality(full,-5,null).total,mid:calculateHomeworkQuality(full,-2,null).total,zero:homeworkQualityDisplay({homeworkQualityScore:calculateHomeworkQuality(incomplete,-5,2)}),invalid:calculateHomeworkQuality(full,0,null)===null,options:HOMEWORK_QUALITY_ADJUSTMENTS.map(x=>x.value).join(','),legacy:homeworkQualityDisplay({homeworkCompletionLevel:'상'})};
+  });
+  check('10점제: 정상9·우수10·각 누락 -1(수업당 1회)·프린트 예외·부분 미제출 자동 평균·기존 등급 보존',quality.normal===9&&quality.excellent===10&&quality.missing===7&&quality.print===8&&quality.incomplete===4&&quality.manual===2&&quality.zero==='0/10점'&&quality.poor===3&&quality.mid===6&&quality.invalid&&quality.options==='-5,-2,1,2'&&quality.legacy==='상',JSON.stringify(quality));
+  const zeroQuality=await page.evaluate(()=>{
+    const oldToday=todayISO;todayISO=()=> '2026-12-17';
+    try{
+      const dates=['2026-12-15','2026-12-16'],known=()=>true,unknown=()=>false;
+      const teacher={status:'확인',verifyMethod:'teacher-direct'};
+      const good={status:'제출완료',submittedAt:'2026-12-15T10:00:00Z',hwPhotos:['hw'],practicePhotos:['p'],timerPhotos:['t']};
+      const ev=(a,b,k=known,lesson='2026-12-17')=>homeworkScoreEvidence(dates,d=>d===dates[0]?a:b,'stu_old',k,lesson);
+      const none=ev(null,null),direct=ev(teacher,null),partial=ev(good,null),unloaded=ev(null,null,unknown),future=ev(null,null,known,'2026-12-18'),old=ev(null,null,known,'2026-12-16');
+      const prior={homeworkQualityScore:calculateHomeworkQuality(ev(good,good),1,null)};
+      const html=renderHomeworkQualityEditor({id:'cls_old'},{id:'stu_old'},'2026-12-17',{},none);
+      return {base:none.base,defaultScore:homeworkScoreValue(homeworkQualityWithDefault({},none)),adjustments:[-5,-2,0,1,2].map(a=>calculateHomeworkQuality(none,a,null).total).join(','),direct:direct.base,partial:partial.base,unloaded:unloaded.base,future:future.base,old:old.base,prior:homeworkQualityWithDefault(prior,none)===prior,legacy:homeworkQualityWithDefault({homeworkCompletionLevel:'상'},none).homeworkQualityScore===undefined,ui:html.includes('0/10점')&&html.includes('전부 미제출')&&!html.includes('data-quality-base')};
+    }finally{todayISO=oldToday;}
+  });
+  check('숙제 전부 미제출 기본 0점·실제 확인만 가산·조회 실패 및 기존 평가 보존',zeroQuality.base===0&&zeroQuality.defaultScore===0&&zeroQuality.adjustments==='0,0,0,1,2'&&zeroQuality.direct===4&&zeroQuality.partial===4&&zeroQuality.unloaded===null&&zeroQuality.future===null&&zeroQuality.old===null&&zeroQuality.prior&&zeroQuality.legacy&&zeroQuality.ui,JSON.stringify(zeroQuality));
+  const noHomeworkFlow=await page.evaluate(async()=>{
+    const sid='stu_old',cid='cls_old',date='2026-12-16',lesson='2026-12-21',key=sid+'_'+date;
+    todayISO=()=> '2026-12-17';
+    session={mode:'student',studentId:sid};
+    currentSubState={subDate:date};
+    const form=renderSubmissionCard(sid,false);
+    await requestHomeworkNone(sid,date);
+    const claim=window.__store.submissions[key];
+    const pending=homeworkClaimState(claim,'')==='pending';
+    await reviewHomeworkNoClaim(cid,lesson,sid,date,'approved');
+    const protectedDecision=!db.classRecords[cid+'_'+lesson]?.[sid]?.homeworkNoDecisions;
+    session={mode:'director'};
+    todayISO=()=> '2026-12-21';
+    await reviewHomeworkNoClaim(cid,lesson,sid,date,'approved');
+    const approved=homeworkClaimDecision(sid,cid,date)==='approved';
+    const dates=homeworkDateRangeDates('mon-wed',lesson);
+    const evidence=homeworkScoreEvidence(dates,d=>subForClass(sid,cid,d),sid,()=>true,lesson,db.classRecords[cid+'_'+lesson]?.[sid]?.homeworkNoDecisions);
+    await reviewHomeworkNoClaim(cid,lesson,sid,date,'rejected');
+    return {button:form.includes('숙제 없음'),pending,protectedDecision,approved,count:evidence.activeCount,excluded:evidence.rows.find(r=>r.date===date)?.state,rejected:homeworkClaimDecision(sid,cid,date)==='rejected',noPhotos:!!claim&&!claim.submittedAt&&!claim.hwPhotos?.length};
+  });
+  check('숙제 없음: 학생 신청·원장만 승인·5일 중 1일 제외·거절·사진 없이 별도 기록',noHomeworkFlow.button&&noHomeworkFlow.pending&&noHomeworkFlow.protectedDecision&&noHomeworkFlow.approved&&noHomeworkFlow.count===4&&noHomeworkFlow.excluded==='excluded'&&noHomeworkFlow.rejected&&noHomeworkFlow.noPhotos,JSON.stringify(noHomeworkFlow));
+  const manualScoreFlow=await page.evaluate(async()=>{
+    const sid='stu_old',cid='cls_old',date='2026-12-18',lesson='2026-12-21',key=cid+'_'+lesson;
+    session={mode:'director'};
+    todayISO=()=> '2026-12-21';
+    const dates=homeworkDateRangeDates('mon-wed',lesson);
+    const evidence=()=>homeworkScoreEvidence(dates,d=>subForClass(sid,cid,d),sid,()=>true,lesson,db.classRecords[key]?.[sid]?.homeworkNoDecisions);
+    const before=evidence();
+    await updateClassRec(cid,lesson,sid,'homeworkQualityScore',calculateHomeworkQuality(before,2));
+    await toggleHomeworkVerify(cid,sid,date);
+    const after=evidence();
+    const persisted=window.__store.classRecords[key]?.[sid]?.homeworkQualityScore;
+    const rec=db.classRecords[key]?.[sid];
+    const ui=renderHomeworkQualityEditor(classById(cid),studentById(sid),lesson,rec,after);
+    await toggleHomeworkVerify(cid,sid,date);
+    const back=evidence(),backSaved=window.__store.classRecords[key]?.[sid]?.homeworkQualityScore;
+    return {before:before.base,after:after.base,stored:persisted?.total,adjustment:persisted?.adjustment,manual:ui.includes('제출 (수동 인정)'),back:back.base,backStored:backSaved?.total,photoFree:!db.submissions[sid+'_'+date]?.submittedAt};
+  });
+  check('수동 인증/취소: 5일 평균 즉시 반영, 확정된 실제 평가 유지, 저장 및 되돌림',manualScoreFlow.before===0&&manualScoreFlow.after===1.6&&manualScoreFlow.stored===3.6&&manualScoreFlow.adjustment===2&&manualScoreFlow.manual&&manualScoreFlow.back===0&&manualScoreFlow.backStored===2&&manualScoreFlow.photoFree,JSON.stringify(manualScoreFlow));
+  const unknownFlow=await page.evaluate(async()=>{
+    const sid='stu_old',aid='unknown-answer-test',id=answerSubmissionId(aid,sid);
+    const assignment={id:aid,title:'모름 테스트',studentIds:[sid],problems:[{no:1,type:'mc',answer:'2'},{no:2,type:'short',answer:'5'},{no:3,type:'constructed'}]};
+    db.assignments[aid]=assignment;
+    await fsdb.collection('assignments').doc(aid).set(assignment);
+    session={mode:'student',studentId:sid};
+    const root=document.getElementById('mainArea');root.innerHTML=renderOneStudentAnswerSheet(assignment,sid);
+    const cb=document.getElementById('unknown_'+aid+'_0');cb.click();
+    const guided=!cb.closest('[data-answer-row]').querySelector('[data-unknown-guide]').hidden&&document.getElementById('ans_'+aid+'_0').disabled;
+    document.getElementById('ans_'+aid+'_1').value='5';
+    rememberAnswerInput(document.getElementById('ans_'+aid+'_1'));
+    document.getElementById('unknown_'+aid+'_2').click();
+    const originalStore=window.storePhotoFile;
+    window.storePhotoFile=async()=>({storageKey:'fake/unknown.jpg'});
+    try{
+      for(const index of [0,2]){
+        const el=document.getElementById('unknown_'+aid+'_'+index).closest('[data-answer-row]').querySelector('[data-unknown-upload] input');
+        const dt=new DataTransfer();dt.items.add(new File(['photo'],'photo.jpg',{type:'image/jpeg'}));el.files=dt.files;
+        await uploadUnknownAnswerQuestion(el);
+      }
+    }finally{window.storePhotoFile=originalStore;}
+    const questions=[0,2].map(index=>window.__store.questions[answerUnknownQuestionId(aid,sid,index)]);
+    const questionSaved=questions.every(q=>q?.photos?.length===1&&q.status==='대기'&&q.assignmentId===aid);
+    await submitAnswerSheet(aid,sid);
+    const sub=db.answerSubmissions[id];
+    const before=sub?.autoResults?.map(r=>r.state).join(',');
+    const saved=window.__store.answerSubmissions[id]?.originalAnswers?.join(',');
+    const html=renderOneStudentAnswerSheet(assignment,sid);
+    session={mode:'director'};await gradeSubmissionWithKeys(aid,sid,assignment.problems);
+    const after=sub?.autoResults?.map(r=>r.state).join(',');
+    const director=renderDirectorAnswerReview(assignment,sid);
+    return {guided,before,saved,after,question:questionSaved&&html.includes('질문게시판 등록 완료'),director:director.includes('모름')};
+  });
+  check('학생 모름 선택·질문 안내·원본 답지 보존·원장 채점 후 별도 상태 유지',unknownFlow.guided&&unknownFlow.before==='unknown,grading,unknown'&&unknownFlow.saved==='모름,5,모름'&&unknownFlow.after==='unknown,correct,unknown'&&unknownFlow.question&&unknownFlow.director,JSON.stringify(unknownFlow));
+  const snapshots=await page.evaluate(async () => {
+    session={mode:'director'};
+    const student=db.students[0], date='2026-12-12', classId='cls_old';
+    student.warnings=[{date,reason:'직접 기록한 사유'}, {date,auto:true,reason:'자동 집계'}, {date:'2026-12-13',reason:'다음 날 경고'}];
+    const original=buildDailyReportText(student,date,{note:'기존 기록 <미확인>'},'mon-wed',classId);
+    const updated=buildDailyReportText(student,date,{note:'나중에 수정한 기록'},'mon-wed',classId);
+    const wrap=document.createElement('div');
+    wrap.innerHTML=renderDailyReportActions(student.id,date,classId,original,'복사하기',true);
+    const button=wrap.querySelector('[data-student]');
+    const nativeConfirm=window.confirm;
+    try{
+      window.confirm=()=>false;
+      await recordDailyReportSent(button);
+      const canceled=Object.values(window.__store.feedbacks||{}).length===0;
+      window.confirm=()=>true;
+      await recordDailyReportSent(button);
+      await recordDailyReportSent(button);
+      const {docs}=await fsdb.collection('feedbacks').get();
+      db.feedbacks=docs.map(d=>d.data());
+      const history=renderFbHistory();
+      return {original,canceled,rows:db.feedbacks.length,unchanged:db.feedbacks[0]?.reportText===original,
+        separate:!history.includes(updated),shown:history.includes('일일 · 발송 기록') && history.includes('&lt;미확인&gt;')};
+    }finally{window.confirm=nativeConfirm;}
+  });
+  check('리포트가 해당 날짜까지 수동 경고만 반영하고 자동·미래 경고를 제외',
+    snapshots.original.includes('누적 수동 경고: 1회 · 당일 사유 직접 기록한 사유') &&
+    !/3회 연속|자동 집계|다음 날 경고/.test(snapshots.original),JSON.stringify(snapshots));
+  check('발송 확인 취소, 동일 문구 중복 방지, 저장 이후 수업 수정에도 원본 문구 유지',
+    snapshots.canceled && snapshots.rows===1 && snapshots.unchanged && snapshots.separate && snapshots.shown,JSON.stringify(snapshots));
+
   check('페이지 오류 없음', errs.length === 0, errs.join('|'));
   await browser.close();
   const fail = results.filter((x) => !x).length;

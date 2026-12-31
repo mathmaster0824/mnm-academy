@@ -1,0 +1,71 @@
+name: Production Firebase preflight
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/mnm-firebase-production.yml
+      - scripts/firebase-production-preflight.mjs
+      - tests/firebase-production-preflight.test.mjs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mnm-firebase-production
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+      - run: node tests/firebase-production-preflight.test.mjs
+
+  inspect:
+    if: github.repository_id == '1344754964' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: mnm-firebase-production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+      - name: Validate dedicated production identity
+        env:
+          MNM_PROVIDER: ${{ vars.MNM_FIREBASE_WIF_PROVIDER }}
+          MNM_ACCOUNT: ${{ vars.MNM_FIREBASE_DEPLOY_SERVICE_ACCOUNT }}
+        run: |
+          node --input-type=module - <<'JS'
+          import assert from 'node:assert/strict';
+          assert.match(process.env.MNM_PROVIDER || '', /^projects\/\d+\/locations\/global\/workloadIdentityPools\/mnm-firebase-prod\/providers\/github$/);
+          assert.equal(process.env.MNM_ACCOUNT, 'mnm-firebase-deploy@math-master-6a888.iam.gserviceaccount.com');
+          JS
+      - name: Authenticate for production configuration checks
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          project_id: math-master-6a888
+          workload_identity_provider: ${{ vars.MNM_FIREBASE_WIF_PROVIDER }}
+          service_account: ${{ vars.MNM_FIREBASE_DEPLOY_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_lifetime: 600s
+          create_credentials_file: false
+      - name: Inspect Firestore and Functions without modifying production
+        env:
+          MNM_FIREBASE_PREFLIGHT_TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: node scripts/firebase-production-preflight.mjs

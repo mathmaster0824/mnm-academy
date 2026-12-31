@@ -104,8 +104,10 @@ function savedTrackLookup(cards){
     return Object.hasOwn(cards,id)?id:legacy.get(assignment(student.id,track.courseId,track.book));
   };
 }
-function generateTrackCards(targets){
-  return commitTracker(async (tracker,tx)=>{
+async function generateTrackCards(targets,outputKey=''){
+  const currentOutput=data().outputArchive;
+  const result=await commitTracker(async (tracker,tx)=>{
+    if(outputKey&&outputKey!==queueKey())throw new Error('원장 계정으로 다시 로그인해 주세요.');
     const cards={...tracker.cards},pending=[],selected=[];
     const findExisting=savedTrackLookup(cards);
     let created=0;
@@ -123,8 +125,20 @@ function generateTrackCards(targets){
       selected.push(id);
     }
     const records=[...new Set(selected)].map(id=>[id,cards[id]]);
-    return {changes:created?{cards}:null,result:{created,pending,selected,records}};
+    const outputArchive={...tracker.outputArchive};
+    let restored=false;
+    if(outputKey){
+      for(const [id] of records){
+        if(outputArchive[id]!==false)continue;
+        outputArchive[id]=restoredOutputPrefix+crypto.randomUUID();
+        restored=true;
+      }
+    }
+    const changes={...(created?{cards}:{}),...(restored?{outputArchive}:{})};
+    return {changes:Object.keys(changes).length?changes:null,result:{created,pending,selected,records,outputArchive}};
   });
+  if(outputKey)rememberOutputArchive(currentOutput,result.outputArchive,outputKey);
+  return result;
 }
 function currentTrackTargets(){
   return Object.keys(db.practiceProgress||{}).flatMap(id=>{
@@ -138,7 +152,14 @@ function preparedExistingTargets(){
   return currentTrackTargets().filter(target=>!findExisting(target)&&approvedTemplate(tracker,target.track.courseId,target.track.book));
 }
 // Older cards are visible by default. Only print-list membership is changed here.
+const restoredOutputPrefix='restored:';
 function outputVersion(tracker,id){return tracker.outputArchive?.[id]??'';}
+function queueMatchesOutput(entry,version){
+  // Pre-existing queue entries have no version. Keep them until their card is removed or restored.
+  return version!==false&&(entry.outputVersion===undefined
+    ? !String(version).startsWith(restoredOutputPrefix)
+    : entry.outputVersion===version);
+}
 function outputEntries(tracker=data()){
   return Object.entries(tracker.cards||{}).filter(([id])=>outputVersion(tracker,id)!==false);
 }
@@ -151,40 +172,47 @@ function outputSnapshot(records){
   const tracker=data();
   return records.map(([id,card])=>({id,version:outputVersion(tracker,id),label:queueLabel(card)}));
 }
-async function updateOutputArchive(entries,hide,key){
+function rememberOutputArchive(previous,archive,key){
+  if(key===queueKey()&&data().outputArchive===previous&&db.settings?.bookTrackerV1){
+    db.settings.bookTrackerV1.outputArchive=archive;
+  }
+}
+async function hideOutputEntries(entries,key){
   const current=data().outputArchive;
   if(!key||key!==queueKey())throw new Error('원장 계정으로 다시 로그인해 주세요.');
-  const {count,outputArchive}=await commitTracker(tracker=>{
+  const {removed,outputArchive}=await commitTracker(tracker=>{
     if(key!==queueKey())throw new Error('원장 계정으로 다시 로그인해 주세요.');
     const outputArchive={...tracker.outputArchive};
-    let count=0;
+    const removed=[];
     for(const {id,version} of entries){
-      if(!Object.hasOwn(tracker.cards||{},id))continue;
-      const saved=outputVersion(tracker,id);
-      if(hide?(saved===false||saved!==version):saved!==false)continue;
-      outputArchive[id]=hide?false:crypto.randomUUID();
-      count++;
+      if(!Object.hasOwn(tracker.cards||{},id)||version===false||outputVersion(tracker,id)!==version)continue;
+      outputArchive[id]=false;
+      removed.push({id,version});
     }
-    return {changes:count?{outputArchive}:null,result:{count,outputArchive}};
+    return {changes:removed.length?{outputArchive}:null,result:{removed,outputArchive}};
   });
-  if(key===queueKey()&&count&&data().outputArchive===current&&db.settings?.bookTrackerV1){
-    db.settings.bookTrackerV1.outputArchive=outputArchive;
+  rememberOutputArchive(current,outputArchive,key);
+  if(key===queueKey()){
+    const byId=new Map(removed.map(({id,version})=>[id,version]));
+    if(byId.size){
+      try{
+        await changeQueue(current=>{
+          const kept=current.filter(entry=>!byId.has(entry.id)||!queueMatchesOutput(entry,byId.get(entry.id)));
+          return {entries:kept,count:current.length-kept.length};
+        },key);
+      }catch(error){refreshQueueBar(error.message,true);}
+    }
+    for(const {id} of removed)state.selected.delete(id);
+    refreshOutputArchive('출력 보관함에서 '+removed.length+'건을 제거했습니다.');
+    refreshQueueBar();
   }
-  return count;
+  return removed.length;
 }
 function refreshOutputArchive(message,error=false){
-  state.outputNotice=message;
+  if(message!==undefined)state.outputNotice=message;
   const archive=document.getElementById('btOutputArchive');
   if(archive)archive.outerHTML=renderPrintQueue();
   if(error)showActionToast(message,{error:true});
-}
-async function hideOutputEntries(entries,key){
-  const count=await updateOutputArchive(entries,true,key);
-  if(key===queueKey()){
-    for(const {id} of entries)state.selected.delete(id);
-    refreshOutputArchive('출력 보관함에서 '+count+'건을 제거했습니다.');
-  }
-  return count;
 }
 function confirmOutputRemoval(records,title){
   if(!records.length)return refreshOutputArchive('삭제할 책갈피를 선택하세요.',true);
@@ -198,6 +226,9 @@ function renderPrintQueue(){
   const entries=outputEntries();
   const students=new Map(printQueueEntries({byStudent:false,entries}).flatMap(([,card])=>
     card.studentId?[[card.studentId,studentById(card.studentId)?.name||card.student||card.studentId]]:[]));
+  if(state.printStudent&&!students.has(state.printStudent))state.printStudent='';
+  const activeIds=new Set(entries.map(([id])=>id));
+  for(const id of state.selected)if(!activeIds.has(id))state.selected.delete(id);
   const rows=printQueueEntries({entries});
   const anySelected=rows.some(([id])=>state.selected.has(id));
   const controls='<div class="row" style="gap:8px;flex-wrap:wrap">'+
@@ -271,16 +302,24 @@ async function printTrackTargets(targets,popup,queue=false){
   const report=message=>queue?refreshQueueBar(message,true):printError(popup,message);
   if(!targets.length){report('인쇄할 교재가 없습니다.');return;}
   try{
-    const {records,pending}=await generateTrackCards(targets);
+    const {records,pending,outputArchive}=await generateTrackCards(targets,key);
     const warning=pending.length?'승인 소분이 없어 인쇄를 보류한 교재 '+pending.length+'건: '+
       [...new Set(pending.map(track=>track.book))].join(', '):'';
     if(!records.length){report(warning||'인쇄할 교재가 없습니다.');return;}
     if(queue){
       const added=await changeQueue(entries=>{
-        const ids=new Set(entries.map(entry=>entry.id));
-        const fresh=records.filter(([id])=>!ids.has(id));
-        return {entries:[...entries,...fresh.map(([id])=>({id,token:crypto.randomUUID()}))],count:fresh.length};
+        const tracker={outputArchive};
+        const versions=new Map(records.map(([id])=>[id,outputVersion(tracker,id)]));
+        const kept=entries.filter(entry=>{
+          if(versions.has(entry.id))return queueMatchesOutput(entry,versions.get(entry.id));
+          // A restored card cannot acquire a new unversioned queue entry.
+          return entry.outputVersion!==undefined||queueMatchesOutput(entry,outputVersion(tracker,entry.id));
+        });
+        const ids=new Set(kept.map(entry=>entry.id));
+        const fresh=records.filter(([id])=>!ids.has(id)).map(([id])=>({id,token:crypto.randomUUID(),outputVersion:versions.get(id)}));
+        return {entries:[...kept,...fresh],count:fresh.length};
       },key);
+      refreshOutputArchive();
       refreshQueueBar('인쇄 대기함에 담았습니다. '+added+'건 추가.'+
         (records.length>added?' 이미 담긴 항목 '+(records.length-added)+'건.':'')+(warning?' '+warning:''));
       if(added)showActionToast('인쇄 대기함에 담았습니다');
@@ -302,6 +341,9 @@ function readQueue(key){
     throw new Error('대기함 데이터를 읽을 수 없습니다.');
   // Keep the latest print token if older storage contains the same card twice.
   return [...new Map(entries.map(entry=>[entry.id,entry])).values()];
+}
+function activeQueue(key,tracker=data()){
+  return readQueue(key).filter(entry=>queueMatchesOutput(entry,outputVersion(tracker,entry.id)));
 }
 async function changeQueue(update,key=queueKey()){
   const write=()=>{
@@ -333,7 +375,7 @@ async function clearQueuedEntries(entries,key,printed=false){
 function confirmQueueRemoval(title,select){
   const key=queueKey();
   try{
-    const entries=readQueue(key).filter(select);
+    const entries=activeQueue(key).filter(select);
     if(!entries.length)return refreshQueueBar('삭제할 책갈피를 선택하세요.',true);
     openConfirm(title,'인쇄 대기함에서 '+entries.length+'건을 제거할까요?',async()=>{
       try{await clearQueuedEntries(entries,key);}
@@ -358,7 +400,7 @@ window.renderBookmarkQueueBar=function(){
   if(!key)return '';
   if(queueState.key!==key)Object.assign(queueState,{key,open:false,selected:new Set(),message:'',error:false});
   let entries;
-  try{entries=readQueue(key);}
+  try{entries=activeQueue(key);}
   catch(error){return '<section id="btPrintQueue" role="status">인쇄 대기함을 열 수 없습니다. '+esc(error.message)+'</section>';}
   const activeTokens=new Set(entries.map(({token})=>token));
   for(const token of queueState.selected)if(!activeTokens.has(token))queueState.selected.delete(token);
@@ -426,7 +468,7 @@ function syncQueueButtons(){
   const buttons=document.querySelectorAll('[data-bookmark-queue]');
   if(!buttons.length)return;
   let entries=new Map();
-  try{entries=new Map(readQueue(queueKey()).map(entry=>[entry.id,entry]));}
+  try{entries=new Map(activeQueue(queueKey()).map(entry=>[entry.id,entry]));}
   catch{/* Queue toolbar reports storage read errors. */}
   const findExisting=savedTrackLookup(data().cards||{});
   for(const button of buttons){
@@ -495,13 +537,17 @@ async useQueueButton(button,add){
   button.disabled=true;
   button.setAttribute('aria-busy','true');
   try{
-    const entries=new Map(readQueue(key).map(entry=>[entry.id,entry]));
-    const {queued,complete}=queueButtonStatus(button,savedTrackLookup(data().cards||{}),entries);
-    if(complete&&askedToRemove){
-      await clearQueuedEntries(queued,key);
-    }else if(complete){
-      refreshQueueBar('이미 대기함에 담긴 책갈피입니다.');
-    }else await add();
+    if(!key)throw new Error('원장 계정으로 다시 로그인해 주세요.');
+    if(!askedToRemove){await add();return;}
+    const currentOutput=data().outputArchive;
+    const snapshot=await fsdb.collection('meta').doc('settings').get({source:'server'});
+    if(key!==queueKey())throw new Error('원장 계정으로 다시 로그인해 주세요.');
+    const tracker=snapshot.data()?.bookTrackerV1||{};
+    rememberOutputArchive(currentOutput,tracker.outputArchive,key);
+    const entries=new Map(activeQueue(key,tracker).map(entry=>[entry.id,entry]));
+    const {queued,complete}=queueButtonStatus(button,savedTrackLookup(tracker.cards||{}),entries);
+    if(complete)await clearQueuedEntries(queued,key);
+    else await add();
   }catch(error){refreshQueueBar(error.message,true);}
   finally{
     button.disabled=false;
@@ -530,7 +576,7 @@ removeQueuedList(all){
 async printQueued(all){
   const key=queueKey();
   let entries;
-  try{entries=readQueue(key).filter(entry=>all||queueState.selected.has(entry.token));}
+  try{entries=activeQueue(key).filter(entry=>all||queueState.selected.has(entry.token));}
   catch(error){refreshQueueBar(error.message,true);return;}
   if(!entries.length){refreshQueueBar('인쇄할 책갈피를 선택하세요.',true);return;}
   const popup=openPrintWindow();
@@ -539,9 +585,12 @@ async printQueued(all){
     const snapshot=await fsdb.collection('meta').doc('settings').get({source:'server'});
     if(popup.closed)return;
     if(key!==queueKey())throw new Error('원장 계정으로 다시 로그인해 주세요.');
-    const cards=snapshot.data()?.bookTrackerV1?.cards||{};
-    const available=entries.filter(({id})=>Object.hasOwn(cards,id));
-    const missing=entries.length-available.length;
+    const tracker=snapshot.data()?.bookTrackerV1||{};
+    const cards=tracker.cards||{};
+    const active=entries.filter(entry=>queueMatchesOutput(entry,outputVersion(tracker,entry.id)));
+    const available=active.filter(({id})=>Object.hasOwn(cards,id));
+    const missing=active.length-available.length;
+    if(!active.length)throw new Error('출력 보관함에서 제거된 항목입니다. 다시 담아 주세요.');
     if(!available.length)throw new Error('저장된 책갈피를 찾을 수 없습니다. 대기함에 항목이 남아 있습니다.');
     const panel=addPrintConfirmation(popup.document,available.map(entry=>({...entry,label:queueLabel(cards[entry.id])})),
       '인쇄 대기함',confirmed=>clearQueuedEntries(confirmed,key,true));
@@ -644,9 +693,9 @@ async queue(){
   if(!target)return alert('이 교재가 배정된 학생을 선택하세요.');
   const key=queueKey();
   try{
-    const {selected,pending}=await generateTrackCards([target]);
+    if(!key)throw new Error('원장 계정으로 다시 로그인해 주세요.');
+    const {selected,pending}=await generateTrackCards([target],key);
     if(pending.length)return alert('이 과정의 승인 영역을 먼저 불러오세요.');
-    await updateOutputArchive(selected.map(id=>({id})),false,key);
     state.printClass='';
     state.printStudent=state.student;
     state.selected=new Set(selected);

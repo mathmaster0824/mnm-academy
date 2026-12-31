@@ -109,14 +109,19 @@ export async function deployPhotoWorker({account, token, operation, source, requ
   }
 
   async function smoke() {
-    const [body, jobs, original, photo] = await Promise.all([
+    const [body, jobs, original, photo, ...locked] = await Promise.all([
       health(workerVersion), publicGet('/pdf-imports'), publicGet(`/pdf-imports/${'0'.repeat(64)}/source`),
       publicGet('/photo?key=mnm%2Fdirector%2Fpdf-import%2Fdeployment-probe%2Fsource.pdf'),
+      ...['problem-bank%2Fproblem-crop%2Fprobe.png', 'problem-bank%2Fproblem-solution%2Fprobe.png', 'office%2Foffice-pdf%2Fprobe.pdf',
+        'director%2Fpdf-import%2Fprobe%2Fcrops%2F1.png'].map(key => publicGet('/photo?key=mnm%2F' + key)),
     ]);
     assert(body.textbookArchiveOnly === true && body.textbookSeparatedRolesSupported === true && body.textbookDeferredPageCount === true,
       'The production Worker does not advertise textbook archiving.');
     assert(jobs.status === 401 && original.status === 401 && photo.status === 400,
       'Unauthenticated access to the original PDF or PDF job list was not blocked.');
+    assert(locked.every(response => response.status === 401), 'Textbook, problem or answer images open without a login.');
+    // 유료 AI 차단은 별도 승인 사항이다. 이 배포로 켜지면 되돌린다.
+    assert(body.aiPolicy === 'UNSET' || oldHealth.aiPolicy === body.aiPolicy, 'This release changed the AI policy.');
   }
 
   async function waitFor(check) {

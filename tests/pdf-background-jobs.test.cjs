@@ -8,7 +8,7 @@ const source=fs.readFileSync(require('node:path').join(__dirname,'../worker/mnm-
 function runtime(bucket,run){
   const c=vm.createContext({crypto:webcrypto,Response,Request,Headers,URL,Blob,FormData,File,TextEncoder,TextDecoder,Uint8Array,DataView,CompressionStream,DecompressionStream,atob,btoa,fetch:async()=>new Response('{}')});
   vm.runInContext(source+';globalThis.api=pdfImportApi;globalThis.tick=pdfImportTick;globalThis.decode=pdfDecodePng;globalThis.crop=pdfCropPng;globalThis.chunk=pdfPngChunk;globalThis.join=pdfJoin;',c);
-  return {c,env:{PHOTOS:bucket,AI:{run:run||(async()=>({response:'{"segments":[]}'}))}}};
+  return {c,env:{PHOTOS:bucket,AI_POLICY:"APPROVED",AI_APPROVED_UNTIL:"2999-01-01",AI:{run:run||(async()=>({response:'{"segments":[]}'}))}}};
 }
 class Bucket{
   constructor(){this.data=new Map();this.seq=0;this.uploads=new Map();}
