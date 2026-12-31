@@ -1,11 +1,14 @@
 /* 알림톡 보고서 준비(원장 전용).
  * - 일일·월말 보고서 초안을 승인된 템플릿 변수에 맞춰 만들고, 교재 완료·비교 보고서 초안과 함께 확인·수정·승인한다.
  * - 저장: learningReports/{종류}__{학생ID}__{기준}. 보고서마다 문서가 하나라 두 번 만들어지지 않는다.
+ * - 종합 피드백도 기록에 있는 사실만으로 초안을 만든다. 기록이 없는 항목은 문장을 만들지 않는다.
+ * - '4종 점검'은 재원생 기록으로 결과를 미리 볼 뿐 아무것도 저장하지 않는다.
  * - 원장이 고친 칸은 다시 만들어도 그대로 두고, 승인한 보고서는 건드리지 않는다.
  * - 이 파일에는 발송 기능이 없다. 승인은 '보내도 되는 글'이라는 표시일 뿐이며 아무것도 나가지 않는다. */
 (function () {
   'use strict';
 
+  const Alimtalk = typeof module === 'object' && module.exports ? require('./alimtalk-templates') : MnmAlimtalk;
   const clean = value => String(value ?? '').trim();
   const bullets = lines => lines.length > 1 ? '\n' + lines.map(line => '  - ' + line).join('\n') : lines[0] || '';
   const day = date => Number(date.slice(5, 7)) + '/' + Number(date.slice(8, 10));
@@ -22,10 +25,31 @@
       숙제제출이행: parts.homework, 숙제완성도: parts.quality, 동영상숙제: parts.videos, 특이사항: parts.note, 누적경고: parts.warnings, 교재완료: parts.booksDone };
   }
 
+  /* 월말 종합 피드백 자동 초안. 출결·진도·채점·시험·숙제 기록에 있는 수와 이름만 문장으로 옮긴다.
+   * 태도·이해도·성향 같은 평가는 기록으로 확인할 수 없으므로 만들지 않는다. 판단과 격려는 원장이 덧붙인다. */
+  function monthlyFeedback({ month, data, records, lastStep, weak, fromMarks }) {
+    const lines = [], { attendance, homework: { totals } } = data;
+    const counts = [['출석', attendance.present], ['지각', attendance.late], ['결석', attendance.absent]].filter(([, count]) => count);
+    if (counts.length) lines.push(`${Number(month.slice(5))}월 수업 기록 ${attendance.lessons}회 중 ${counts.map(([label, count]) => `${label} ${count}회`).join(', ')}입니다.`);
+    const steps = [['개념학습', lastStep('concept')], ['유형학습', lastStep('practice')]].filter(([, row]) => row).map(([label, row]) => `${label} ‘${row.step}’`);
+    if (steps.length) lines.push(`마지막 진도 기록은 ${steps.join(', ')}입니다.`);
+    const pages = records.flatMap(({ rec }) => Object.values(rec.textbookProgress || {})), sum = key => pages.reduce((total, row) => total + (row?.[key] || 0), 0);
+    if (sum('firstCount') && pages.every(row => !row?.firstCount || Number.isInteger(row.firstCorrect))) lines.push(`교재 ${sum('firstCount')}문항을 새로 풀어 처음에 ${sum('firstCorrect')}문항을 맞혔습니다(${share(sum('firstCorrect'), sum('firstCount'))}).`);
+    if (sum('secondCount')) lines.push(`2회독 재풀이 ${sum('secondCount')}문항 중 ${sum('secondCorrect')}문항을 맞혔습니다.`);
+    const tests = data.scores.dailyTests;
+    if (tests.length) lines.push(`일일 TEST ${tests.length}회 평균은 ${Math.round(tests.reduce((total, row) => total + row.score, 0) / tests.length * 10) / 10}점${tests.length > 1 ? `이며, 첫 시험 ${tests[0].score}점, 마지막 시험 ${tests.at(-1).score}점입니다` : '입니다'}.`);
+    if (data.scores.kmm.length) lines.push(`KMM은 ${data.scores.kmm.map(row => row.score + '점').join(', ')}입니다.`);
+    if (totals.planned) lines.push(`숙제가 있던 ${totals.planned}일 중 ${totals.submitted}일 제출이 확인됐습니다.`);
+    const most = Alimtalk.mostOf([...weak]);
+    if (most) lines.push(fromMarks ? `처음 틀린 문항이 가장 많은 단원은 ${most.names}입니다(${most.each}${most.count}문항).` : `수업 기록에 가장 많이 적힌 오답 유형은 ${most.names}입니다(${most.each}${most.count}회).`);
+    return lines.join(' ');
+  }
+
   // data: mrBuildMonthlyReport 결과. records: 그 달 수업 기록. pages: 그 달에 저장된 교재 문항 기록.
   function monthlyValues({ name, month, data, records, pages, tracks, warnings }) {
     const inMonth = date => clean(date).startsWith(month);
-    const round = (key, label) => {
+    const lastStep = key => data.progress.filter(row => row.step && records.some(item => item.date === row.date && item.clsId === row.clsId && (item.rec.stepType === '유형') === (key === 'practice'))).at(-1);
+    const round = key => {
       const books = new Map();
       for (const { rec } of records) for (const row of Object.values(rec.textbookProgress || {})) {
         if (row?.round !== key || !row.firstCount) continue;
@@ -34,7 +58,7 @@
         if (Number.isInteger(row.firstCorrect)) { sum.graded += row.firstCount; sum.correct += row.firstCorrect; }
         books.set(row.book, sum);
       }
-      const last = data.progress.filter(row => row.step && records.some(item => item.date === row.date && item.clsId === row.clsId && (item.rec.stepType === '유형') === (key === 'practice'))).at(-1);
+      const last = lastStep(key);
       return bullets([last && `${last.step} (${day(last.date)})`, ...[...books].map(([book, sum]) => `${book} 새 풀이 ${sum.count}문항${sum.graded ? ` · 정답률 ${share(sum.correct, sum.graded)}` : ''}`)].filter(Boolean));
     };
     // 최초 오답이 많은 유형. 문항 기록이 없는 달에는 수업 기록에 적은 오답 유형을 쓴다.
@@ -44,8 +68,8 @@
       const unit = page.itemUnits?.[id] || page.units || '단원 미확인';
       weak.set(unit, (weak.get(unit) || 0) + 1);
     }
-    const items = weak.size ? '문항' : '회';
-    if (!weak.size) for (const { rec } of records) for (const type of rec.errorTypes || []) {
+    const fromMarks = weak.size > 0, items = fromMarks ? '문항' : '회';
+    if (!fromMarks) for (const { rec } of records) for (const type of rec.errorTypes || []) {
       const label = typeof type === 'string' ? type : clean(type?.type);
       if (label) weak.set(label, (weak.get(label) || 0) + 1);
     }
@@ -62,7 +86,7 @@
       숙제이행률: totals.planned ? `${share(totals.submitted, totals.planned)} (${totals.submitted}/${totals.planned}일)${totals.pending ? ` · 확인 대기 ${totals.pending}일` : ''}` : data.homework.submittedDays ? `제출 완료 ${data.homework.submittedDays}일` : '',
       숙제완성도: [scores.length && `10점 만점 평균 ${(scores.reduce((sum, score) => sum + score, 0) / scores.length).toFixed(1)}점`, levels.length && levels.map(key => `${key} ${quality[key]}회`).join(' · ')].filter(Boolean).join(' · '),
       동영상숙제: data.videoHomework ? `${data.videoHomework.completed}/${data.videoHomework.total} 완료` : '',
-      경고현황: warnings.length ? `이번 달 ${monthly.length}회 · 누적 ${warnings.length}회` : '', 종합피드백: '', 다음달학습방향: data.nextDirection.map(line => '· ' + line).join('\n') };
+      경고현황: warnings.length ? `이번 달 ${monthly.length}회 · 누적 ${warnings.length}회` : '', 종합피드백: monthlyFeedback({ month, data, records, lastStep, weak, fromMarks }), 다음달학습방향: data.nextDirection.map(line => '· ' + line).join('\n') };
   }
 
   // 새 기록을 초안에 반영한다. 원장이 고친 칸은 그대로 두고, 승인한 보고서와 달라진 것이 없는 보고서는 저장하지 않는다.
@@ -103,9 +127,9 @@
     }));
   }
 
-  async function buildMonthly(ctx) {
-    const { month } = ctx;
+  async function buildMonthly({ month }, onRaw) {
     const [raw, saved] = await Promise.all([mrFetchMonthData(month), fsdb.collection('textbookPageResults').where('updatedAt', '>=', month).get({ source: 'server' })]);
+    onRaw?.(raw);
     const pages = saved.docs.map(doc => doc.data());
     return (db.students || []).filter(student => student.status !== 'withdrawn').map(student => {
       const input = mrInputForStudent(student, month, raw);
@@ -159,7 +183,7 @@
     list.innerHTML = `<button type="button" class="btn sm outline" data-back>← 목록</button><h4>${h(row.studentName)} · ${NAMES[row.type]} (${STATUS[row.status] || h(row.status)})</h4>
       <form><fieldset ${approved ? 'disabled' : ''} style="border:0;padding:0;display:grid;gap:8px;">${names.map(name => {
         const long = /피드백|방향|영역|평가결과|회독|수업상세|특이사항/.test(name);
-        return `<label>${name}<br>${long ? `<textarea name="${name}" rows="${name === '종합피드백' ? 4 : 2}" style="width:100%;">${h(row.values[name] ?? '')}</textarea>` : `<input name="${name}" value="${h(row.values[name] ?? '')}" style="width:100%;">`}</label>`; }).join('')}
+        return `<label>${name}${name === '종합피드백' && row.auto?.[name] ? (row.values[name] === row.auto[name] ? ' <small>(기록으로 만든 자동 초안 · 확인해 주세요)</small>' : ' <small>(원장 수정)</small>') : ''}<br>${long ? `<textarea name="${name}" rows="${name === '종합피드백' ? 4 : 2}" style="width:100%;">${h(row.values[name] ?? '')}</textarea>` : `<input name="${name}" value="${h(row.values[name] ?? '')}" style="width:100%;">`}</label>`; }).join('')}
       <button class="btn outline">수정 내용 저장</button></fieldset></form><p data-check></p><pre data-preview style="white-space:pre-wrap;background:#faf8f2;padding:12px;border-radius:9px;font-family:inherit;"></pre>
       <button type="button" class="btn ${approved ? 'outline' : 'gold'}" data-approve>${approved ? '승인 취소하고 고치기' : '이 내용으로 승인'}</button> <small>승인해도 발송되지 않습니다.</small>`;
     const form = list.querySelector('form'), approve = list.querySelector('[data-approve]');
@@ -210,6 +234,40 @@
     finally { ctx.busy = button.disabled = false; }
   }
 
+  // 재원생의 실제 기록으로 4종을 만들어 보기만 한다. 저장도 발송도 하지 않는다.
+  async function check(ctx, button) {
+    if (ctx.busy || active !== ctx || !director()) return;
+    ctx.busy = button.disabled = true;
+    ctx.say('재원생 기록으로 만들어 보는 중… (저장하지 않습니다)');
+    try {
+      const students = (db.students || []).filter(student => student.status !== 'withdrawn');
+      let raw;
+      const [monthly, books, contacts] = await Promise.all([buildMonthly(ctx, value => { raw = value; }), textbookPageProgress.previewReports(students), fsdb.collection('parentContacts').get({ source: 'server' })]);
+      // 일일 리포트는 반마다 그 달의 마지막 수업일 하나로 확인한다.
+      const lessons = Object.entries(raw.recs).map(([classId, days]) => ({ classId, date: days.filter(row => students.some(student => row.data?.[student.id])).map(row => row.date).sort().at(-1) })).filter(row => row.date);
+      const daily = (await Promise.all(lessons.map(buildDaily))).flat();
+      if (active !== ctx) return;
+      const phones = Object.fromEntries(contacts.docs.map(doc => [doc.id, doc.data()]));
+      const made = [...[...daily, ...monthly].map(({ scope, auto }) => ({ type: scope.type, studentId: scope.studentId, name: scope.studentName, title: scope.type === 'daily' ? `${classById(scope.classId)?.name || ''} ${fmtDate(scope.period)}` : scope.period, values: auto })), ...books];
+      const summary = [`[보고서 4종 점검] ${ctx.month} · 재원생 ${students.length}명 · 받을 번호 확인 ${students.filter(student => parentContacts.recipients(student, phones[student.id]).length).length}명`];
+      const sections = Object.keys(NAMES).map(type => {
+        const rows = made.filter(row => row.type === type).map(row => ({ ...row, filled: row.values && Alimtalk.fill(type, row.values) }));
+        const ready = rows.filter(row => row.filled), flawed = ready.filter(row => row.filled.problems.length), waiting = rows.filter(row => row.reason);
+        const empty = Alimtalk.variablesOf(type).map(name => [name, ready.filter(row => !clean(row.values[name])).length]).filter(([, count]) => count);
+        const line = `${NAMES[type]}: 생성 ${ready.length}건 · 확인 필요 ${flawed.length}건${waiting.length ? ` · 완료 전 ${waiting.length}건` : ''}`;
+        const tally = list => Object.entries(list.reduce((sum, text) => ({ ...sum, [text]: (sum[text] || 0) + 1 }), {})).map(([text, count]) => `${text} ${count}건`).join(', ');
+        const problems = tally(flawed.flatMap(row => row.filled.problems).map(text => text.replace(/^\d+자로.*/, '1,000자 초과'))), reasons = tally(waiting.map(row => row.reason.replace(/\d+\/\d+쪽/, '진행 중').replace(/ \d+개/g, '')));
+        summary.push(line, ...[problems && '  확인: ' + problems, reasons && '  완료 전 이유: ' + reasons, empty.length && '  ‘해당 없음’으로 나오는 칸: ' + empty.map(([name, count]) => `${name} ${count}/${ready.length}`).join(', ')].filter(Boolean));
+        return `<details data-type="${type}"><summary><b>${h(line)}</b></summary>${empty.length ? `<p><small>기록이 없어 ‘해당 없음’으로 나오는 칸: ${h(empty.map(([name, count]) => `${name} ${count}건`).join(', '))}</small></p>` : ''}
+          ${ready.map(row => `<details><summary>${h(row.name)} · ${h(row.title)} · ${row.filled.length}자${row.filled.problems.length ? ' · ⚠ ' + h(row.filled.problems.join(' ')) : ''}</summary><pre style="white-space:pre-wrap;background:#faf8f2;padding:12px;border-radius:9px;font-family:inherit;">${h(row.filled.text)}</pre></details>`).join('')}
+          ${waiting.length ? `<ul>${waiting.map(row => `<li>${h(row.name)} · ${h(row.title)} — ${h(row.reason)}</li>`).join('')}</ul>` : ''}${rows.length ? '' : '<p>해당하는 기록이 없습니다.</p>'}</details>`;
+      });
+      ctx.dialog.querySelector('[data-list]').innerHTML = `<button type="button" class="btn sm outline" onclick="copyText(this)" data-text="${encodeURIComponent(summary.join('\n'))}">점검 결과 복사 (학생 이름 제외)</button>${sections.join('')}`;
+      ctx.say('점검을 마쳤습니다. 저장하거나 보낸 것은 없습니다.');
+    } catch (error) { if (active === ctx) ctx.say(problemErrorText(error)); }
+    finally { ctx.busy = button.disabled = false; }
+  }
+
   function open(type = 'daily', { date = todayISO(), classId = db.classes?.[0]?.id || '', month = mrPrevMonthOf(todayISO()) } = {}) {
     if (!director()) return;
     close();
@@ -220,18 +278,22 @@
     const choice = (value, label, selected) => `<option value="${h(value)}" ${value === selected ? 'selected' : ''}>${h(label)}</option>`;
     dialog.innerHTML = `<div class="row between"><h3 id="reportDeskTitle">알림톡 보고서 준비</h3><button type="button" class="btn sm outline" data-close>닫기</button></div>
       <p><small>초안을 만들고 확인·수정·승인하는 곳입니다. 발송 기능은 아직 꺼져 있습니다.</small></p>
-      <div class="row" style="gap:8px;flex-wrap:wrap;"><label>종류 <select name="type">${choice('daily', '일일 리포트', type)}${choice('monthly', '월말 성장 보고서', type)}${choice('book', '교재 완료·비교', type)}</select></label>
+      <div class="row" style="gap:8px;flex-wrap:wrap;"><label>종류 <select name="type">${choice('daily', '일일 리포트', type)}${choice('monthly', '월말 성장 보고서', type)}${choice('book', '교재 완료·비교', type)}${choice('check', '4종 점검 (저장 안 함)', type)}</select></label>
         <label data-for="daily">반 <select name="classId">${(db.classes || []).map(cls => choice(cls.id, cls.name, classId)).join('')}</select></label><label data-for="daily">날짜 <input type="date" name="date" value="${h(date)}"></label>
-        <label data-for="monthly">대상 월 <input type="month" name="month" value="${h(month)}"></label><button type="button" class="btn sm gold" data-make>초안 만들기 · 새 기록 반영</button></div>
+        <label data-for="monthly check">대상 월 <input type="month" name="month" value="${h(month)}"></label><button type="button" class="btn sm gold" data-make>초안 만들기 · 새 기록 반영</button><button type="button" class="btn sm gold" data-check-all>재원생 기록으로 점검</button></div>
       <p role="status"></p><div data-list></div>`;
     const ctx = active = { dialog, type, date, classId, month, rows: new Map(), contacts: {}, say: text => { dialog.querySelector('[role=status]').textContent = text; } };
     const refresh = () => {
-      dialog.querySelectorAll('[data-for]').forEach(label => { label.hidden = label.dataset.for !== ctx.type; });
-      dialog.querySelector('[data-make]').hidden = ctx.type === 'book';
+      dialog.querySelectorAll('[data-for]').forEach(label => { label.hidden = !label.dataset.for.split(' ').includes(ctx.type); });
+      dialog.querySelector('[data-make]').hidden = ['book', 'check'].includes(ctx.type);
+      dialog.querySelector('[data-check-all]').hidden = ctx.type !== 'check';
       ctx.say('');
-      show(ctx);
+      if (ctx.type !== 'check') return show(ctx);
+      ctx.turn = {};
+      dialog.querySelector('[data-list]').textContent = '이 달의 실제 기록으로 보고서 4종이 어떻게 나오는지 미리 봅니다. 저장하지 않습니다.';
     };
-    dialog.querySelectorAll('[name]').forEach(input => { input.onchange = () => { if (input.value) { ctx[input.name] = input.value; refresh(); } }; });
+    dialog.querySelectorAll('[name]').forEach(input => { input.onchange = () => { if (input.value && !ctx.busy) { ctx[input.name] = input.value; refresh(); } }; });
+    dialog.querySelector('[data-check-all]').onclick = event => check(ctx, event.currentTarget);
     dialog.querySelector('[data-make]').onclick = event => generate(ctx, event.currentTarget);
     dialog.querySelector('[data-close]').onclick = close;
     dialog.addEventListener('close', () => { if (active === ctx) close(); });

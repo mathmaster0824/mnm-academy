@@ -129,7 +129,7 @@ async function main() {
     assert.deepEqual([전체문항수, 최초오답수, 최초오답률, 해결문항수, 오답해결률, 재오답문항수, 재오답률, 보완영역], [4, 2, '50%', 1, '50%', 1, '50%', '· 닮음: 미해결 오답 1문항']);
     // 원장이 고친 초안은 채점이 바뀌어도 그대로이고, 보고서는 늘지 않는다.
     await click('보고서 초안 보기');
-    await dialog.getByText(/종합피드백 값이 없습니다/).waitFor();
+    assert.equal(await dialog.getByLabel('원장 종합 피드백').inputValue(), '전체 4문항 중 2문항을 처음에 맞혔습니다(50%). 처음 틀린 2문항을 2회독으로 다시 풀어 1문항을 해결했습니다. 다시 틀린 문항은 1개이며, 닮음 단원에 가장 많습니다(1문항).');
     await dialog.getByLabel('원장 종합 피드백').fill('꾸준히 잘했습니다.');
     await click('수정 내용 저장');
     await dialog.getByText('보고서를 저장했습니다.').waitFor();
@@ -143,10 +143,11 @@ async function main() {
     assert.equal((await reports()).length, 1);
     assert.deepEqual([report.status, report.values.종합피드백, report.values.재오답문항수], ['edited', '꾸준히 잘했습니다.', 1]);
     await click('보고서 초안 보기');
-    await click('숫자만 다시 계산');
+    await click('기록으로 다시 계산');
     await dialog.getByText('보고서를 저장했습니다.').waitFor();
     [report] = await reports();
     assert.deepEqual([report.values.종합피드백, report.values.재오답문항수, report.values.오답해결률], ['꾸준히 잘했습니다.', 0, '100%']);
+    assert.equal(report.values.보완영역, '');
     // 1회독 배정이 없는 2회독은 짐작해서 연결하지 않는다.
     await open('lost');
     await dialog.getByText('1회독 ‘일품’ 배정을 찾지 못해 오답을 연결할 수 없습니다.').waitFor();
@@ -160,6 +161,11 @@ async function main() {
     assert.equal(basic.length, 1);
     assert.deepEqual([basic[0].trackId, basic[0].values.최초정답률, basic[0].values.보완영역], ['drill', 75, '· 이등변삼각형: 최초 오답 1문항']);
     assert.equal(await dialog.getByRole('button', { name: /오답 다시 풀이/ }).count(), 0);
+    // 4종 점검: 교재 보고서를 실제 기록으로 미리 만들되 아무것도 저장하지 않는다.
+    const stored = JSON.stringify(await reports());
+    const seen = await page.evaluate(async id => { const saved = (await fsdb.doc('practiceProgress/' + id).get()).data(); db.practiceProgress[id] = saved; return textbookPageProgress.previewReports([{ id, name: '점검' }]); }, studentId);
+    assert.deepEqual(seen.map(row => [row.type, Boolean(row.values)]).sort(), [['bookCompare', true], ['bookDone', true]]);
+    assert.equal(JSON.stringify(await reports()), stored);
     const daily = (await admin.doc('classRecords/class-1_' + date).get()).data()[studentId];
     assert.equal(daily.note, '기존 기록');
     assert.equal(await problemDump(), before);

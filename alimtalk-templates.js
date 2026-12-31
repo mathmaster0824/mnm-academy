@@ -171,13 +171,30 @@
       재오답문항수: result.rewrong, 재오답률: rate(result.rewrong, result.wrong),
       단원별비교분석: result.units.map(unit => `· ${unit.name}: 오답 ${unit.wrong} → ${unit.rewrong + unit.pending}`).join('\n') };
   }
+  /* 종합 피드백 자동 초안. 채점 기록에 있는 수와 단원 이름만 문장으로 옮긴다.
+   * 태도·이해도·성향처럼 기록으로 확인할 수 없는 평가는 만들지 않는다. 판단은 원장이 덧붙인다. */
+  function mostOf(pairs) {
+    const known = pairs.filter(([name, count]) => count && name !== '단원 미확인'), top = Math.max(0, ...known.map(([, count]) => count));
+    const names = known.filter(([, count]) => count === top).map(([name]) => name);
+    return names.length && names.length <= 3 ? { names: names.join(', '), count: top, each: names.length > 1 ? '각 ' : '' } : null;
+  }
+  function bookFeedback(result, type) {
+    if (!result.total) return '';
+    const lines = [`전체 ${result.total}문항 중 ${result.correct}문항을 처음에 맞혔습니다(${rate(result.correct, result.total)}).`];
+    const most = mostOf(result.units.map(unit => [unit.name, type === 'bookCompare' ? unit.rewrong : unit.wrong]));
+    if (type === 'bookCompare') {
+      if (result.wrong) lines.push(`처음 틀린 ${result.wrong}문항을 2회독으로 다시 풀어 ${result.solved}문항을 해결했습니다.`);
+      if (result.rewrong) lines.push(`다시 틀린 문항은 ${result.rewrong}개${most ? `이며, ${most.names} 단원에 가장 많습니다(${most.each}${most.count}문항)` : '입니다'}.`);
+    } else if (most) lines.push(`처음 틀린 문항이 가장 많은 단원은 ${most.names}입니다(${most.each}${most.count}문항).`);
+    return lines.join(' ');
+  }
   // 완료 보고서를 만들 수 있는지. 채점하지 않은 문항이나 다시 풀지 않은 오답이 남으면 이유를 돌려준다.
   function bookBlockers(result, type) {
     return [!result.total && '채점 문항이 없습니다.', result.unmarked && `채점하지 않은 문항 ${result.unmarked}개`,
       type === 'bookCompare' && result.pending && `다시 풀지 않은 오답 ${result.pending}개`].filter(Boolean);
   }
 
-  const api = { TEMPLATES, NONE, LIMIT, variablesOf, fill, rate, SECOND_ROUND, secondRound, bookResult, bookValues, bookBlockers };
+  const api = { TEMPLATES, NONE, LIMIT, variablesOf, fill, rate, SECOND_ROUND, secondRound, bookResult, bookValues, bookFeedback, mostOf, bookBlockers };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.MnmAlimtalk = api;
 })(typeof window === 'undefined' ? globalThis : window);

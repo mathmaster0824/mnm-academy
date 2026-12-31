@@ -29,7 +29,19 @@ test('monthly report uses only that month', () => {
   assert.equal(values.유형회독진도, '\n  - 도형 (12/1)\n  - 책 새 풀이 20문항 · 정답률 75%');
   assert.deepEqual([values.개념회독진도, values.완료교재, values.주요오답유형, values.학습신호등], ['책 새 풀이 4문항', '책', '1단원 1문항, 닮음 1문항', '🟡 주의']);
   assert.deepEqual([values.숙제이행률, values.숙제완성도, values.경고현황, values.보고연월], ['75% (3/4일) · 확인 대기 1일', '10점 만점 평균 8.5점', '이번 달 1회 · 누적 2회', '2026년 12월']);
+  assert.equal(values.종합피드백, '12월 수업 기록 1회 중 출석 1회입니다. 마지막 진도 기록은 유형학습 ‘도형’입니다. 일일 TEST 2회 평균은 79.7점이며, 첫 시험 79.4점, 마지막 시험 80점입니다. 숙제가 있던 4일 중 3일 제출이 확인됐습니다. 처음 틀린 문항이 가장 많은 단원은 1단원, 닮음입니다(각 1문항).');
+  assert.deepEqual(A.fill('monthly', values).problems, []);
+});
+test('automatic feedback says nothing that is not in the records', () => {
+  const empty = { attendance: { lessons: 0, present: 0, late: 0, absent: 0 }, progress: [], homework: { totals: { planned: 0, submitted: 0 } }, completeness: { 상: 0, 중: 0, 하: 0 }, scores: { dailyTests: [], kmm: [] }, nextDirection: [] };
+  const values = monthlyValues({ name: '가', month: '2026-12', data: empty, records: [], pages: [], tracks: [], warnings: [] });
+  assert.equal(values.종합피드백, '');
   assert.match(A.fill('monthly', values).problems[0], /종합피드백/);
+  // 정답 수가 없는 예전 기록이 섞이면 정답률을 추정하지 않는다.
+  const rec = { textbookProgress: { a: { round: 'practice', book: '책', firstCount: 5, firstCorrect: 5 }, b: { round: 'practice', book: '책', firstCount: 5 } } };
+  assert.equal(monthlyValues({ name: '가', month: '2026-12', data: empty, records: [{ clsId: 'c', date: '2026-12-01', rec }], pages: [], tracks: [], warnings: [] }).종합피드백, '');
+  const perfect = A.bookResult([{ units: '1단원', identity: [{ id: 'a' }], marks: { a: { firstMark: 'O' } } }]);
+  assert.equal(A.bookFeedback(perfect, 'bookCompare'), '전체 1문항 중 1문항을 처음에 맞혔습니다(100%).');
 });
 test('regeneration keeps typed text and never touches an approved report', () => {
   const first = mergeReport(null, { type: 'daily' }, { a: '1', b: '1' }, 't1');

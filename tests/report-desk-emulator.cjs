@@ -95,7 +95,7 @@ async function main() {
     await click('승인 취소하고 고치기');
     await status('승인을 취소했습니다.');
     assert.equal((await report(first)).approvedText, '');
-    // 월말: 종합 피드백을 쓰기 전에는 승인할 수 없다.
+    // 월말: 종합 피드백은 기록으로 만든 초안이 들어 있고, 비우면 승인할 수 없다.
     await dialog.getByLabel('종류').selectOption('monthly');
     await dialog.getByLabel('대상 월').fill('2026-12');
     await dialog.getByText('아직 만든 보고서가 없습니다.').waitFor();
@@ -104,10 +104,23 @@ async function main() {
     assert.deepEqual([(await report('monthly__a__2026-12')).values.일일테스트현황, (await report('monthly__a__2026-12')).values.유형회독진도], ['1회 · 평균 85점', '책 새 풀이 4문항 · 정답률 75%']);
     await click('가학생 보고서 열기');
     const approve = dialog.getByRole('button', { name: '이 내용으로 승인' });
+    assert.match(await dialog.getByLabel('종합피드백').inputValue(), /^12월 수업 기록 1회 중 출석 1회입니다\..*일일 TEST 1회 평균은 85점입니다\./);
+    await dialog.getByLabel('종합피드백').fill('');
     assert.equal(await approve.isDisabled(), true);
     await dialog.getByLabel('종합피드백').fill('꾸준히 성장했습니다.');
     assert.equal(await approve.isDisabled(), false);
     if (process.env.MNM_SHOT) await page.screenshot({ path: process.env.MNM_SHOT.replace('.png', '2.png') });
+    const before = JSON.stringify((await admin.collection('learningReports').get()).docs.map(doc => doc.data()));
+    await dialog.getByLabel('종류').selectOption('check');
+    await click('재원생 기록으로 점검');
+    await status('점검을 마쳤습니다. 저장하거나 보낸 것은 없습니다.');
+    await dialog.getByText('일일 리포트: 생성 2건 · 확인 필요 0건').click();
+    await dialog.getByText('월말 성장 보고서: 생성 2건 · 확인 필요 0건').waitFor();
+    if (process.env.MNM_SHOT) await page.screenshot({ path: process.env.MNM_SHOT.replace('.png', '3.png') });
+    const copied = decodeURIComponent(await dialog.getByRole('button', { name: /점검 결과 복사/ }).getAttribute('data-text'));
+    assert.match(copied, /재원생 2명 · 받을 번호 확인 1명/);
+    assert.doesNotMatch(copied, /가학생|나학생|0100000/);
+    assert.equal(JSON.stringify((await admin.collection('learningReports').get()).docs.map(doc => doc.data())), before);
     assert.equal((await admin.collection('learningReports').get()).size, 4);
     const learner = env.authenticatedContext('learner', { firebase: { sign_in_provider: 'anonymous' } }).firestore();
     await assertSucceeds(learner.doc('students/a').get());

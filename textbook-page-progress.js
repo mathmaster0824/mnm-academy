@@ -213,7 +213,7 @@
     const type = MnmAlimtalk.secondRound(levelOf(track.courseId), track.book).eligible ? 'bookCompare' : 'bookDone';
     const result = MnmAlimtalk.bookResult(inside);
     const complete = progress.total > 0 && progress.complete === progress.total;
-    return { type, rows, result, complete, ready: complete && !MnmAlimtalk.bookBlockers(result, type).length };
+    return { type, rows, inside, progress, result, complete, ready: complete && !MnmAlimtalk.bookBlockers(result, type).length };
   }
 
   let active;
@@ -555,6 +555,32 @@
     } catch (error) { if (active === ctx) say(dialog, problemErrorText(error)); }
   }
 
+  const bookDraft = state => ({ ...MnmAlimtalk.bookValues(state.result, state.type), 종합피드백: MnmAlimtalk.bookFeedback(state.result, state.type) });
+  const writtenPart = ({ 보완영역, 종합피드백 }) => ({ 보완영역, 종합피드백 });
+
+  // 재원생의 실제 채점 기록으로 교재 보고서가 어떻게 나오는지 미리 본다. 읽기만 하고 아무것도 저장하지 않는다.
+  async function previewReports(students) {
+    const [shelf, saved] = await Promise.all(['textbooks', 'textbookPageResults'].map(name => fsdb.collection(name).get({ source: 'server' })));
+    const books = new Map(shelf.docs.map(doc => [doc.id, doc.data()])), groups = new Map();
+    for (const doc of saved.docs) {
+      const row = doc.data(), key = [row.studentId, row.trackId, row.textbookId, row.round].join('__');
+      if (!groups.has(key)) groups.set(key, new Map());
+      groups.get(key).set(doc.id, row);
+    }
+    return [...groups.values()].map(records => {
+      const [{ studentId, trackId, textbookId, round }] = records.values();
+      const student = students.find(row => row.id === studentId);
+      if (!student) return null;
+      const track = db.practiceProgress[studentId]?.tracks?.find(row => row.id === trackId), book = books.get(textbookId);
+      const base = { studentId, name: student.name, title: `${book ? editionName(book) : '교재 정보 없음'} · ${rounds[round] || round}` };
+      if (!track || !book) return { ...base, type: 'bookDone', reason: track ? '교재 정보가 삭제됨' : '교재 배정이 삭제됨' };
+      const state = bookState(track, book, round, textbookId, records), { progress } = state;
+      if (!state.ready) return { ...base, type: state.type, reason: !progress.total ? '학습 범위를 저장하지 않음' : !state.complete ? `1회독 채점 ${progress.complete}/${progress.total}쪽` : MnmAlimtalk.bookBlockers(state.result, state.type).join(', ') };
+      const dates = state.inside.flatMap(row => [row.reviewedDate, ...Object.values(row.marks || {}).flatMap(mark => [mark.firstDate, ...(mark.retries || []).filter(item => item.pass === 2).map(item => item.date)])]).filter(Boolean).sort();
+      return { ...base, type: state.type, values: { 학생명: student.name, 교재명: editionName(book), 완료일: dates.at(-1) || '', ...bookDraft(state) } };
+    }).filter(Boolean);
+  }
+
   // 완료 조건이 되면 보고서 초안을 한 번만 만든다. 이미 있으면 건드리지 않는다. 발송은 하지 않는다.
   async function ensureReport(ctx, textbookId, round) {
     const book = ctx.books.get(textbookId);
@@ -570,7 +596,7 @@
       const current = await tx.get(ref);
       if (current.exists) return { data: current.data(), created: false };
       const data = { ...scope, type: state.type, status: 'draft', revision: 1, createdAt: now, updatedAt: now, studentName: student?.name || '',
-        values: { 학생명: student?.name || '', 교재명: editionName(book), 완료일: ctx.date, 종합피드백: '', ...MnmAlimtalk.bookValues(state.result, state.type) } };
+        values: { 학생명: student?.name || '', 교재명: editionName(book), 완료일: ctx.date, ...bookDraft(state) }, auto: writtenPart(bookDraft(state)) };
       tx.set(ref, data);
       return { data, created: true };
     });
@@ -581,15 +607,16 @@
   function showReport(ctx, content, id) {
     const report = ctx.reports.get(id);
     const book = ctx.books.get(report.textbookId);
-    const numbers = MnmAlimtalk.bookValues(bookState(ctx.track, book, report.round, report.textbookId, ctx.records).result, report.type);
-    delete numbers.보완영역;
-    const changed = Object.entries(numbers).some(([key, value]) => String(value) !== String(report.values[key] ?? ''));
+    const { result } = bookState(ctx.track, book, report.round, report.textbookId, ctx.records);
+    const { 보완영역, ...numbers } = MnmAlimtalk.bookValues(result, report.type);
+    const auto = { 보완영역, 종합피드백: MnmAlimtalk.bookFeedback(result, report.type) };
+    const changed = !report.values.종합피드백 || Object.entries(numbers).some(([key, value]) => String(value) !== String(report.values[key] ?? ''));
     content.innerHTML = `<h4>${report.type === 'bookCompare' ? '교재 완료 비교 보고서' : '교재 완료 보고서'} 초안</h4>
-      ${changed ? '<p>초안을 만든 뒤 채점 기록이 바뀌었습니다. <button type="button" class="btn sm outline" data-recount>숫자만 다시 계산</button></p>' : ''}
+      ${changed ? '<p>채점 기록이 바뀌었거나 종합 피드백이 비어 있습니다. <button type="button" class="btn sm outline" data-recount>기록으로 다시 계산</button> <small>직접 고친 글은 그대로 둡니다.</small></p>' : ''}
       <form><fieldset><label>보완 학습 영역<textarea name="보완영역" rows="4" style="width:100%;">${h(report.values.보완영역)}</textarea></label>
       <label>원장 종합 피드백<textarea name="종합피드백" rows="5" style="width:100%;">${h(report.values.종합피드백)}</textarea></label>
       <button class="btn gold">수정 내용 저장</button></fieldset></form>
-      <p data-check></p><pre style="white-space:pre-wrap;background:#faf8f2;padding:12px;border-radius:9px;" data-preview></pre><p><small>알림톡 발송은 템플릿 승인과 시험이 끝난 뒤에 열립니다. 지금은 확인과 수정만 할 수 있습니다.</small></p>`;
+      <p data-check></p><pre style="white-space:pre-wrap;background:#faf8f2;padding:12px;border-radius:9px;" data-preview></pre><p><small>종합 피드백은 채점 기록으로 만든 초안입니다. 확인하고 고쳐 주세요. 승인은 ‘알림톡 보고서 준비’에서 하며, 발송 기능은 꺼져 있습니다.</small></p>`;
     const form = content.querySelector('form'), fields = form.querySelector('fieldset');
     const typed = () => ({ 보완영역: form.elements.보완영역.value, 종합피드백: form.elements.종합피드백.value });
     const preview = () => {
@@ -597,7 +624,7 @@
       content.querySelector('[data-preview]').textContent = filled.text;
       content.querySelector('[data-check]').textContent = `${filled.length}/${MnmAlimtalk.LIMIT}자${filled.problems.length ? ' · 확인 필요: ' + filled.problems.join(' ') : ''}`;
     };
-    const store = async patch => {
+    const store = async (patch, auto) => {
       if (fields.disabled || active !== ctx || session?.mode !== 'director') return;
       fields.disabled = true;
       try {
@@ -605,7 +632,7 @@
         const next = await fsdb.runTransaction(async tx => {
           const current = (await tx.get(ref)).data();
           if (current?.revision !== report.revision) throw Error('다른 화면에서 보고서를 수정했습니다. 다시 열어 주세요.');
-          const data = { ...current, status: 'edited', values: { ...current.values, ...patch }, revision: current.revision + 1, updatedAt: new Date().toISOString() };
+          const data = { ...current, ...(auto && { auto }), status: 'edited', approvedText: '', approvedAt: '', values: { ...current.values, ...patch }, revision: current.revision + 1, updatedAt: new Date().toISOString() };
           tx.set(ref, data);
           return data;
         });
@@ -617,7 +644,12 @@
     form.oninput = preview;
     form.onsubmit = event => { event.preventDefault(); store(typed()); };
     const recount = content.querySelector('[data-recount]');
-    if (recount) recount.onclick = () => store({ ...typed(), ...numbers });
+    if (recount) recount.onclick = () => {
+      // 자동 초안 그대로인 칸(또는 빈 피드백)만 새로 쓰고, 원장이 고친 글은 건드리지 않는다.
+      const text = typed(), before = { 종합피드백: '', ...report.auto };
+      for (const key of Object.keys(auto)) if (text[key] === before[key] || (key === '종합피드백' && !text[key].trim())) text[key] = auto[key];
+      store({ ...numbers, ...text }, auto);
+    };
     preview();
   }
 
@@ -835,5 +867,5 @@
     };
   }
 
-  window.textbookPageProgress = { open, close, dailyLines, watchBinding };
+  window.textbookPageProgress = { open, close, dailyLines, watchBinding, previewReports };
 })();
