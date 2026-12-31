@@ -446,13 +446,21 @@ export default {
         const key = safeKey(url.searchParams.get("key") || "");
         if (!key || privatePdfOriginalKey(key)) return json({ ok: false, error: "key is required" }, 400, corsHeaders);
 
+        // 교재 문항·풀이·정답·원본은 원장 로그인으로만 열린다. 있는지 없는지도 알려 주지 않는다.
+        const locked = privateBankKey(key);
+        if (locked) {
+          const auth = await authorize(request, env);
+          if (!auth) return unauthorized();
+          if (auth.role !== "director") return forbidden();
+        }
+
         const object = await env.PHOTOS.get(key);
         if (!object) return json({ ok: false, error: "Photo not found" }, 404, corsHeaders);
 
         const headers = new Headers(corsHeaders);
         object.writeHttpMetadata(headers);
         headers.set("etag", object.httpEtag);
-        headers.set("cache-control", "private, max-age=3600");
+        headers.set("cache-control", locked ? "private, no-store" : "private, max-age=3600");
 
         return new Response(object.body, { headers });
       } catch (err) {
@@ -613,6 +621,10 @@ const PDF_JOB_ROOT = '_pdf-import/jobs/';
 const PDF_TICK_KEY = '_pdf-import/scheduler.json';
 const PDF_LOCK_KEY = '_pdf-import/lease.json';
 const pdfJsonOptions = {httpMetadata:{contentType:'application/json'}};
+// 문제은행(problem-bank)과 AI 사무실 원본(office) 보관함
+function privateBankKey(key){
+  return /^mnm\/(problem-bank|office)\//.test(key);
+}
 function privatePdfOriginalKey(key){
   return key.startsWith("_pdf-import/") || /^mnm\/director\/pdf-import\/[^/]+\/source\.pdf$/.test(key);
 }

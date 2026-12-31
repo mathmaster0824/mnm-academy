@@ -59,7 +59,7 @@ function problemAuditText(r){
 }
 async function problemAuditImages(sources,onStep){
   const urls=sources.map(absolutePhotoUrl).filter(Boolean);let next=0,failed=0,done=0;
-  const open=u=>new Promise(ok=>{const i=new Image(),t=setTimeout(()=>ok(false),20000);i.onload=()=>{clearTimeout(t);ok(i.naturalWidth>0);};i.onerror=()=>{clearTimeout(t);ok(false);};i.src=u;});
+  const open=u=>new Promise(ok=>{const i=new Image(),t=setTimeout(()=>ok(false),20000);i.onload=()=>{clearTimeout(t);ok(i.naturalWidth>0);};i.onerror=()=>{clearTimeout(t);ok(false);};MnmPrivatePhotos.load(u).then(src=>{i.src=src;},()=>{clearTimeout(t);ok(false);});});
   await Promise.all(Array.from({length:6},async()=>{while(next<urls.length){if(!await open(urls[next++]))failed++;onStep(++done,urls.length);}}));
   return {imageChecked:urls.length,imageFailed:failed};
 }

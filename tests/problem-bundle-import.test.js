@@ -10,7 +10,7 @@ const real=process.argv[2]?JSON.parse(fs.readFileSync(process.argv[2],'utf8')):n
 let bad=0;const check=(n,ok,d)=>{if(!ok)bad++;console.log(`BUNDLE ${ok?'✔':'✖'} ${n}${ok?'':'  ← '+JSON.stringify(d)}`);};
 (async()=>{
   const browser=await chromium.launch({args:['--no-sandbox'],...(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{})});
-  const page=await browser.newPage({viewport:{width:900,height:1100}});const errs=[],dialogs=[];let uploads=0,deletes=0,failAt=0;
+  const page=await browser.newPage({viewport:{width:900,height:1100}});const errs=[],dialogs=[];let uploads=0,deletes=0,failAt=0,locked=true;
   page.on('pageerror',e=>errs.push(e.message));page.on('dialog',d=>{dialogs.push(d.message());d.accept();});
   await page.route(/^https?:/,async r=>{
     const u=r.request().url(),headers={'access-control-allow-origin':'*','access-control-allow-headers':'*','access-control-allow-methods':'*'};
@@ -20,6 +20,7 @@ let bad=0;const check=(n,ok,d)=>{if(!ok)bad++;console.log(`BUNDLE ${ok?'✔':'�
     if(r.request().method()==='DELETE'){deletes++;return r.fulfill({status:200,headers,body:'{}'});}
     if(new URL(u).pathname==='/upload'){uploads++;if(uploads===failAt)return r.fulfill({status:500,headers,contentType:'application/json',body:'{"error":"가짜 오류"}'});
       return r.fulfill({status:201,headers,contentType:'application/json',body:JSON.stringify({ok:true,key:'mnm/problem-bank/t'+uploads+'.png'})});}
+    if(/lock-check/.test(u)&&locked)return r.fulfill({status:401,headers,body:'{}'});
     return r.fulfill({status:200,headers,contentType:'image/png',body:Buffer.from(PNG.split(',')[1],'base64')});
   });
   await page.goto('file://'+path.join(__dirname,'..','index.html'));await page.waitForTimeout(500);
@@ -31,7 +32,9 @@ let bad=0;const check=(n,ok,d)=>{if(!ok)bad++;console.log(`BUNDLE ${ok?'✔':'�
   await wrong('다른 파일은 거부','{}');await wrong('깨진 파일은 거부','{');
   await wrong('정답 없는 문항은 거부',{...sample,problems:[row(1,'mc','',true)]});await wrong('중복 ID는 거부',{...sample,problems:[row(1,'mc','1',true),row(1,'mc','1',true)]});
   await wrong('이미지 아닌 주소는 거부',{...sample,problems:[{...row(1,'mc','1',true),image:'javascript:1'}]});
+  await wrong('일부만 등록하는 교재 묶음은 AI 사무실로 안내',{...sample,book:{...sample.book,totalProblems:9,pageTotals:{1:9}}});
   await pick(sample);const store=()=>page.evaluate(()=>window.__store);const go=()=>page.evaluate(()=>startProblemBundleImport());
+  locked=false;await go();check('그림 보호가 꺼져 있으면 한 장도 올리지 않음',uploads===0&&!Object.keys((await store()).problems||{}).length&&/보호/.test(await page.evaluate(()=>problemBundle.message)));locked=true;
   failAt=uploads+4;await go();let s=await store();
   check('첫 회차만 선택되어 등록, 이미지 실패 1건은 저장 안 함',Object.keys(s.problems||{}).length===2&&Object.keys(s.problemKeys||{}).length===2,Object.keys(s.problems||{}));
   check('실패한 문항의 올린 이미지는 정리',deletes===1,deletes);

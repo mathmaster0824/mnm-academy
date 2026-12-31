@@ -12,6 +12,7 @@ const user={uid:'bcCt2VfFy2dyS786zXGpH0fuHIi2',email:'director@test',getIdToken:
   await page.route(/^https:/,async r=>{const q=r.request(),u=new URL(q.url());if(/gstatic/.test(u.host)&&/firebase/.test(u.pathname))return r.fulfill({contentType:'text/javascript',body:/app-compat/.test(u.pathname)?FB:''});if(/cdnjs/.test(u.host))return r.fulfill({contentType:'text/javascript',headers:cors,body:'export const GlobalWorkerOptions={},OPS={};'});
     if(!/mnm-photo-api/.test(u.host))return r.abort();if(q.method()==='OPTIONS')return r.fulfill({status:204,headers:cors});paths.add(q.method()+' '+u.pathname);
     if(u.pathname==='/upload'){const k='k'+imgs.size,body=1;imgs.set(k,1);return r.fulfill({status:201,headers:cors,contentType:'application/json',body:JSON.stringify({ok:true,key:k})})}
+    if(!/Bearer /.test(q.headers().authorization||''))return r.fulfill({status:401,headers:cors,body:'{}'});
     return imgs.has(u.searchParams.get('key'))?r.fulfill({headers:cors,contentType:'image/png',body:Buffer.alloc(300,1)}):r.fulfill({status:404,headers:cors,body:''})});
   const small={format:'mnm-problem-bundle',version:1,book:{id:'BK',title:'가상 묶음',grade:'중2',semester:'2학기',curriculumId:'M2-2'},problems:Array.from({length:30},(_,i)=>({id:'BK-'+(100+i),no:i+1,group:'1단원',majorUnit:'도형',middleUnit:'닮음',type:'mc',answer:'3',autoGrade:true,image:'data:image/png;base64,'+PNG}))};
   const files=dir?fs.readdirSync(dir).filter(f=>f.endsWith('.json')).sort().map(f=>({name:f,mimeType:'application/json',buffer:fs.readFileSync(path.join(dir,f))})):[{name:'a.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(small))}];
@@ -23,7 +24,7 @@ const user={uid:'bcCt2VfFy2dyS786zXGpH0fuHIi2',email:'director@test',getIdToken:
   assert.deepEqual(db.problems.old,{problemText:'직접 올린 문항',imageUrl:'x',sourceName:'예전 교재',status:'active'});assert.deepEqual(db.problemKeys.old,{answer:'7'});
   for(const p of all){const q=db.problems[p.id],k=db.problemKeys[p.id];assert.equal(k.answer,p.answer.trim());assert.equal(k.autoGradeAllowed,p.autoGrade===true);assert.ok(!['answer','acceptedAnswers','explanation','solution'].some(f=>f in q))}
   assert.deepEqual([...paths].sort(),['GET /photo','POST /upload'],'AI 주소를 부르지 않음');assert.deepEqual(errs,[]);
-  const ex=all.filter(p=>p.id==='TW22-04-F096'),auto=all.filter(p=>p.autoGrade).length;assert.deepEqual(db.officeReports.stats.stats.all,{registered:all.length+1,usable:all.length+1-ex.length,gradable:auto+1-ex.filter(p=>p.autoGrade).length,typed:all.filter(p=>TM.linked.includes(p.id)).length});
+  const ex=all.filter(p=>p.id==='TW22-04-F096'),auto=all.filter(p=>p.autoGrade).length;assert.deepEqual(db.officeReports.stats.stats.all,{registered:all.length+1,usable:all.length+1-ex.length,gradable:auto+1-ex.filter(p=>p.autoGrade).length,typed:all.filter(p=>TM.linked.includes(p.id)).length,untyped:all.length+1-all.filter(p=>TM.linked.includes(p.id)).length});
   console.log('PASS 화면 등록',all.length,'문항 · 채점 가능',auto,'· 그림',imgs.size,'·',Math.round((Date.now()-t)/1000)+'초');
-  await page.waitForFunction(()=>/유형 분류 완료/.test(document.body.innerText));if(process.env.SHOT)await page.screenshot({path:process.env.SHOT});await b.close();srv.close();
+  await page.waitForFunction(()=>/표준 유형 미분류/.test(document.body.innerText));if(process.env.SHOT)await page.screenshot({path:process.env.SHOT});await b.close();srv.close();
 })().catch(e=>{console.error(e);process.exit(1)});

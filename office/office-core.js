@@ -191,21 +191,21 @@
       if(!file){await this._patch(id,{state:'error',phase:'묶음 파일 필요',lease:null,message:'같은 묶음 파일을 다시 선택하면 남은 문항만 이어서 등록합니다.'});return {id,state:'error',error:'묶음 파일을 다시 선택해 주세요'}}
       try{
         const b=D.parseBundle(file.data||file);
-        await this._patch(id,{state:'registering',phase:'시험 등록',title:b.book.title,progress:{done:0,total:b.problems.length}});
+        await this._patch(id,{state:'registering',phase:'시험 등록',title:b.book.title,progress:{done:0,total:b.problems.length||b.holds.length}});
         const beat=async()=>{await this.heartbeat(id)};
         let shown=0;
         const r=await D.registerBundle({db:this.db,storage:this.storage,now:this.now,entries:(c,p)=>this._entries(c,p),beat},b,(done,total,label)=>{say(label+' '+done+'/'+total,{done,total});if(done-shown>=40){shown=done;this._patch(id,{phase:label,progress:{done,total}}).catch(()=>{})}});
         const why=(r.failed[0]||r.testFailed[0]||{}).reason||'',kept=r.changedExisting.length?'기존 문서 '+r.changedExisting.length+'개가 등록 중에 바뀜(확인 필요)':'기존 문항·정답 변경 0건';
         await this.db.set('officeReports',id,{jobId:id,title:r.title,kind:'bundle',result:Object.assign({},r,{failed:r.failed.slice(0,50),changedExisting:r.changedExisting.slice(0,50)}),aiCalls:0,createdAt:this.now()});
         if(r.stoppedAt==='test'){await this._finish(id,'review','시험 등록 '+r.tested+'문항에서 멈춤 — 나머지는 등록하지 않았습니다. '+(why||kept));return {id,state:'review',bundle:r}}
-        const text='새로 등록 '+r.saved+' · 이미 있어 보존 '+r.exists+(r.keyFilled?' · 빠진 정답 채움 '+r.keyFilled:'')+(r.typeFilled?' · 유형 연결 '+r.typeFilled:'')+' · 실패 '+r.failed.length+' · 저장 확인 '+r.registered+'/'+r.total+' · '+kept;
-        await this.db.set('officeBooks','bundle_'+b.book.id,{id:'bundle_'+b.book.id,title:b.book.title,kind:'bundle',count:r.registered,sourceSha:b.book.sourceSha||[],registeredAt:this.now(),aiCalls:0},{merge:true});
-        if(r.registered<r.total){await this._patch(id,{state:'error',phase:'일부 남음',lease:null,lastError:why,message:text+' — 같은 파일을 다시 선택하면 남은 문항만 이어집니다.'});return {id,state:'error',error:text,bundle:r}}
-        await this._finish(id,'done',text,{progress:{done:r.total,total:r.total}});return {id,state:'done',bundle:r,message:text};
+        const text='새로 등록 '+r.saved+' · 이미 있어 보존 '+r.exists+(r.keyFilled?' · 빠진 정답 채움 '+r.keyFilled:'')+(r.typeFilled?' · 유형 연결 '+r.typeFilled:'')+' · 실패 '+r.failed.length+' · 저장 확인 '+r.registered+'/'+r.total+' · '+kept+(r.holds?' · 보류함 보관 '+(r.holds.saved+r.holds.exists)+'/'+r.holds.total:'')+(r.book.total?' · '+D.bookLine({title:'교재',...r.book,complete:r.book.count>=r.book.total}):'');
+        await this.db.set('officeBooks','bundle_'+b.book.id,{id:'bundle_'+b.book.id,title:b.book.title,kind:'bundle',count:r.book.count,...(r.book.total?{total:r.book.total,held:r.book.held,pageTotals:b.book.pageTotals,partial:r.book.count<r.book.total}:{}),sourceSha:b.book.sourceSha||[],registeredAt:this.now(),aiCalls:0},{merge:true});
+        if(r.registered<r.total||r.holds&&r.holds.saved+r.holds.exists<r.holds.total){await this._patch(id,{state:'error',phase:'일부 남음',lease:null,lastError:why||((r.holds&&r.holds.failed[0]||{}).reason||''),message:text+' — 같은 파일을 다시 선택하면 남은 문항만 이어집니다.'});return {id,state:'error',error:text,bundle:r}}
+        await this._finish(id,'done',text,{progress:{done:r.total,total:r.total},partialBook:r.book.total>0&&r.book.count<r.book.total});return {id,state:'done',bundle:r,message:text};
       }catch(e){const m=await this._err(id,'묶음 등록',e);await this._patch(id,{state:'error',phase:'오류',lease:null});return {id,state:'error',error:m}}
     }
     async linkTypes(onStep){return D.linkTypes({db:this.db,entries:(c,p)=>this._entries(c,p)},onStep)}
-    async stats(){const [p,k]=await Promise.all([this._entries('problems'),this._entries('problemKeys')]);return D.stats(p,k)}
+    async stats(){const [p,k,h,b]=await Promise.all([this._entries('problems'),this._entries('problemKeys'),this._entries('problemHolds'),this._entries('officeBooks')]);return D.stats(p,k,b.map(e=>({title:e.data.title,total:e.data.total||0,bookId:e.id.replace(/^bundle_/,'')})),h)}
     // 원장실 보고 — 작업 상태를 한눈에
     async report(){
       const jobs=await this.db.list('officeJobs',{}),tasks=await this.db.list('officeTasks',{});

@@ -94,9 +94,10 @@
   }
 
   // 등록 문항에서 쪽 범위(문항이 없는 쪽은 제외)와 단원별 시작 쪽을 만든다.
-  function bankLayout(problems) {
+  // pageTotals: 일부만 등록된 교재의 쪽별 전체 문항 수. 있으면 아직 등록되지 않은 쪽도 학습 범위에 넣어 진도가 부풀지 않게 한다.
+  function bankLayout(problems, pageTotals) {
     const rows = problems.filter(row => row.status === 'active' && Number.isInteger(Number(row.sourcePage)) && Number(row.sourcePage) > 0);
-    const pages = [...new Set(rows.map(row => Number(row.sourcePage)))].sort((a,b) => a-b);
+    const pages = [...new Set([...rows.map(row => Number(row.sourcePage)), ...Object.keys(pageTotals || {}).map(Number)])].sort((a,b) => a-b);
     const ranges = [];
     for (const page of pages) {
       if (ranges.at(-1)?.end === page-1) ranges.at(-1).end = page;
@@ -338,7 +339,7 @@
   // 문제은행에 이미 등록된 교재 목록(AI 사무실이 남긴 등록 장부)
   async function bankBooks() {
     const list = await fsdb.collection('officeBooks').get({ source: 'server' });
-    return list.docs.map(doc => ({ id: doc.id.replace(/^bundle_/, ''), title: normalize(doc.data().title), count: Number(doc.data().count) || 0 }))
+    return list.docs.map(doc => ({ id: doc.id.replace(/^bundle_/, ''), title: normalize(doc.data().title), count: Number(doc.data().count) || 0, total: Number(doc.data().total) || 0, pageTotals: doc.data().pageTotals || null }))
       .filter(row => row.id && row.title).sort((a,b) => a.title.localeCompare(b.title,'ko'));
   }
 
@@ -346,7 +347,7 @@
   async function linkBank(bank, bookId, courseId) {
     const snap = await fsdb.collection('problems').where('sourceId','==',bank.id).get({ source: 'server' });
     const problems = snap.docs.map(doc => doc.data());
-    const layout = bankLayout(problems);
+    const layout = bankLayout(problems, bank.pageTotals);
     if (!layout.count) throw Error('이 교재로 등록된 문항이 없습니다. AI 사무실에서 등록이 끝났는지 확인해 주세요.');
     if (layout.collisions) throw Error('한 쪽에 같은 번호가 여러 개인 시험지 묶음이라 회독 교재로 연결할 수 없습니다.');
     const target = bookId || (await registerTextbook({ title: bank.title, grade: problems[0].grade || '', semester: problems[0].semester || '', publisher: '', series: '', curriculum: '', edition: '', courseId, dailyPages: 5, stages: [] })).id;
@@ -356,9 +357,9 @@
       if (book.data()?.courseId !== courseId) throw Error('교재의 과정을 확인해 주세요.');
       if (current.exists && current.data().textbookId !== target) throw Error('이 문항들은 이미 다른 교재 판본에 연결되어 있습니다.');
       tx.set(sourceRef, { textbookId: target, assetKind: 'problems', bankSourceId: bank.id, title: bank.title, fileName: '문제은행', pageCount: layout.pageCount,
-        problemCount: layout.count, bankRanges: layout.ranges, bankSections: layout.sections, backgroundImportState: 'complete', linkedAt: new Date().toISOString() }, { merge: true });
+        problemCount: layout.count, ...(bank.pageTotals && { bankTotal: bank.total, bankPageTotals: bank.pageTotals }), bankRanges: layout.ranges, bankSections: layout.sections, backgroundImportState: 'complete', linkedAt: new Date().toISOString() }, { merge: true });
     });
-    return { bookId: target, count: layout.count };
+    return { bookId: target, count: layout.count, total: bank.total };
   }
 
   async function progressId(scope) {
@@ -421,7 +422,7 @@
         try {
           ctx.banks = await bankBooks();
           if (active !== ctx) return;
-          body.innerHTML = ctx.banks.length ? `<label>등록 교재 <select data-bank-select style="max-width:100%;">${options(ctx.banks.map((row, index) => [index, row.title + ' · ' + row.count + '문항']))}</select></label>
+          body.innerHTML = ctx.banks.length ? `<label>등록 교재 <select data-bank-select style="max-width:100%;">${options(ctx.banks.map((row, index) => [index, row.title + ' · ' + (row.total > row.count ? `${row.count}/${row.total}문항 (부분 등록)` : row.count + '문항')]))}</select></label>
             <button type="button" class="btn sm outline" data-bank-link>연결</button><p><small>위에서 교재 판본을 골랐으면 그 판본에, 고르지 않았으면 새 교재로 등록해 연결합니다. 문항과 정답은 바뀌지 않습니다.</small></p>` : '문제은행에 등록된 교재가 없습니다.';
           const link = body.querySelector('[data-bank-link]');
           if (link) link.onclick = async () => {
@@ -439,7 +440,7 @@
               }
               select.book.value = linked.bookId;
               await select.book.onchange();
-              say(dialog, `연결 완료 · ${linked.count}문항. 쪽을 입력하거나 단원을 골라 채점하세요.`);
+              say(dialog, `연결 완료 · ${linked.count}문항.${linked.total > linked.count ? ` 교재 전체 ${linked.total}문항 중 일부만 등록되어 있어, 나머지가 등록될 때까지 교재 완료로 처리되지 않습니다.` : ''} 쪽을 입력하거나 단원을 골라 채점하세요.`);
             } catch (error) { if (active === ctx) say(dialog, problemErrorText(error)); }
             finally { link.disabled = false; }
           };
@@ -544,6 +545,8 @@
           ]);
           if (active !== ctx || request !== ctx.pageRequest || session?.mode !== 'director') return;
           const page = reviewedQuestions(drafts.docs.map(doc => bankId ? bankQuestion(doc.id, doc.data()) : ({ ...doc.data(), id: doc.id })));
+          page.missing = Math.max(0, (Number(ctx.sources.find(source => source.id === scope.sourceId)?.bankPageTotals?.[scope.pdfPage]) || 0) - page.items.length);
+          if (!page.items.length && page.missing) { say(dialog, `이 쪽의 ${page.missing}문항은 정답 확인이 끝나지 않아 아직 등록되지 않았습니다.`); return; }
           if (!page.items.length) { say(dialog, '이 PDF 쪽에서 번호가 확인된 검수 문항을 찾지 못했습니다.'); return; }
           showRecord(ctx, content, { scope, ref, book, page, bankId, saved: saved.data() });
         } catch (error) { if (active === ctx && request === ctx.pageRequest) say(dialog, problemErrorText(error)); }
@@ -757,13 +760,14 @@
     const header = editionName(book) + ' · ' + rounds[scope.round];
     const units = [...new Set(items.map(item => item.unit).filter(Boolean))].join(', ');
     // 문제은행 문항은 등록할 때 원본 대조가 끝났으므로 처음 여는 쪽은 확인된 것으로 표시해 둔다.
-    const confirmed = !page.ambiguous && (saved ? sameLayout && saved.reviewed : Boolean(bankId));
-    const stats = pageSummary(items, previous, sameLayout && saved?.reviewed && !page.ambiguous);
-    const warning = page.ambiguous ? ` · 문항 번호 확인 필요 ${page.ambiguous}건` : '';
+    // 일부만 등록된 쪽은 등록된 문항을 다 풀어도 쪽 완료로 세지 않는다.
+    const confirmed = !page.ambiguous && !page.missing && (saved ? sameLayout && saved.reviewed : Boolean(bankId));
+    const stats = pageSummary(items, previous, sameLayout && saved?.reviewed && !page.ambiguous && !page.missing);
+    const warning = (page.ambiguous ? ` · 문항 번호 확인 필요 ${page.ambiguous}건` : '') + (page.missing ? ` · 이 쪽 전체 ${items.length + page.missing}문항 중 ${items.length}문항만 등록됨(쪽 완료로 세지 않음)` : '');
     say(dialog, `${stats.attempted}/${stats.count}문항 풀이 · ${stats.complete ? '쪽 완료' : stats.next ? '다음 미풀이 ' + stats.next + '번' : '쪽 검수 필요'}${warning}`);
     content.innerHTML = `<h4>${h(header)}</h4><p>${h(units || '단원 확인 필요')} · PDF ${scope.pdfPage}쪽</p>
       <form><fieldset><label>인쇄 교재 쪽(선택) <input type="number" name="printed" min="1" max="10000" value="${h(saved?.printedPage || '')}"></label>
-      <label><input type="checkbox" name="reviewed" ${confirmed ? 'checked' : ''} ${page.ambiguous ? 'disabled' : ''}> 원본에서 이 쪽의 문항 번호를 모두 확인함</label>
+      <label><input type="checkbox" name="reviewed" ${confirmed ? 'checked' : ''} ${page.ambiguous || page.missing ? 'disabled' : ''}> 원본에서 이 쪽의 문항 번호를 모두 확인함</label>
       <div class="row" style="gap:6px;flex-wrap:wrap;"><button type="button" class="btn sm outline" data-all="O">미풀이 전체 O</button><button type="button" class="btn sm outline" data-all="X">미풀이 전체 X</button>${items.some(item => previous[item.id]?.mark === 'X') ? '<button type="button" class="btn sm outline" data-all="retry:O">틀린 문항 모두 정정 O</button>' : ''}</div>
       <ul>${items.map(item => {
         const prior = previous[item.id];
@@ -815,7 +819,7 @@
       if (fields.disabled || active !== ctx || session?.mode !== 'director') return;
       const values = Object.fromEntries([...form.querySelectorAll('select[data-mark]')].map((select, index) => [items[index].id, select.value]));
       const updated = applyPageMarks(previous, items, values, ctx.date, new Date().toISOString(),ctx.classId);
-      const reviewed = Boolean(!page.ambiguous && form.elements.reviewed.checked);
+      const reviewed = Boolean(!page.ambiguous && !page.missing && form.elements.reviewed.checked);
       const printedPage = Number(form.elements.printed.value) || null;
       if (!updated.firstCount && !updated.retryCount && !updated.correctedCount && reviewed === Boolean(sameLayout && saved?.reviewed) && printedPage === (saved?.printedPage || null)) {
         say(dialog, '저장할 변경이 없습니다.'); return;

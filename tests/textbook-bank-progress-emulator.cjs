@@ -123,6 +123,50 @@ async function main() {
     await dialog.getByLabel('회독', { exact: true }).selectOption('practice');
     await load();
     await dialog.getByText(`0/${firstPage.length}문항 풀이`, { exact: false }).waitFor();
+    // 일부만 등록된 교재: 등록된 문항을 다 풀어도 쪽·교재 완료가 되지 않는다. 등록 전 쪽은 안내만 한다.
+    if (!process.env.MNM_BUNDLE) {
+      const totals = { 9: 3, 10: 1, 11: 2, 12: 1 };
+      await admin.doc('officeBooks/bundle_QA22').set({ total: 7, held: 3, pageTotals: totals, partial: true }, { merge: true });
+      await admin.doc('problemHolds/QA22-9-9').set({ bookId: 'QA22', status: 'held' });
+      const student = env.authenticatedContext('qa-other').firestore();
+      for (const path of ['problemHolds/QA22-9-9', 'problems/' + firstPage[0].id, 'problemKeys/' + firstPage[0].id]) await assert.rejects(student.doc(path).get(), /permission|PERMISSION/);
+      await dialog.locator('[data-bank]').evaluate(el => { el.open = false; });
+      await page.evaluate(() => document.querySelector('dialog[open]')?.close());
+      await page.evaluate(({ studentId, date }) => window.textbookPageProgress.open(studentId, 'track-1', date, 'class-1'), { studentId, date });
+      await dialog.getByLabel('교재 판본').selectOption({ index: 1 });
+      await dialog.getByText('문제은행에 등록된 교재 연결').click();
+      assert.match(await dialog.locator('[data-bank-select]').innerText(), /4\/7문항 \(부분 등록\)/);
+      await dialog.getByRole('button', { name: '연결', exact: true }).click();
+      await dialog.getByText(/교재 전체 7문항 중 일부만 등록되어 있어/).waitFor();
+      await dialog.getByLabel('회독', { exact: true }).selectOption('practice');
+      await dialog.getByRole('button', { name: '범위·STEP 설정' }).click();
+      await page.getByRole('dialog', { name: /유형회독 학습 범위/ }).getByRole('button', { name: '범위 저장' }).click();
+      await dialog.getByText(/완료 0\/4쪽/).waitFor();
+      for (const pdf of [9, 10, 12]) {
+        await dialog.getByLabel('PDF 쪽', { exact: true }).fill(String(pdf));
+        await load();
+        await dialog.getByRole('button', { name: '미풀이 전체 O' }).click();
+        if (pdf === 9) assert.equal(await dialog.locator('input[name=reviewed]').isDisabled(), true);
+        await save();
+        await dialog.getByText(pdf === 9 ? /이 쪽 전체 3문항 중 2문항만 등록됨/ : /쪽 완료/).waitFor();
+      }
+      await dialog.getByLabel('PDF 쪽', { exact: true }).fill('11');
+      await load();
+      await dialog.getByText('이 쪽의 2문항은 정답 확인이 끝나지 않아 아직 등록되지 않았습니다', { exact: false }).waitFor();
+      await dialog.getByText(/완료 2\/4쪽/).waitFor();
+      assert.equal(await dialog.locator('[data-make-report]').count(), 0);
+      const saved = (await admin.collection('textbookPageResults').get()).docs;
+      for (const doc of saved) if (doc.data().round === 'practice') await doc.ref.delete();
+      await admin.doc('problemHolds/QA22-9-9').delete();
+      await page.evaluate(() => document.querySelector('dialog[open]')?.close());
+      await page.evaluate(({ studentId, date }) => window.textbookPageProgress.open(studentId, 'track-1', date, 'class-1'), { studentId, date });
+      await dialog.getByLabel('교재 판본').selectOption({ index: 1 });
+      await dialog.getByLabel('회독', { exact: true }).selectOption('practice');
+      await dialog.getByLabel('PDF 쪽', { exact: true }).fill('10');
+      firstPage.splice(0, firstPage.length, ...byPage.get(10));
+      await load();
+      await dialog.getByText('0/1문항 풀이', { exact: false }).waitFor();
+    }
     // 등록 문항이 그 사이 바뀌면 저장을 막는다.
     await admin.doc('problems/' + firstPage[0].id).update({ sourceProblemNo: '999' });
     await dialog.getByRole('button', { name: '미풀이 전체 O' }).click();

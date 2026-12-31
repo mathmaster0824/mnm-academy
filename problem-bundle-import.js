@@ -8,6 +8,7 @@ function problemBundleError(b){
   if(!b||b.format!==BUNDLE_FORMAT)return '문제 묶음 파일이 아닙니다.';
   if(b.version!==BUNDLE_VERSION)return '지원하지 않는 묶음 버전입니다. 앱을 새로고침해 주세요.';
   if(!b.book?.id||!b.book?.title||!Array.isArray(b.problems)||!b.problems.length)return '교재 정보나 문항이 없습니다.';
+  if(b.book.totalProblems||b.holds)return '일부만 등록하는 교재 묶음입니다. AI 사무실에서 등록해 주세요.';
   const ids=new Set();
   for(const p of b.problems){
     const at=`${p?.group||''} ${p?.no||'?'}번`;
@@ -74,6 +75,9 @@ async function startProblemBundleImport(){
   if(session?.mode!=='director'){alert('원장 로그인 후 등록할 수 있어요.');return;}
   const rows=problemBundleRows(),book=s.data.book;
   if(!confirm(`${book.title}\n${s.group||'전체'} · ${rows.length}문항을 문제저장소에 등록할까요?`))return;
+  // 로그인 없이 그림이 열리는 상태면 교재·정답 자료를 올리지 않는다.
+  const locked=await fetch(PHOTO_API_BASE.replace(/\/$/,'')+'/photo?key='+encodeURIComponent('mnm/problem-bank/lock-check/none')).then(r=>r.status===401,()=>false);
+  if(!locked){s.message='교재 그림 보호를 확인하지 못해 등록하지 않았습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.';render();return;}
   Object.assign(s,{running:true,stop:false,done:0,total:rows.length,failed:[],message:'등록 중입니다. 화면을 켜 두세요.'});render();
   let saved=0,exists=0,streak=0;
   for(const p of rows){

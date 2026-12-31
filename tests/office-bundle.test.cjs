@@ -47,7 +47,7 @@ test('묶음: 시험 10문항 확인 후 나머지 등록, 기존 문항·정답
   assert.equal(r.state,'done',r.error);assert.deepEqual([r.bundle.tested,r.bundle.saved,r.bundle.exists,r.bundle.registered],[10,39,1,40]);assert.ok(steps[0].startsWith('시험 등록')&&steps.at(-1).startsWith('등록'));
   assert.equal(keep(),before);const p=db.s.problems.get('BK-000');for(const k of ['answer','acceptedAnswers','explanation','solution'])assert.ok(!(k in p));assert.equal(p.classificationPending,true);assert.equal(p.sourceTypeLabel,'교재 유형');
   const [m2]=await o.intake([f]),r2=await o.run(m2.id,f);assert.deepEqual([r2.state,r2.bundle.saved,r2.bundle.exists],['done',0,40]);assert.equal(keep(),before);
-  const s=await o.stats();assert.deepEqual(s.all,{registered:41,usable:41,gradable:28,typed:1});
+  const s=await o.stats();assert.deepEqual(s.all,{registered:41,usable:41,gradable:28,typed:1,untyped:40});
 });
 test('묶음: 시험 등록에서 그림이 안 열리면 멈추고 나머지는 쓰지 않는다',async()=>{
   const db=memdb(),o=new Office({db,storage:storage({badImage:true}),engine:engine(1),owner:'a'}),f=asFile(bundle(40)),[m]=await o.intake([f]),r=await o.run(m.id,f);
