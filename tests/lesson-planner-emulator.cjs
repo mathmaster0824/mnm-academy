@@ -143,8 +143,8 @@ async function openClass(page) {
 
     await close();
     const future=(await plansDoc.get()).data();
-    await card.locator('select[onchange*="onStepCourseChange("]').selectOption(courseId);
-    await card.locator('select[onchange*=",\'stepId\',"]').selectOption(steps[4].id);
+    await card.getByLabel('개념학습 학년학기',{exact:true}).selectOption(courseId);
+    await card.getByLabel('개념학습 STEP',{exact:true}).selectOption(steps[4].id);
     await card.locator('[data-lesson-plan-summary]').getByText(/실제 진도 반영됨/).waitFor();
     await open();
     await row(weekdays[1]).getByText('이미 실제 진도로 기록된 STEP',{exact:true}).waitFor();

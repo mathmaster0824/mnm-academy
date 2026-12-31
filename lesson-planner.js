@@ -65,7 +65,7 @@
       for (const id of recorded) {
         const candidates = [...byTrack].filter(([key,value])=>tracks[key].phase===phase &&
           record.date>=value.startDate && value.stepIds.has(id)).map(([key])=>key);
-        const chosen = student.actualTracks?.[record.date];
+        const chosen = student.actualTracks?.[record.date+'|'+phase] ?? student.actualTracks?.[record.date];
         if (candidates.length>1 && !candidates.includes(chosen)) {
           candidates.forEach(key=>needsOwner.add(key));
         } else if (candidates.length===1 || chosen===trackId) {
@@ -258,9 +258,15 @@
           const date = doc.id.slice(-10);
           if (!validDate(date) || doc.id!==prefix+date) continue;
           for (const [studentId,record] of Object.entries(doc.data())) {
-            if (!record?.stepId && !record?.extraSteps?.length && record?.attendance!=='결석') continue;
             const rows = actual.get(studentId) || [];
-            rows.push({date,stepId:record.stepId,extraSteps:record.extraSteps,stepType:record.stepType,attendance:record.attendance});
+            // 개념·유형 영역을 따로 센다. 교재 채점은 아래 교재 연결에서 완료 기준으로 따로 세므로 여기서는 직접 적은 진도만 본다.
+            const lanes = mrLessonLanes(record), before = rows.length;
+            for (const [lane,stepType] of [['concept','개념'],['practice','유형']]) {
+              const {stepId,extraSteps} = lanes[lane];
+              if (stepId || extraSteps.length) rows.push({date,stepId,extraSteps,stepType,attendance:record?.attendance});
+            }
+            if (rows.length===before && record?.attendance==='결석') rows.push({date,attendance:'결석'});
+            if (!rows.length) continue;
             actual.set(studentId,rows);
           }
         }
@@ -692,7 +698,7 @@
     host.querySelectorAll('[data-actual]').forEach(select=>select.onchange=()=>{
       if (!select.value) return;
       const key=select.value, date=select.dataset.actual;
-      persist(ctx,student=>({...student,actualTracks:{...student.actualTracks,[date]:key}}),'실제 진도의 학습 구분을 저장했습니다.');
+      persist(ctx,student=>({...student,actualTracks:{...student.actualTracks,[date+'|'+tracks[key].phase]:key}}),'실제 진도의 학습 구분을 저장했습니다.');
     });
   }
   function editOverride(date) {

@@ -201,6 +201,11 @@
     return;
   }
 
+  // 이 쪽이 속한 STEP 이름(범위에 STEP이 연결된 경우) 또는 단원. 수동 진도가 비어 있을 때만 수업 기록에 보여준다.
+  function progressOf(book, round, sourceId, pdfPage, units) {
+    const stepId = book.progressPlans?.[round]?.ranges?.find(range => range.sourceId === sourceId && pdfPage >= range.start && pdfPage <= range.end)?.stepId || '';
+    return { stepId, progressLabel: (stepId && lessonStepLabel(stepId)) || units || '' };
+  }
   const reportId = (type, scope) => [type, scope.studentId, scope.textbookId, scope.round, scope.trackId].join('__');
   const levelOf = courseId => courseGradeLevel(courseId) || (courseById(courseId)?.name || '').match(/^\[?(초|중|고)/)?.[1] || '';
 
@@ -716,7 +721,7 @@
         const updated = applyPageMarks(current.marks, current.identity, values.get(id), ctx.date, now, ctx.classId);
         count += updated.retryCount;
         rows.set(id, { ...current, marks: updated.marks, revision: current.revision + 1, updatedAt: now });
-        daily[id] = { round: current.round, book: editionName(book), unit: current.units || '', pdfPage: current.pdfPage, printedPage: current.printedPage || null,
+        daily[id] = { ...progressOf(book, current.round, current.sourceId, current.pdfPage, current.units), round: current.round, book: editionName(book), unit: current.units || '', pdfPage: current.pdfPage, printedPage: current.printedPage || null,
           ...dayCounts(updated.marks, ctx.date, ctx.classId), correctedCount: record?.data()?.[ctx.studentId]?.textbookProgress?.[id]?.correctedCount || 0 };
       });
       for (const [id, row] of rows) tx.set(collection.doc(id), row);
@@ -835,7 +840,7 @@
             const [classDoc, record] = await Promise.all([tx.get(fsdb.collection('classes').doc(ctx.classId)),tx.get(recordRef)]);
             if(!classDoc.data()?.studentIds?.includes(scope.studentId)) throw Error('해당 반의 학생 배정을 확인해 주세요.');
             const prior=record.data()?.[scope.studentId]?.textbookProgress?.[ref.id];
-            daily={round:scope.round,book:editionName(book),unit:units,pdfPage:scope.pdfPage,printedPage,
+            daily={...progressOf(book,scope.round,scope.sourceId,scope.pdfPage,units),round:scope.round,book:editionName(book),unit:units,pdfPage:scope.pdfPage,printedPage,
               ...dayCounts(updated.marks,ctx.date,ctx.classId),correctedCount:(prior?.correctedCount||0)+updated.correctedCount};
             tx.set(recordRef,{[scope.studentId]:{textbookProgress:{[ref.id]:daily}}},{merge:true});
           }

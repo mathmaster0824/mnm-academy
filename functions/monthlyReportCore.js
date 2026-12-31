@@ -102,6 +102,47 @@ function mrScoreAverage(scores) {
   return (scores.reduce(function (a, b) { return a + b; }, 0) / scores.length).toFixed(1);
 }
 
+/* 수업일 하나의 개념학습·유형학습 기록. 두 영역은 서로 독립이다.
+ * - 새 입력: rec.lanes.concept / rec.lanes.practice. 예전 입력(rec.stepId·stepType·lessonDetail 등)은 고치지 않고 당시 구분의 영역으로 읽는다.
+ * - 수동 진도가 비어 있을 때만 교재 채점 진도(textbookProgress[].progressLabel)로 채워 보여준다(auto). 저장된 수동 기록은 바꾸지 않는다. */
+var MR_LANES = { concept: '개념학습', practice: '유형학습' };
+function mrTextbookLane(rec, lane) {
+  var labels = [];
+  Object.keys((rec && rec.textbookProgress) || {}).map(function (id) { return rec.textbookProgress[id]; })
+    .filter(function (row) { return row && row.round === lane && row.firstCount > 0 && row.progressLabel; })
+    .sort(function (a, b) { return a.pdfPage - b.pdfPage; })
+    .forEach(function (row) { if (labels.indexOf(row.progressLabel) < 0) labels.push(row.progressLabel); });
+  return labels;
+}
+function mrLessonLanes(rec) {
+  rec = rec || {};
+  var legacy = rec.stepType === '유형' ? 'practice' : 'concept', out = {};
+  Object.keys(MR_LANES).forEach(function (lane) {
+    var own = (rec.lanes && rec.lanes[lane]) || {}, part = { ownStep: own.stepId !== undefined, ownExtras: own.extraSteps !== undefined };
+    ['stepId', 'stepLabelSnapshot', 'lessonDetail', 'extraSteps', 'extraStepLabelSnapshots'].forEach(function (key) {
+      var value = own[key] !== undefined ? own[key] : lane === legacy ? rec[key] : undefined;
+      part[key] = /^extra/.test(key) ? (Array.isArray(value) ? value : []) : value || '';
+    });
+    if (!part.stepId && !part.stepLabelSnapshot && !part.extraSteps.length) {
+      var labels = mrTextbookLane(rec, lane);
+      if (labels.length) { part.auto = true; part.stepLabelSnapshot = labels[0]; part.extraStepLabelSnapshots = labels.slice(1); }
+    }
+    out[lane] = part;
+  });
+  return out;
+}
+// 비어 있지 않은 영역만 글로 바꾼다. labelOf(STEP ID, 기록) → 이름
+function mrLessonLines(rec, labelOf) {
+  var lanes = mrLessonLanes(rec), split = Boolean((rec && rec.lanes) || lanes.concept.auto || lanes.practice.auto);
+  return Object.keys(MR_LANES).map(function (lane) {
+    var part = lanes[lane];
+    var step = part.stepId ? ((part.ownStep && part.stepLabelSnapshot) || labelOf(part.stepId, part) || part.stepLabelSnapshot) : part.stepLabelSnapshot;
+    var extras = part.extraSteps.length ? part.extraSteps.map(function (id, i) { return (part.ownExtras && part.extraStepLabelSnapshots[i]) || labelOf(id, part) || part.extraStepLabelSnapshots[i] || ''; }) : part.extraStepLabelSnapshots;
+    var detail = mrHasText(part.lessonDetail) ? String(part.lessonDetail).replace(/\s*\n+\s*/g, ' ').trim() : '';
+    return { lane: lane, name: MR_LANES[lane], split: split, auto: Boolean(part.auto), step: step || '', extras: extras.filter(Boolean), detail: detail };
+  }).filter(function (line) { return line.step || line.extras.length || line.detail; });
+}
+
 function mrBuildMonthlyReport(input) {
   var range = mrMonthRange(input.month);
   var today = input.today || range.end;
@@ -122,12 +163,12 @@ function mrBuildMonthlyReport(input) {
   // 2) 진도 + 수업 상세
   var progress = [];
   records.forEach(function (r) {
-    var rec = r.rec || {};
-    var step = rec.stepId ? (stepLabelOf(rec.stepId, rec) || rec.stepLabelSnapshot || '') : (rec.stepLabelSnapshot || '');
-    var extras = (rec.extraSteps || []).map(function (id, i) { return stepLabelOf(id, rec) || (rec.extraStepLabelSnapshots || [])[i] || ''; }).filter(Boolean);
-    var detail = mrHasText(rec.lessonDetail) ? String(rec.lessonDetail).replace(/\s*\n+\s*/g, ' ').trim() : '';
-    if (!step && !extras.length && !detail) return;
-    progress.push({ date: r.date, clsId: r.clsId, step: step, extras: extras, detail: detail });
+    // lane은 나눠 적은 기록에만 붙인다. 예전 기록만 있는 달의 리포트는 '변화 없음'으로 그대로 남는다.
+    mrLessonLines(r.rec, stepLabelOf).forEach(function (line) {
+      var entry = { date: r.date, clsId: r.clsId, step: line.step, extras: line.extras, detail: line.detail };
+      if (line.split) entry.lane = line.lane;
+      progress.push(entry);
+    });
   });
 
   // 3) 숙제 제출 이행: 주간계획에 숙제가 적힌 날(리스타트 기준일 이후, 오늘까지)을 기준으로 반별 집계
@@ -188,6 +229,10 @@ function mrBuildMonthlyReport(input) {
   if (progress.length) {
     var last = progress[progress.length - 1];
     var lastTxt = last.step || last.detail;
+    if (progress.some(function (p) { return p.lane; })) lastTxt = Object.keys(MR_LANES).map(function (lane) {
+      var own = progress.filter(function (p) { return p.lane === lane; }).pop();
+      return own ? MR_LANES[lane] + ' ' + (own.step || own.detail) : '';
+    }).filter(Boolean).join(', ') || lastTxt;
     if (lastTxt) dir.push('이번 달 마지막 진도(' + lastTxt + ')에 이어 다음 단계를 진행할 예정입니다.');
   }
   if (tests.length >= 2 && tests[tests.length - 1].score < tests[0].score - 5) dir.push('일일테스트 점수가 월초보다 내려가 있어 취약 단원 점검과 복습을 병행하겠습니다.');
@@ -237,7 +282,7 @@ function mrRenderText(student, d, clsName, multi) {
   L.push('2. 진도와 수업 내용');
   if (!d.progress.length) L.push('· ' + MR_NONE);
   d.progress.forEach(function (p) {
-    var head = (multi && clsName[p.clsId] ? '[' + clsName[p.clsId] + '] ' : '') + (p.step || '');
+    var head = (multi && clsName[p.clsId] ? '[' + clsName[p.clsId] + '] ' : '') + (p.lane ? MR_LANES[p.lane] + (p.step ? ' ' : '') : '') + (p.step || '');
     if (p.extras.length) head += (head ? ' + ' : '') + p.extras.join(', ');
     L.push('· ' + mrMd(p.date) + ' ' + head + (p.detail ? (head ? ' — ' : '') + p.detail : ''));
   });
@@ -316,5 +361,5 @@ function mrApplyGenerated(existing, built, nowISO, studentName) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { MR_VERSION: MR_VERSION, mrMonthRange: mrMonthRange, mrPrevMonthOf: mrPrevMonthOf, mrWeekStartsOfMonth: mrWeekStartsOfMonth, mrBuildMonthlyReport: mrBuildMonthlyReport, mrApplyGenerated: mrApplyGenerated, mrSubmissionKind: mrSubmissionKind, mrAddDays: mrAddDays };
+  module.exports = { MR_VERSION: MR_VERSION, mrMonthRange: mrMonthRange, mrPrevMonthOf: mrPrevMonthOf, mrWeekStartsOfMonth: mrWeekStartsOfMonth, mrBuildMonthlyReport: mrBuildMonthlyReport, mrApplyGenerated: mrApplyGenerated, mrSubmissionKind: mrSubmissionKind, mrAddDays: mrAddDays, mrLessonLanes: mrLessonLanes, mrLessonLines: mrLessonLines };
 }

@@ -48,7 +48,7 @@
   // data: mrBuildMonthlyReport 결과. records: 그 달 수업 기록. pages: 그 달에 저장된 교재 문항 기록.
   function monthlyValues({ name, month, data, records, pages, tracks, warnings }) {
     const inMonth = date => clean(date).startsWith(month);
-    const lastStep = key => data.progress.filter(row => row.step && records.some(item => item.date === row.date && item.clsId === row.clsId && (item.rec.stepType === '유형') === (key === 'practice'))).at(-1);
+    const lastStep = key => data.progress.filter(row => row.step && records.some(item => item.date === row.date && item.clsId === row.clsId && (row.lane || (item.rec.stepType === '유형' ? 'practice' : 'concept')) === key)).at(-1);
     const round = key => {
       const books = new Map();
       for (const { rec } of records) for (const row of Object.values(rec.textbookProgress || {})) {
