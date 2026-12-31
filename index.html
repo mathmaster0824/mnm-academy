@@ -284,6 +284,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <link rel="modulepreload" href="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.min.mjs">
 
+<script src="video-order.js?v=20261231"></script>
 <script>
 /* =========================================================
    M&m 수학훈련소 - Firebase(Firestore) 기반 실서비스 버전
@@ -1097,6 +1098,7 @@ function saveSessionLocal(){ try{ localStorage.setItem('mnm_session', JSON.strin
 async function logout(){
   window.clearTextbookShelf?.();
   videoHomeworkArchive.clear();
+  videoMetaCache.clear();
   videoPhotoDrafts.clear();
   homeworkLoadGen++; homeworkRecentLoadState='idle'; homeworkKnownDates.clear(); homeworkKnownStudents.clear();
   roleUnsubscribers.forEach(u=>{ try{ u(); }catch(e){} });
@@ -1877,10 +1879,7 @@ const COURSE_ORDER = [
 ];
 function sortedCourses(){
   return [...db.courses].sort((a,b)=>{
-    const ia = COURSE_ORDER.indexOf(a.name), ib = COURSE_ORDER.indexOf(b.name);
-    if(ia===-1 && ib===-1) return a.name.localeCompare(b.name);
-    if(ia===-1) return 1; if(ib===-1) return -1;
-    return ia-ib;
+    return videoCourseRank(a.name)-videoCourseRank(b.name) || a.name.localeCompare(b.name);
   });
 }
 function sortedClasses(){
@@ -3930,7 +3929,8 @@ function renderHomeworkQualityEditor(cls,s,date,rec,evidence){
 function renderClassRow(cls, s, date, rec, hwText, bookNames, focusRecommended=false){
   const r = rec[s.id] || {attendance:'출석', dailyTestScore:'', stepId:'', videoAssignments:[], homeworkCompletionLevel:'', studyCompletionLevel:'', note:''};
   const key=cls.id+'_'+date;
-  const assigned = [...videoRecordsAt(key,s.id,rec[s.id]?.videoAssignments?rec[s.id]:undefined),...previousVideoAssignments(s.id,date)];
+  // 당일 과제를 먼저, 이전 과제를 뒤에 두고 각각 학습 순서로
+  const assigned = [...sortAssignedVideos(videoRecordsAt(key,s.id,rec[s.id]?.videoAssignments?rec[s.id]:undefined)),...sortAssignedVideos(previousVideoAssignments(s.id,date))];
   const doneCount = assigned.filter(({status})=>status.done).length;
   const hwDateRange = homeworkDateRangeDates(cls.dayGroup, date);
   const canVerify = !!session && session.mode==='director';
@@ -4048,12 +4048,7 @@ async function updateClassRec(clsId,date,stuId,field,val){
   return ok;
 }
 function videoAssignHistoryForStudent(stuId){
-  return storedVideoAssignments(stuId).map(({v,date})=>({...v,date})).sort((a,b)=>a.date.localeCompare(b.date));
-}
-// 제목 번호 순서: "6."이 "6-1."보다 먼저 온다. 그냥 비교하면 '-'가 '.'보다 앞이라 거꾸로 나온다.
-function compareVideoTitle(a,b){
-  const key=t=>String(t||'').replace(/(^|\s)(\d+)\.(?=\s)/,'$1$2-0.');
-  return key(a).localeCompare(key(b),'ko',{numeric:true});
+  return sortVideos(storedVideoAssignments(stuId).map(({v,date})=>({...v,date}))).sort((a,b)=>a.date.localeCompare(b.date));
 }
 function renderVideoAssignPicker(clsId, date, stuId){
   const bulk=stuId==='__class_all__', recipientCount=bulk?bulkVideoRecipients(clsId).length:0;
@@ -4063,27 +4058,21 @@ function renderVideoAssignPicker(clsId, date, stuId){
   draft.checked = draft.checked || {};
 
   const coursesUsed = [...new Set(db.videos.filter(v=>(v.videoType||'개념')===draft.type).map(v=>v.courseId))];
-  const bookOptions = draft.type==='유형' ? [...new Set(db.videos.filter(v=>v.videoType==='유형' && v.courseId===draft.courseId).map(v=>v.book).filter(Boolean))] : [];
-  const unitOptions = draft.courseId ? [...new Set(db.videos.filter(v=>{
+  const bookOptions = draft.type==='유형' ? sortVideoBooks(new Set(db.videos.filter(v=>v.videoType==='유형' && v.courseId===draft.courseId).map(v=>v.book).filter(Boolean)),draft.courseId) : [];
+  const unitOptions = draft.courseId ? sortVideoUnits(draft.courseId,new Set(db.videos.filter(v=>{
     if((v.videoType||'개념')!==draft.type) return false;
     if(v.courseId!==draft.courseId) return false;
     if(draft.type==='유형' && draft.book && v.book!==draft.book) return false;
     return true;
-  }).map(v=>v.unit).filter(Boolean))] : [];
+  }).map(v=>v.unit).filter(Boolean))) : [];
 
-  const matches = db.videos.filter(v=>{
+  const matches = sortVideos(db.videos.filter(v=>{
     if((v.videoType||'개념')!==draft.type) return false;
     if(draft.courseId && v.courseId!==draft.courseId) return false;
     if(draft.type==='유형' && draft.book && v.book!==draft.book) return false;
     if(draft.unit && v.unit!==draft.unit) return false;
     return true;
-  }).sort((a,b)=>{
-    const ua = (a.unit||'').localeCompare(b.unit||'');
-    if(ua!==0) return ua;
-    const oa = a.order ?? 999, ob = b.order ?? 999;
-    if(oa!==ob) return oa-ob;
-    return compareVideoTitle(a.title,b.title);
-  });
+  }));
 
   const history = (bulk?[]:videoAssignHistoryForStudent(stuId))
     .filter(v=> (v.videoType||'개념')===draft.type)
@@ -4173,7 +4162,7 @@ async function assignVideosForStudent(key,stuId,vids,assignedAt,review=false){
   const mirroredKeys=new Set(mirrors.map(record=>record.classKey));
   const prior=mirrors.filter(record=>record.classKey!==key).flatMap(record=>record.rec?.videoAssignments||[]);
   prior.push(...storedVideoAssignments(stuId).filter(item=>item.key!==key && !mirroredKeys.has(item.key)).map(item=>item.v));
-  const request=vids.map(video=>({video,assignmentId:uid('videoAssignment')}));
+  const request=sortVideos(vids).map(video=>({video,assignmentId:uid('videoAssignment')}));
   return saveVideoAssignments(key,stuId,items=>{
     let added=0;
     const duplicates=[], seen=[];
@@ -5388,16 +5377,7 @@ function renderVideoLib(){
   if(filter!=='all' && unitFilter!=='all') list = list.filter(v=>v.unit===unitFilter);
   if(search.trim()) list = list.filter(v=>v.title.toLowerCase().includes(search.trim().toLowerCase()));
   const allBooks = [...new Set([...Array.from(allPresetBookNames()), ...Array.from(collectAllBookNames())])];
-  const courseOrderIdx = c=>{ const idx=COURSE_ORDER.indexOf(courseById(c)?.name); return idx===-1?999:idx; };
-  list.sort((a,b)=>{
-    const ca = courseOrderIdx(a.courseId), cb = courseOrderIdx(b.courseId);
-    if(ca!==cb) return ca-cb;
-    const ua = (a.unit||'').localeCompare(b.unit||'');
-    if(ua!==0) return ua;
-    const oa = a.order ?? 999, ob = b.order ?? 999;
-    if(oa!==ob) return oa-ob;
-    return compareVideoTitle(a.title,b.title);
-  });
+  list = sortVideos(list);
   const unitsInCourse = filter!=='all' ? courseUnitsList(filter) : [];
   return `
   <h1 class="page-title">영상 보관함</h1>
@@ -6241,7 +6221,7 @@ function renderStudentDetail(stuId, directorView){
     (sub.errorTypes||[]).forEach(et=>{ errorAgg[et.type] = (errorAgg[et.type]||0) + Number(et.percent||0); });
   });
 
-  const videoAssignFlat = storedVideoAssignments(stuId);
+  const videoAssignFlat = sortAssignedVideos(storedVideoAssignments(stuId));
 
   const wk = weekStartISO(todayISO());
 
@@ -13379,11 +13359,11 @@ function renderStudentHomeworkPage(){
   const s = studentById(stuId);
   if(!s) return `<div class="empty">학생 정보를 찾을 수 없어요.</div>`;
   const recentStart=addDaysISO(academicTodayISO(),-7);
-  const videoAssignFlat=storedVideoAssignments(stuId).filter(({v,date,status})=>{
+  const videoAssignFlat=sortAssignedVideos(storedVideoAssignments(stuId).filter(({v,date,status})=>{
     const certifiedAt=Date.parse(v.certifiedAt);
     const checkedAt=Date.parse(status.at);
     return !status.done || date>=recentStart || [certifiedAt,checkedAt].some(at=>Number.isFinite(at) && videoKoreaDate(at)>=recentStart);
-  });
+  }));
 
   return `
     <div class="card">
