@@ -24,3 +24,40 @@ test('textbook grading fills only an empty lane and clearing a lane does not rev
   assert.equal(core.mrLessonLanes({ ...graded, lanes: { practice: { stepId: 'm', stepLabelSnapshot: '수동' } } }).practice.stepLabelSnapshot, '수동');
   assert.equal(core.mrLessonLanes({ stepId: 's', stepLabelSnapshot: 'S', lanes: { concept: { stepId: '', stepLabelSnapshot: '' } } }).concept.stepId, '');
 });
+
+test('not-studied, unrecorded and studied are three different states and nothing stored is lost', () => {
+  const status = rec => Object.values(core.mrLessonLanes(rec)).map(part => part.status);
+  assert.deepEqual(status({}), ['', '']);
+  assert.deepEqual(status({ stepId: 's' }), ['done', '']);
+  assert.deepEqual(status({ lanes: { concept: { status: 'done' }, practice: { status: 'skipped' } } }), ['done', 'skipped']);
+  const rec = Object.freeze({ stepId: 's', stepLabelSnapshot: 'S', lessonDetail: 'd', lanes: { concept: { status: 'skipped' } } });
+  const part = core.mrLessonLanes(rec).concept;
+  assert.deepEqual([part.stepId, part.kept.stepId, part.kept.lessonDetail], ['', 's', 'd']);
+  assert.deepEqual(core.mrLessonLines(rec, label), []);
+  // 다시 진행으로 바꾸면 적어 둔 내용이 그대로 돌아온다.
+  assert.equal(core.mrLessonLanes({ ...rec, lanes: { concept: { status: 'done' } } }).concept.stepId, 's');
+});
+test('a not-studied day is left out of monthly progress instead of counting as zero', () => {
+  const off = { concept: { status: 'skipped' }, practice: { status: 'skipped' } };
+  const { data, text, conflicts } = month([{ lanes: { concept: { stepId: 'a', stepLabelSnapshot: '제곱근' }, practice: { status: 'skipped' } } }, { dailyTestScore: 90, lanes: off }, { attendance: '결석', lanes: off }, {}]);
+  assert.deepEqual(data.laneSkips, { practice: 2, concept: 1 });
+  assert.deepEqual(data.progress.map(row => row.step), ['제곱근']);
+  assert.match(text, /· 미진행\(진도 평가에서 제외\): 개념학습 1일, 유형학습 2일/);
+  assert.match(data.nextDirection[0], /개념학습 제곱근\)/);
+  assert.equal(data.scores.average, 90);
+  assert.deepEqual(conflicts, []);
+  assert.equal(month([{ stepId: 's' }]).data.laneSkips, undefined);
+});
+test('grading on a not-studied lane waits for the director and asks again only when grading grows', () => {
+  const row = n => ({ p: { round: 'practice', pdfPage: 1, firstCount: n, progressLabel: 'P' } });
+  const rec = (n, more) => ({ textbookProgress: row(n), lanes: { practice: { status: 'skipped', ...more } } });
+  assert.deepEqual(core.mrLaneConflicts(rec(3)), ['유형학습']);
+  assert.deepEqual(core.mrLessonLines(rec(3), label), []);
+  const kept = { skipChecked: core.mrGradedMark(rec(3), 'practice') };
+  assert.deepEqual(core.mrLaneConflicts(rec(3, kept)), []);
+  assert.deepEqual(core.mrLaneConflicts(rec(5, kept)), ['유형학습']);
+  assert.deepEqual(core.mrLaneConflicts({ textbookProgress: { p: { round: 'concept', firstCount: 1 } }, lanes: { practice: { status: 'skipped' } } }), []);
+  assert.deepEqual(core.mrLaneConflicts({ textbookProgress: { p: { round: 'practice', secondCount: 2 } }, lanes: { practice: { status: 'skipped' } } }), ['유형학습']);
+  const built = month([rec(3)]);
+  assert.deepEqual([built.conflicts, built.data.laneSkips], [['12/1 유형학습'], undefined]);
+});

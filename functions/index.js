@@ -78,6 +78,7 @@ async function generateForMonth(ym) {
       plans: raw.plans.filter(p => classIds.has(p.clsId)), submissions,
       kmm: raw.kmm.filter(k => k.studentId === s.id).map(k => ({ date: k.date, score: k.score, range: k.range || '' })), stepLabelOf
     });
+    if (built.conflicts.length) { count.check = (count.check || 0) + 1; continue; } // 학습 안 함과 채점 기록이 어긋난 학생은 원장 확인 뒤 앱에서 만든다.
     const ref = fs.collection('monthlyReports').doc(ym + '_' + s.id);
     const action = await fs.runTransaction(async tx => {
       const snap = await tx.get(ref);

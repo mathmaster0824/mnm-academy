@@ -60,6 +60,7 @@ function mrInputForStudent(s,ym,raw){
 // 한 학생 문서를 트랜잭션으로 생성/갱신 → 중복 실행돼도 문서는 월·학생당 1개, 같은 자료면 변경 없음
 async function mrWriteOne(s,ym,raw){
   const built=mrBuildMonthlyReport(mrInputForStudent(s,ym,raw));
+  if(built.conflicts.length) return 'check'; // 학습 안 함과 채점 기록이 어긋난 날을 원장이 확인하기 전에는 만들지 않는다.
   const ref=fsdb.collection('monthlyReports').doc(mrDocId(ym,s.id));
   const nowISO=new Date().toISOString();
   return fsdb.runTransaction(async tx=>{
@@ -78,9 +79,9 @@ async function mrGenerate(onlyStuId){
   try{
     const raw=await mrFetchMonthData(ym);
     const targets=(db.students||[]).filter(s=>s.status!=='withdrawn' && (!onlyStuId||s.id===onlyStuId));
-    const count={create:0,update:0,newer:0,skip:0};
-    for(const s of targets){ const a=await mrWriteOne(s,ym,raw); count[a]=(count[a]||0)+1; }
-    st.msg=`완료 · 새로 ${count.create}명 · 갱신 ${count.update}명 · 수정본 보존+새 초안 알림 ${count.newer}명 · 변화 없음 ${count.skip}명`;
+    const count={create:0,update:0,newer:0,skip:0}, check=[];
+    for(const s of targets){ const a=await mrWriteOne(s,ym,raw); count[a]=(count[a]||0)+1; if(a==='check') check.push(s.name+' '+mrBuildMonthlyReport(mrInputForStudent(s,ym,raw)).conflicts.join(', ')); }
+    st.msg=`완료 · 새로 ${count.create}명 · 갱신 ${count.update}명 · 수정본 보존+새 초안 알림 ${count.newer}명 · 변화 없음 ${count.skip}명${check.length?` · ⚠ 확인 후 다시 만들기: ${check.join(' / ')} — ‘학습 안 함’인데 교재 채점 기록이 있어요. 반 화면의 수업 기록에서 확인해 주세요.`:''}`;
   }catch(e){ console.error('[월말 리포트 생성]',e); st.msg='월말 리포트를 만들지 못했어요. 기존 기록은 바뀌지 않았습니다. 다시 시도해주세요.'; }
   st.busy=''; await mrLoadDocs(ym);
 }

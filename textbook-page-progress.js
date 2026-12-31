@@ -206,6 +206,11 @@
     const stepId = book.progressPlans?.[round]?.ranges?.find(range => range.sourceId === sourceId && pdfPage >= range.start && pdfPage <= range.end)?.stepId || '';
     return { stepId, progressLabel: (stepId && lessonStepLabel(stepId)) || units || '' };
   }
+  // 방금 채점한 영역이 '학습 안 함'으로 되어 있으면 원장에게 확인을 청한다. 어느 쪽 기록도 자동으로 바꾸지 않는다.
+  const laneNotice = ctx => {
+    const names = ctx.classId ? mrLaneConflicts(db.classRecords[ctx.classId + '_' + ctx.date]?.[ctx.studentId]) : [];
+    return names.length ? ` · ⚠ 오늘 ${names.join('·')}이 ‘학습 안 함’으로 되어 있습니다. 반 화면의 수업 기록에서 확인해 주세요.` : '';
+  };
   const reportId = (type, scope) => [type, scope.studentId, scope.textbookId, scope.round, scope.trackId].join('__');
   const levelOf = courseId => courseGradeLevel(courseId) || (courseById(courseId)?.name || '').match(/^\[?(초|중|고)/)?.[1] || '';
 
@@ -695,7 +700,7 @@
         if (active !== ctx || !form.isConnected) return;
         ctx.refreshBook();
         await showRetries(ctx, content, textbookId, round);
-        say(dialog, `재풀이 ${count}문항 저장${created ? ' · 비교 보고서 초안을 만들었습니다.' : ''}`);
+        say(dialog, `재풀이 ${count}문항 저장${created ? ' · 비교 보고서 초안을 만들었습니다.' : ''}${laneNotice(ctx)}`);
       } catch (error) { if (active === ctx && form.isConnected) say(dialog, problemErrorText(error)); }
       finally { fields.disabled = false; }
     };
@@ -865,7 +870,7 @@
           ctx.refreshBook();
           showRecord(ctx, content, { scope, ref, book, page, bankId, saved: savedResult.data });
           const status = dialog.querySelector('[role=status]');
-          status.textContent = `저장 · 새 풀이 ${updated.firstCount}문항 · 오답 정정 ${updated.retryCount}문항 · 실수 고침 ${updated.correctedCount}문항 · ${reported ? '보고서 초안 생성 · ' : ''}${status.textContent}`;
+          status.textContent = `저장 · 새 풀이 ${updated.firstCount}문항 · 오답 정정 ${updated.retryCount}문항 · 실수 고침 ${updated.correctedCount}문항 · ${reported ? '보고서 초안 생성 · ' : ''}${status.textContent}${laneNotice(ctx)}`;
         }
       } catch (error) { if (active === ctx && form.isConnected) say(dialog, problemErrorText(error)); }
       finally { fields.disabled = false; }

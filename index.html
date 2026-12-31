@@ -3208,7 +3208,8 @@ function renderClassDetail(cls){
     <h3 style="margin-top:0;">일괄 적용 (반 전체)</h3>
     <div class="row">
       <select id="bulkAtt"><option value="">출석</option><option>출석</option><option>지각</option><option>결석</option></select>
-      <select id="bulkStepType"><option value="concept">개념학습에 적용</option><option value="practice">유형학습에 적용</option></select>
+      <select id="bulkStepType"><option value="concept">개념학습에 적용</option><option value="practice">유형학습에 적용</option><option value="both">개념·유형 모두 (상태만)</option></select>
+      <select id="bulkLaneStatus" aria-label="일괄 적용 학습 상태"><option value="">학습 상태 그대로</option><option value="done">학습 진행</option><option value="skipped">학습 안 함</option><option value="none">미기록</option></select>
       <select id="bulkCourseSel" onchange="onBulkCourseChange()"><option value="">학년학기</option>${sortedCourses().map(c=>`<option value="${c.id}">${c.name}</option>`).join('')}<option value="${STEP_ETC_ID}">${STEP_ETC_LABEL}</option></select>
       <select id="bulkStep"><option value="">STEP (학년학기 먼저 선택)</option></select>
       <select id="bulkHwComp"><option value="">기존 숙제 등급(10점제 제외)</option><option>상</option><option>중</option><option>하</option></select>
@@ -3308,7 +3309,11 @@ function dailyReportParts(s, date, r, dayGroup, clsId){
   const qualityRec=homeworkQualityWithDefault(r,homeworkScoreEvidence(hwDates,subOf,s.id,undefined,date,r.homeworkNoDecisions||{}));
   const hwQualityTxt = homeworkScoreValue(qualityRec)!==null ? homeworkQualityDisplay(qualityRec) : HW_QUALITY_GUIDE[r.homeworkCompletionLevel] ? `${r.homeworkCompletionLevel} — ${HW_QUALITY_GUIDE[r.homeworkCompletionLevel]}` : '미평가';
   const bothLanes = lessonLines.length>1;
-  const learningTxt = lessonLines.length ? lessonLines.map(l=>`· 오늘 ${l.name}: ${lessonStepText(l)||'-'}${l.detail?`\n· ${bothLanes?l.name+' ':''}수업 상세: ${l.detail}`:''}`).join('\n')
+  const laneStates = mrLessonLanes(r), laneConflicts = mrLaneConflicts(r);
+  // 진도 글이 없는 영역의 상태: 학습 안 함은 '미진행', 진행만 표시한 날은 '학습 진행'. 미기록은 적지 않는다.
+  const stateOf = lane => laneStates[lane].conflict ? '확인 필요' : laneStates[lane].status==='skipped' ? '미진행' : laneStates[lane].status==='done' ? '학습 진행' : '';
+  const dayLanes = Object.keys(MR_LANES).map(lane=>lessonLines.find(l=>l.lane===lane) || (stateOf(lane) && {name:MR_LANES[lane],step:stateOf(lane),extras:[],detail:''})).filter(Boolean);
+  const learningTxt = dayLanes.length ? dayLanes.map(l=>`· 오늘 ${l.name}: ${lessonStepText(l)||'-'}${l.detail?`\n· ${bothLanes?l.name+' ':''}수업 상세: ${l.detail}`:''}`).join('\n')
     : `· 오늘 ${r.stepType==='유형'?'유형학습':'개념학습'}: -`;
   const laneList = rows => rows.length>1 ? '\n'+rows.map(row=>'  - '+row).join('\n') : rows[0]||'';
   const textbookLines = (window.textbookPageProgress?.dailyLines(r.textbookProgress) || []).join('\n');
@@ -3347,7 +3352,7 @@ ${r.practiceBook? `· 문제 적용: ${r.practiceBook}${r.practiceRange? ' '+r.p
 · 숙제 완성도: ${hwQualityTxt}${videos?'\n'+videos:''}${earlierVideoChecks?'\n· 이전에 부여한 동영상 숙제 직접 확인 '+earlierVideoChecks+'건':''}
 ${r.note? `· 특이사항: ${r.note}` : ''}${warnTxt}${bookDoneTxt}`;
   return {text,traffic:trafficEmoji,attendance:r.attendance||'',kmm:todayKmm?{score:Number(todayKmm.score)}:null,score:hasScore?Number(r.dailyTestScore):null,
-    step:laneList(lessonLines.filter(l=>lessonStepText(l)).map(l=>`${l.name} · ${lessonStepText(l)}`)),detail:laneList(lessonLines.filter(l=>l.detail).map(l=>bothLanes?`${l.name}: ${l.detail}`:l.detail)),practice:practiceTxt,textbooks:textbookLines?textbookLines.split('\n'):[],
+    laneConflicts,step:laneList(dayLanes.filter(l=>lessonStepText(l)).map(l=>`${l.name} · ${lessonStepText(l)}`)),detail:laneList(lessonLines.filter(l=>l.detail).map(l=>bothLanes?`${l.name}: ${l.detail}`:l.detail)),practice:practiceTxt,textbooks:textbookLines?textbookLines.split('\n'):[],
     homework:hwCompletionText,quality:hwQualityTxt,videos:[videos.replace('· 동영상 숙제: ',''),earlierVideoChecks?`이전 숙제 직접 확인 ${earlierVideoChecks}건`:''].filter(Boolean).join(' · '),
     note:r.note||'',warnings:datedWarnings.length?`${datedWarnings.length}회${todayWarnings.length?' · 당일 사유 '+todayWarnings.join(' / '):''}`:'',booksDone:doneToday.map(t=>t.book).join(', ')};
 }
@@ -3391,7 +3396,8 @@ function lessonStepLabel(stepId){
   return unit&&!label.endsWith('] '+unit) ? label.replace(/^(\[.*\]\s)/,(_,course)=>course+unit+' > ') : label;
 }
 function lessonHistoryHtml(rec){
-  return mrLessonLines(rec,stepLabel).map(l=>`${l.split?`<b>${l.name}</b> `:''}${escapeHtml(l.step)||'-'}${l.auto?' <span style="color:#9c9880;">(교재 채점)</span>':''}${l.detail?'<br><span style="color:#6f6958;">'+escapeHtml(l.detail)+'</span>':''}${l.extras.length?'<br><span style="color:#9c9880;">+ '+escapeHtml(l.extras.join(', '))+'</span>':''}`).join('<br>')||'-';
+  const states=mrLessonLanes(rec), off=Object.keys(MR_LANES).filter(lane=>states[lane].status==='skipped').map(lane=>`<b>${MR_LANES[lane]}</b> <span style="color:#9c9880;">${states[lane].conflict?'확인 중':'미진행'}</span>`);
+  return [...mrLessonLines(rec,stepLabel).map(l=>`${l.split?`<b>${l.name}</b> `:''}${escapeHtml(l.step)||'-'}${l.auto?' <span style="color:#9c9880;">(교재 채점)</span>':''}${l.detail?'<br><span style="color:#6f6958;">'+escapeHtml(l.detail)+'</span>':''}${l.extras.length?'<br><span style="color:#9c9880;">+ '+escapeHtml(l.extras.join(', '))+'</span>':''}`),...off].join('<br>')||'-';
 }
 function lastRecordedStep(stuId, beforeDate, lane){
   let best = null;
@@ -3410,11 +3416,16 @@ function lastRecordedStep(stuId, beforeDate, lane){
 // 지난 시간 진도를 오늘 칸에 넣는다. 이미 적은 진도가 있으면 버튼이 나오지 않는다.
 function loadLastLane(clsId,date,stuId,lane){
   const last=lastRecordedStep(stuId,date,lane), rowKey=`${clsId}_${date}_${stuId}_${lane}`, st=lessonLaneState();
-  if(!last || mrLessonLanes(db.classRecords[clsId+'_'+date]?.[stuId])[lane].stepId) return;
+  const today=mrLessonLanes(db.classRecords[clsId+'_'+date]?.[stuId])[lane];
+  if(!last || today.stepId || today.status==='skipped') return; // 학습 안 함으로 정한 날에는 지난 진도를 넣지 않는다.
   delete st.course[rowKey]; delete st.unit[rowKey];
   return updateLessonLane(clsId,date,stuId,lane,'stepId',last.stepId);
 }
 // 한 영역의 한 칸만 저장한다. 다른 영역과 예전 형식의 기록은 건드리지 않는다.
+// 학습 진행 / 학습 안 함 / 미기록. 상태 한 칸만 바꾸고 적어 둔 진도·채점 기록은 지우지 않는다.
+function setLaneStatus(clsId,date,stuId,lane,status){ return updateLessonLane(clsId,date,stuId,lane,'status',status); }
+// 채점 기록이 있는데도 '학습 안 함'이 맞다고 원장이 확인한 표시. 이후 채점이 더 생기면 다시 묻는다.
+function keepLaneSkipped(clsId,date,stuId,lane){ return updateLessonLane(clsId,date,stuId,lane,'skipChecked',mrGradedMark(db.classRecords[clsId+'_'+date]?.[stuId],lane)); }
 async function updateLessonLane(clsId,date,stuId,lane,field,val){
   const key=clsId+'_'+date;
   db.classRecords[key]=db.classRecords[key]||{};
@@ -3462,7 +3473,20 @@ function onStepCourseChange(clsId,date,stuId,lane,val){
 function renderLessonLane(clsId,date,stuId,rec,lane){
   const name=MR_LANES[lane], part=mrLessonLanes(rec)[lane], last=lastRecordedStep(stuId,date,lane), at=`'${clsId}','${date}','${stuId}','${lane}'`;
   const rowKey=`${clsId}_${date}_${stuId}_${lane}`, graded=mrTextbookLane(rec,lane), adding=lessonLaneState().adding[rowKey];
-  return `<div class="class-record-box" data-lane="${lane}"><h4>${name}</h4>
+  const pick=(value,label,off)=>`<button type="button" class="btn sm ${part.status===value?(value==='skipped'?'':'gold'):'outline'}" style="font-size:10.5px;padding:4px 9px;${off?'opacity:.4;':''}" aria-pressed="${part.status===value}" ${off?`disabled title="적은 진도나 채점 기록이 있어 미기록으로 둘 수 없어요"`:''} onclick="setLaneStatus(${at},'${value}')">${label}</button>`;
+  const head=`<div class="class-record-box" data-lane="${lane}"><h4>${name}</h4>
+    <div role="group" aria-label="${name} 상태" style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:6px;">${pick('done','학습 진행')}${pick('skipped','학습 안 함')}${pick('','미기록',part.filled)}</div>`;
+  if(part.status==='skipped'){
+    const kept=mrLessonLines({lanes:{[lane]:{...part.kept,status:'done'}}},lessonLabelOf).find(l=>l.lane===lane), keptText=!part.kept.auto&&kept?[lessonStepText(kept),kept.detail].filter(Boolean).join(' · '):'';
+    return `${head}
+    ${part.conflict?`<div role="alert" style="font-size:11px;background:#fff3e0;border:1px solid #e0a040;border-radius:8px;padding:8px;margin-bottom:6px;"><b>⚠ 확인해 주세요.</b> ‘학습 안 함’인데 오늘 교재 채점 기록이 있어요${graded.length?` (${escapeHtml(graded.join(', '))})`:''}. 확인 전에는 보고서에 넣지 않습니다.
+      <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px;"><button type="button" class="btn sm gold" style="font-size:10.5px;" onclick="setLaneStatus(${at},'done')">학습 진행으로 바꾸기</button><button type="button" class="btn sm outline" style="font-size:10.5px;" onclick="keepLaneSkipped(${at})">학습 안 함 유지</button></div></div>`:''}
+    <div style="font-size:11px;color:#6f6958;">오늘은 ${name}을 하지 않은 날입니다.${part.conflict?'':' 보고서에는 ‘미진행’으로 나갑니다.'}</div>
+    ${last?`<div style="font-size:10px;color:#8a8674;margin-top:4px;">이전 진도(${fmtDate(last.date)}): ${escapeHtml(stepShortLabel(last.stepId)||'(삭제된 STEP)')} · 그대로 유지</div>`:''}
+    ${keptText?`<div style="font-size:10px;color:#8a8674;margin-top:4px;">오늘 적어 둔 내용은 지우지 않고 보관 중: ${escapeHtml(keptText)}</div>`:''}
+  </div>`;
+  }
+  return `${head}
     ${last?`<div style="font-size:10px;color:#8a8674;margin-bottom:5px;">지난 시간(${fmtDate(last.date)}): ${escapeHtml(stepShortLabel(last.stepId)||'(삭제된 STEP)')}${!part.stepId&&stepShortLabel(last.stepId)?` <button type="button" class="btn sm outline" style="font-size:10px;padding:2px 7px;" onclick="loadLastLane(${at})">지난 진도 불러오기</button>`:''}</div>`:''}
     ${renderStepPicker(rowKey,name,part.stepId,courseIdForStep(last?.stepId),`updateLessonLane(${at},'stepId',this.value)`,`onStepCourseChange(${at},this.value)`)}
     ${graded.length?`<div style="font-size:10.5px;color:#2c7a3d;margin-bottom:4px;">📗 교재 채점 진도: ${escapeHtml(graded.join(', '))}${part.auto?' <b>(자동 반영)</b>':' · 직접 적은 기록을 그대로 씁니다'}</div>`:''}
@@ -4402,6 +4426,9 @@ async function applyBulk(clsId,date){
   const att=document.getElementById('bulkAtt').value;
   const lane=document.getElementById('bulkStepType').value;
   const step=document.getElementById('bulkStep').value;
+  const status=document.getElementById('bulkLaneStatus').value;
+  if(step && (lane==='both'||(status&&status!=='done'))){ alert(lane==='both'?'진도(STEP)는 개념학습과 유형학습 중 하나를 골라 적용해주세요.':'‘학습 안 함’이나 ‘미기록’은 진도(STEP)와 함께 적용할 수 없어요.'); return; }
+  const lanes=step||status?(lane==='both'?Object.keys(MR_LANES):[lane]):[], held=[];
   const hw=document.getElementById('bulkHwComp').value;
   const study=document.getElementById('bulkStudyComp').value;
   const key=clsId+'_'+date;
@@ -4409,16 +4436,24 @@ async function applyBulk(clsId,date){
   (cls.studentIds||[]).forEach(stuId=>{
     const patch = {};
     if(att) patch.attendance=att;
-    if(step) patch.lanes={[lane]:{stepId:step,stepLabelSnapshot:lessonStepLabel(step)}};
+    lanes.forEach(one=>{
+      const now=mrLessonLanes(db.classRecords[key]?.[stuId])[one];
+      // 학생마다 따로 정해 둔 상태는 일괄 적용이 조용히 뒤집지 않는다: 학습 안 함인 학생의 진도, 오늘 진도·채점이 있는 학생의 학습 안 함·미기록.
+      const why=step&&!status&&now.status==='skipped'?'학습 안 함':(status==='skipped'||status==='none')&&now.filled&&now.status!=='skipped'?'오늘 진도·채점 있음':status==='none'&&now.filled?'보관 중인 진도 있음':'';
+      if(why){ held.push(`${studentById(stuId)?.name||''} ${MR_LANES[one]} (${why})`); return; }
+      (patch.lanes||={})[one]={...(step&&{stepId:step,stepLabelSnapshot:lessonStepLabel(step)}),...(status&&{status:status==='none'?'':status})};
+    });
     if(hw&&homeworkScoreValue(db.classRecords[key]?.[stuId])===null) patch.homeworkCompletionLevel=hw;
     if(study) patch.studyCompletionLevel=study;
     if(Object.keys(patch).length) upd[stuId]=patch;
   });
+  const heldText=held.length?`\n\n바꾸지 않은 학생 (개별로 확인해 주세요)\n· ${held.join('\n· ')}`:'';
+  if(!Object.keys(upd).length&&held.length){ alert('적용할 학생이 없어요.'+heldText); return; }
   if(!Object.keys(upd).length){ alert('적용할 항목을 먼저 선택해주세요. (진도는 개념/유형을 정하고 학년학기와 STEP까지 선택해야 해요)'); return; }
   // 수업기록은 최근 7일만 1회 읽어 오므로, 저장 성공 뒤 화면용 데이터(db)에도 직접 반영해야 바로 보인다.
   const before=db.classRecords[key]?JSON.parse(JSON.stringify(db.classRecords[key])):null;
   const merged={...(db.classRecords[key]||{})};
-  Object.keys(upd).forEach(id=>{ merged[id]={...(merged[id]||{}),...upd[id],...(upd[id].lanes&&{lanes:{...merged[id]?.lanes,[lane]:{...merged[id]?.lanes?.[lane],...upd[id].lanes[lane]}}})}; });
+  Object.keys(upd).forEach(id=>{ merged[id]={...(merged[id]||{}),...upd[id],...(upd[id].lanes&&{lanes:Object.keys(upd[id].lanes).reduce((all,one)=>({...all,[one]:{...all[one],...upd[id].lanes[one]}}),{...merged[id]?.lanes})})}; });
   db.classRecords[key]=merged;
   render();
   const ok=await fsSet('classRecords', key, upd);
@@ -4426,7 +4461,7 @@ async function applyBulk(clsId,date){
     if(before) db.classRecords[key]=before; else delete db.classRecords[key];
     render();
     alert('일괄 적용을 저장하지 못했어요. 기존 기록은 바뀌지 않았습니다. 다시 시도해주세요.');
-  }
+  }else if(heldText) alert('일괄 적용했어요.'+heldText);
 }
 
 function renderWeeklyPlan(cls, date){
@@ -9937,7 +9972,8 @@ ${comment}`;
   <button class="btn sm outline" style="margin-top:10px;" onclick="copyText(this)" data-text="${encodeURIComponent(text)}">텍스트 복사하기</button>`;
 }
 function renderDailyReportActions(studentId,date,classId,text,copyLabel,hasRecord){
-  const encoded=encodeURIComponent(text);
+  const encoded=encodeURIComponent(text), conflicts=mrLaneConflicts(db.classRecords[classId+'_'+date]?.[studentId]);
+  if(conflicts.length) return `<div style="font-size:11px;color:#a05a00;margin-top:6px;">⚠ ${conflicts.join('·')} 상태와 채점 기록이 달라요. 수업 기록에서 확인하면 복사할 수 있어요.</div>`;
   return `<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px;">
     <button class="btn sm outline" onclick="copyText(this)" data-text="${encoded}">${copyLabel}</button>
     ${hasRecord ? `<button class="btn sm outline" data-student="${escapeHtml(studentId)}" data-date="${escapeHtml(date)}" data-class="${escapeHtml(classId)}" data-text="${encoded}" onclick="recordDailyReportSent(this)">발송 기록 저장</button>` : ''}
@@ -13510,6 +13546,15 @@ function mrTextbookLane(rec, lane) {
     .forEach(function (row) { if (labels.indexOf(row.progressLabel) < 0) labels.push(row.progressLabel); });
   return labels;
 }
+// 그날 이 영역의 교재 채점 흔적(쪽·풀이 수). '학습 안 함'과 충돌하는지, 원장이 확인한 뒤 채점이 더 생겼는지 비교한다.
+function mrGradedMark(rec, lane) {
+  var rows = (rec && rec.textbookProgress) || {};
+  return Object.keys(rows).filter(function (id) { var row = rows[id]; return row && row.round === lane && (row.firstCount || row.retryCount || row.secondCount); }).sort()
+    .map(function (id) { return [id, rows[id].firstCount || 0, rows[id].retryCount || 0, rows[id].secondCount || 0].join(':'); }).join('|');
+}
+/* 상태(part.status): 'done' 학습 진행 · 'skipped' 학습 안 함 · '' 미기록. 상태를 고르지 않아도 적은 내용이나 교재 채점이 있으면 학습 진행이다.
+ * 학습 안 함이면 그날 내용은 진도로 세지 않고 part.kept에 그대로 돌려준다(저장된 기록은 지우지 않는다).
+ * 학습 안 함인데 채점 기록이 있으면 part.conflict. 원장이 '학습 안 함 유지'를 확인하면 그때의 채점 흔적을 skipChecked에 남긴다. */
 function mrLessonLanes(rec) {
   rec = rec || {};
   var legacy = rec.stepType === '유형' ? 'practice' : 'concept', out = {};
@@ -13522,6 +13567,14 @@ function mrLessonLanes(rec) {
     if (!part.stepId && !part.stepLabelSnapshot && !part.extraSteps.length) {
       var labels = mrTextbookLane(rec, lane);
       if (labels.length) { part.auto = true; part.stepLabelSnapshot = labels[0]; part.extraStepLabelSnapshots = labels.slice(1); }
+    }
+    var filled = Boolean(part.stepId || part.stepLabelSnapshot || part.extraSteps.length || mrHasText(part.lessonDetail));
+    part.status = own.status === 'skipped' ? 'skipped' : own.status === 'done' || filled ? 'done' : '';
+    part.filled = filled;
+    if (part.status === 'skipped') {
+      var graded = mrGradedMark(rec, lane);
+      part = { status: 'skipped', filled: filled, conflict: Boolean(graded) && own.skipChecked !== graded, kept: part, ownStep: part.ownStep, ownExtras: part.ownExtras,
+        stepId: '', stepLabelSnapshot: '', lessonDetail: '', extraSteps: [], extraStepLabelSnapshots: [] };
     }
     out[lane] = part;
   });
@@ -13537,6 +13590,12 @@ function mrLessonLines(rec, labelOf) {
     var detail = mrHasText(part.lessonDetail) ? String(part.lessonDetail).replace(/\s*\n+\s*/g, ' ').trim() : '';
     return { lane: lane, name: MR_LANES[lane], split: split, auto: Boolean(part.auto), step: step || '', extras: extras.filter(Boolean), detail: detail };
   }).filter(function (line) { return line.step || line.extras.length || line.detail; });
+}
+
+// 학습 안 함과 채점 기록이 어긋나 원장 확인이 필요한 영역 이름
+function mrLaneConflicts(rec) {
+  var lanes = mrLessonLanes(rec);
+  return Object.keys(MR_LANES).filter(function (lane) { return lanes[lane].conflict; }).map(function (lane) { return MR_LANES[lane]; });
 }
 
 function mrBuildMonthlyReport(input) {
@@ -13557,8 +13616,14 @@ function mrBuildMonthlyReport(input) {
   });
 
   // 2) 진도 + 수업 상세
-  var progress = [];
+  var progress = [], skips = {}, conflicts = [];
   records.forEach(function (r) {
+    // 학습 안 함은 진도 미달이 아니라 '미진행 일수'로만 센다. 결석한 날과 아직 확인하지 않은 충돌은 세지 않는다.
+    var lanes = mrLessonLanes(r.rec);
+    Object.keys(MR_LANES).forEach(function (lane) {
+      if (lanes[lane].conflict) conflicts.push(mrMd(r.date) + ' ' + MR_LANES[lane]);
+      else if (lanes[lane].status === 'skipped' && r.rec.attendance !== '결석') skips[lane] = (skips[lane] || 0) + 1;
+    });
     // lane은 나눠 적은 기록에만 붙인다. 예전 기록만 있는 달의 리포트는 '변화 없음'으로 그대로 남는다.
     mrLessonLines(r.rec, stepLabelOf).forEach(function (line) {
       var entry = { date: r.date, clsId: r.clsId, step: line.step, extras: line.extras, detail: line.detail };
@@ -13660,7 +13725,8 @@ function mrBuildMonthlyReport(input) {
   if(comp.scores.length) data.completeness.scores=comp.scores;
   var videos=mrVideoSummary(records.map(function (r) { return r.rec || {}; }));
   if(videos.total) data.videoHomework=videos;
-  return { data: data, text: mrRenderText(input.student, data, clsName, multi), sig: mrHash(JSON.stringify(data)) };
+  if(Object.keys(skips).length) data.laneSkips=skips;
+  return { data: data, text: mrRenderText(input.student, data, clsName, multi), sig: mrHash(JSON.stringify(data)), conflicts: conflicts };
 }
 
 function mrRenderText(student, d, clsName, multi) {
@@ -13676,12 +13742,13 @@ function mrRenderText(student, d, clsName, multi) {
   }
   L.push('');
   L.push('2. 진도와 수업 내용');
-  if (!d.progress.length) L.push('· ' + MR_NONE);
+  if (!d.progress.length && !d.laneSkips) L.push('· ' + MR_NONE);
   d.progress.forEach(function (p) {
     var head = (multi && clsName[p.clsId] ? '[' + clsName[p.clsId] + '] ' : '') + (p.lane ? MR_LANES[p.lane] + (p.step ? ' ' : '') : '') + (p.step || '');
     if (p.extras.length) head += (head ? ' + ' : '') + p.extras.join(', ');
     L.push('· ' + mrMd(p.date) + ' ' + head + (p.detail ? (head ? ' — ' : '') + p.detail : ''));
   });
+  if (d.laneSkips) L.push('· 미진행(진도 평가에서 제외): ' + Object.keys(MR_LANES).filter(function (lane) { return d.laneSkips[lane]; }).map(function (lane) { return MR_LANES[lane] + ' ' + d.laneSkips[lane] + '일'; }).join(', '));
   L.push('');
   L.push('3. 숙제 제출 이행');
   if (d.homework.hasPlan) {
@@ -13757,7 +13824,7 @@ function mrApplyGenerated(existing, built, nowISO, studentName) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { MR_VERSION: MR_VERSION, mrMonthRange: mrMonthRange, mrPrevMonthOf: mrPrevMonthOf, mrWeekStartsOfMonth: mrWeekStartsOfMonth, mrBuildMonthlyReport: mrBuildMonthlyReport, mrApplyGenerated: mrApplyGenerated, mrSubmissionKind: mrSubmissionKind, mrAddDays: mrAddDays, mrLessonLanes: mrLessonLanes, mrLessonLines: mrLessonLines };
+  module.exports = { mrLaneConflicts: mrLaneConflicts, mrGradedMark: mrGradedMark, MR_VERSION: MR_VERSION, mrMonthRange: mrMonthRange, mrPrevMonthOf: mrPrevMonthOf, mrWeekStartsOfMonth: mrWeekStartsOfMonth, mrBuildMonthlyReport: mrBuildMonthlyReport, mrApplyGenerated: mrApplyGenerated, mrSubmissionKind: mrSubmissionKind, mrAddDays: mrAddDays, mrLessonLanes: mrLessonLanes, mrLessonLines: mrLessonLines };
 }
 /* MONTHLY_CORE_END */
 
@@ -13824,6 +13891,7 @@ function mrInputForStudent(s,ym,raw){
 // 한 학생 문서를 트랜잭션으로 생성/갱신 → 중복 실행돼도 문서는 월·학생당 1개, 같은 자료면 변경 없음
 async function mrWriteOne(s,ym,raw){
   const built=mrBuildMonthlyReport(mrInputForStudent(s,ym,raw));
+  if(built.conflicts.length) return 'check'; // 학습 안 함과 채점 기록이 어긋난 날을 원장이 확인하기 전에는 만들지 않는다.
   const ref=fsdb.collection('monthlyReports').doc(mrDocId(ym,s.id));
   const nowISO=new Date().toISOString();
   return fsdb.runTransaction(async tx=>{
@@ -13842,9 +13910,9 @@ async function mrGenerate(onlyStuId){
   try{
     const raw=await mrFetchMonthData(ym);
     const targets=(db.students||[]).filter(s=>s.status!=='withdrawn' && (!onlyStuId||s.id===onlyStuId));
-    const count={create:0,update:0,newer:0,skip:0};
-    for(const s of targets){ const a=await mrWriteOne(s,ym,raw); count[a]=(count[a]||0)+1; }
-    st.msg=`완료 · 새로 ${count.create}명 · 갱신 ${count.update}명 · 수정본 보존+새 초안 알림 ${count.newer}명 · 변화 없음 ${count.skip}명`;
+    const count={create:0,update:0,newer:0,skip:0}, check=[];
+    for(const s of targets){ const a=await mrWriteOne(s,ym,raw); count[a]=(count[a]||0)+1; if(a==='check') check.push(s.name+' '+mrBuildMonthlyReport(mrInputForStudent(s,ym,raw)).conflicts.join(', ')); }
+    st.msg=`완료 · 새로 ${count.create}명 · 갱신 ${count.update}명 · 수정본 보존+새 초안 알림 ${count.newer}명 · 변화 없음 ${count.skip}명${check.length?` · ⚠ 확인 후 다시 만들기: ${check.join(' / ')} — ‘학습 안 함’인데 교재 채점 기록이 있어요. 반 화면의 수업 기록에서 확인해 주세요.`:''}`;
   }catch(e){ console.error('[월말 리포트 생성]',e); st.msg='월말 리포트를 만들지 못했어요. 기존 기록은 바뀌지 않았습니다. 다시 시도해주세요.'; }
   st.busy=''; await mrLoadDocs(ym);
 }
@@ -13950,13 +14018,13 @@ initFirebase();
 <script src="textbook-pdf-batch.js?v=20261216-shared-inbox"></script>
 <script src="textbook-shared-answers.js?v=20261216-shared-inbox"></script>
 <script src="alimtalk-templates.js?v=20261231c"></script>
-<script src="textbook-page-progress.js?v=20261231-lanes"></script>
+<script src="textbook-page-progress.js?v=20261231-state"></script>
 <script src="lesson-planner.js?v=20261231-lanes"></script>
 <script src="video-watch.js?v=20261230"></script>
 <script src="monthly-schedule.js?v=20261224-rounded-star"></script>
 <script src="quick-school-scores.js?v=20261217"></script>
 <script src="parent-contacts.js?v=20261231"></script>
-<script src="report-desk.js?v=20261231-lanes"></script>
+<script src="report-desk.js?v=20261231-state"></script>
 </body>
 </html>
 

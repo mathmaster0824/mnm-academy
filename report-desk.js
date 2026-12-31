@@ -59,7 +59,8 @@
         books.set(row.book, sum);
       }
       const last = lastStep(key);
-      return bullets([last && `${last.step} (${day(last.date)})`, ...[...books].map(([book, sum]) => `${book} 새 풀이 ${sum.count}문항${sum.graded ? ` · 정답률 ${share(sum.correct, sum.graded)}` : ''}`)].filter(Boolean));
+      const off = data.laneSkips?.[key];
+      return bullets([last && `${last.step} (${day(last.date)})`, ...[...books].map(([book, sum]) => `${book} 새 풀이 ${sum.count}문항${sum.graded ? ` · 정답률 ${share(sum.correct, sum.graded)}` : ''}`), off && `미진행 ${off}일 (진도 평가 제외)`].filter(Boolean));
     };
     // 최초 오답이 많은 유형. 문항 기록이 없는 달에는 수업 기록에 적은 오답 유형을 쓴다.
     const weak = new Map();
@@ -123,6 +124,7 @@
     return (db.students || []).filter(student => student.status !== 'withdrawn' && record.data()[student.id]).map(student => ({
       scope: { type: 'daily', studentId: student.id, studentName: student.name, period: date, classId },
       id: ['daily', student.id, date, classId].join('__'),
+      check: mrLaneConflicts(record.data()[student.id]).join('·'),
       auto: dailyValues(student.name, fmtDate(date), dailyReportParts(student, date, record.data()[student.id], cls?.dayGroup, classId)),
     }));
   }
@@ -134,8 +136,9 @@
     return (db.students || []).filter(student => student.status !== 'withdrawn').map(student => {
       const input = mrInputForStudent(student, month, raw);
       if (!input.records.length) return null;
-      return { scope: { type: 'monthly', studentId: student.id, studentName: student.name, period: month }, id: ['monthly', student.id, month].join('__'),
-        auto: monthlyValues({ name: student.name, month, data: mrBuildMonthlyReport(input).data, records: [...input.records].sort((a, b) => a.date.localeCompare(b.date)),
+      const report = mrBuildMonthlyReport(input);
+      return { check: report.conflicts.join(', '), scope: { type: 'monthly', studentId: student.id, studentName: student.name, period: month }, id: ['monthly', student.id, month].join('__'),
+        auto: monthlyValues({ name: student.name, month, data: report.data, records: [...input.records].sort((a, b) => a.date.localeCompare(b.date)),
           pages: pages.filter(page => page.studentId === student.id), tracks: db.practiceProgress[student.id]?.tracks || [], warnings: verifiedWarnings(student) }) };
     }).filter(Boolean);
   }
@@ -212,6 +215,8 @@
     form.onsubmit = event => { event.preventDefault(); store({ values: typed(), status: 'edited' }, '수정 내용을 저장했습니다.'); };
     approve.onclick = () => {
       if (approved) return store({ status: 'edited', approvedText: '', approvedAt: '' }, '승인을 취소했습니다.');
+      const unclear = row.type === 'daily' ? mrLaneConflicts(db.classRecords[row.classId + '_' + row.period]?.[row.studentId]) : [];
+      if (unclear.length) return ctx.say(`${unclear.join('·')}: ‘학습 안 함’인데 교재 채점 기록이 있습니다. 수업 기록에서 확인하고 새 기록을 반영한 뒤 승인해 주세요.`);
       const filled = preview();
       if (!filled.problems.length) store({ values: typed(), status: 'approved', approvedText: filled.text, approvedAt: new Date().toISOString() }, '승인했습니다. 발송은 되지 않았습니다.');
     };
@@ -225,11 +230,13 @@
     ctx.busy = button.disabled = true;
     ctx.say('기록을 모으는 중…');
     try {
-      const built = await (ctx.type === 'daily' ? buildDaily(ctx) : buildMonthly(ctx)), now = new Date().toISOString();
+      // '학습 안 함'과 교재 채점이 어긋난 학생은 원장이 확인할 때까지 초안을 만들거나 고치지 않는다.
+      const all = await (ctx.type === 'daily' ? buildDaily(ctx) : buildMonthly(ctx)), built = all.filter(row => !row.check), waiting = all.filter(row => row.check), now = new Date().toISOString();
       const saved = await Promise.all(built.map(({ id, scope, auto }) => transact(id, current => mergeReport(current, scope, auto, now))));
       const count = action => saved.filter(row => row.action === action).length;
       await show(ctx);
-      if (active === ctx) ctx.say(built.length ? `새 초안 ${count('created')}건 · 새 기록 반영 ${count('updated')}건 · 그대로 ${count('same')}건` : '수업 기록이 없어 만들 보고서가 없습니다.');
+      const notice = waiting.length ? ` · ⚠ 확인 후 다시 만들기: ${waiting.map(row => `${row.scope.studentName} ${row.check}`).join(' / ')} — ‘학습 안 함’인데 교재 채점 기록이 있습니다. 반 화면의 수업 기록에서 확인해 주세요.` : '';
+      if (active === ctx) ctx.say(all.length ? `새 초안 ${count('created')}건 · 새 기록 반영 ${count('updated')}건 · 그대로 ${count('same')}건${notice}` : '수업 기록이 없어 만들 보고서가 없습니다.');
     } catch (error) { if (active === ctx) ctx.say(problemErrorText(error)); }
     finally { ctx.busy = button.disabled = false; }
   }
@@ -248,16 +255,16 @@
       const daily = (await Promise.all(lessons.map(buildDaily))).flat();
       if (active !== ctx) return;
       const phones = Object.fromEntries(contacts.docs.map(doc => [doc.id, doc.data()]));
-      const made = [...[...daily, ...monthly].map(({ scope, auto }) => ({ type: scope.type, studentId: scope.studentId, name: scope.studentName, title: scope.type === 'daily' ? `${classById(scope.classId)?.name || ''} ${fmtDate(scope.period)}` : scope.period, values: auto })), ...books];
+      const made = [...[...daily, ...monthly].map(({ scope, auto, check }) => ({ ...(check && { reason: '학습 안 함과 채점 기록 확인 필요' }), type: scope.type, studentId: scope.studentId, name: scope.studentName, title: scope.type === 'daily' ? `${classById(scope.classId)?.name || ''} ${fmtDate(scope.period)}` : scope.period, values: check ? undefined : auto })), ...books];
       const summary = [`[보고서 4종 점검] ${ctx.month} · 재원생 ${students.length}명 · 받을 번호 확인 ${students.filter(student => parentContacts.recipients(student, phones[student.id]).length).length}명`];
       const sections = Object.keys(NAMES).map(type => {
         const rows = made.filter(row => row.type === type).map(row => ({ ...row, filled: row.values && Alimtalk.fill(type, row.values) }));
         const ready = rows.filter(row => row.filled), flawed = ready.filter(row => row.filled.problems.length), waiting = rows.filter(row => row.reason);
         const empty = Alimtalk.variablesOf(type).map(name => [name, ready.filter(row => !clean(row.values[name])).length]).filter(([, count]) => count);
-        const line = `${NAMES[type]}: 생성 ${ready.length}건 · 확인 필요 ${flawed.length}건${waiting.length ? ` · 완료 전 ${waiting.length}건` : ''}`;
+        const line = `${NAMES[type]}: 생성 ${ready.length}건 · 확인 필요 ${flawed.length}건${waiting.length ? ` · ${type.startsWith('book') ? '완료 전' : '확인 대기'} ${waiting.length}건` : ''}`;
         const tally = list => Object.entries(list.reduce((sum, text) => ({ ...sum, [text]: (sum[text] || 0) + 1 }), {})).map(([text, count]) => `${text} ${count}건`).join(', ');
         const problems = tally(flawed.flatMap(row => row.filled.problems).map(text => text.replace(/^\d+자로.*/, '1,000자 초과'))), reasons = tally(waiting.map(row => row.reason.replace(/\d+\/\d+쪽/, '진행 중').replace(/ \d+개/g, '')));
-        summary.push(line, ...[problems && '  확인: ' + problems, reasons && '  완료 전 이유: ' + reasons, empty.length && '  ‘해당 없음’으로 나오는 칸: ' + empty.map(([name, count]) => `${name} ${count}/${ready.length}`).join(', ')].filter(Boolean));
+        summary.push(line, ...[problems && '  확인: ' + problems, reasons && (type.startsWith('book') ? '  완료 전 이유: ' : '  확인 대기 이유: ') + reasons, empty.length && '  ‘해당 없음’으로 나오는 칸: ' + empty.map(([name, count]) => `${name} ${count}/${ready.length}`).join(', ')].filter(Boolean));
         return `<details data-type="${type}"><summary><b>${h(line)}</b></summary>${empty.length ? `<p><small>기록이 없어 ‘해당 없음’으로 나오는 칸: ${h(empty.map(([name, count]) => `${name} ${count}건`).join(', '))}</small></p>` : ''}
           ${ready.map(row => `<details><summary>${h(row.name)} · ${h(row.title)} · ${row.filled.length}자${row.filled.problems.length ? ' · ⚠ ' + h(row.filled.problems.join(' ')) : ''}</summary><pre style="white-space:pre-wrap;background:#faf8f2;padding:12px;border-radius:9px;font-family:inherit;">${h(row.filled.text)}</pre></details>`).join('')}
           ${waiting.length ? `<ul>${waiting.map(row => `<li>${h(row.name)} · ${h(row.title)} — ${h(row.reason)}</li>`).join('')}</ul>` : ''}${rows.length ? '' : '<p>해당하는 기록이 없습니다.</p>'}</details>`;
