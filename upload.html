@@ -127,6 +127,7 @@
 <!-- Google Identity Services (유튜브 업로드용 OAuth) -->
 <script src="https://accounts.google.com/gsi/client"></script>
 
+<script src="video-order.js?v=20261231b"></script>
 <script>
 /* =========================================================
    ⚠️ 아래 두 값만 원장님이 직접 채워주세요 (README.md 참고)
@@ -213,7 +214,7 @@ async function loadData(user=fauth?.currentUser){
   try{
     const snap=await deadline(fsdb.collection('courses').get({source:'server'}),15000,'교육과정 서버 응답이 지연됐습니다.');
     if(request!==courseRequest || !director()) return;
-    db.courses=snap.docs.map(d=>({...d.data(),id:d.id})).filter(c=>c.id && typeof c.name==='string' && c.name.trim());
+    db.courses=snap.docs.map(d=>textbookCourse({...d.data(),id:d.id})).filter(c=>c.id && typeof c.name==='string' && c.name.trim());
     if(!db.courses.length) throw new Error('수학훈련소에 등록된 교육과정이 없습니다.');
     courseReady=true;
     renderCourseSelect();

@@ -284,7 +284,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <link rel="modulepreload" href="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.min.mjs">
 
-<script src="video-order.js?v=20261231"></script>
+<script src="video-order.js?v=20261231b"></script>
 <script>
 /* =========================================================
    M&m 수학훈련소 - Firebase(Firestore) 기반 실서비스 버전
@@ -575,7 +575,7 @@ function attachCoreListeners(){
       });
       scheduleRender();
     }, err=>{ setConnStatus(false); }),
-    fsdb.collection('courses').onSnapshot(snap=>{ db.courses = snap.docs.map(d=>({id:d.id, ...d.data()})); scheduleRender(); }),
+    fsdb.collection('courses').onSnapshot(snap=>{ db.courses = snap.docs.map(d=>textbookCourse({id:d.id, ...d.data()})); scheduleRender(); }),
     // videos는 첫 화면에 필요하지 않으므로 수업/영상 화면 진입 때만 불러온다.
     fsdb.collection('weekendSettings').doc('main').onSnapshot(doc=>{
       db.weekendSettings = doc.exists ? doc.data() : {enabled:false};
@@ -1384,7 +1384,7 @@ function attachDirectorViewListeners(v){
   if(!session || session.mode!=='director') return;
   const addArray=(col)=>{
     viewUnsubscribers.push(fsdb.collection(col).onSnapshot(snap=>{
-      db[col]=snap.docs.map(d=>({id:d.id,...d.data()})); loadedViewData.add(col); scheduleRender();
+      db[col]=snap.docs.map(d=>({id:d.id,...d.data(),...(col==='videos'?{unit:textbookUnitName(d.data().unit)}:{})})); loadedViewData.add(col); scheduleRender();
     },roleListenerError(col)));
   };
   const addMap=(col)=>{
@@ -5359,12 +5359,12 @@ function deleteCourse(id){
 async function addStep(courseId){
   const el=document.getElementById('stepInput_'+courseId); if(!el.value.trim())return;
   const c = courseById(courseId);
-  const newSteps = [...(c.steps||[]), {id:uid('step'), name:el.value.trim()}];
+  const newSteps = [...(c.rawSteps||c.steps||[]), {id:uid('step'), name:el.value.trim()}];
   await fsSet('courses', courseId, {steps:newSteps});
 }
 async function deleteStep(courseId,stepId){
   const c = courseById(courseId);
-  const newSteps = (c.steps||[]).filter(s=>s.id!==stepId);
+  const newSteps = (c.rawSteps||c.steps||[]).filter(s=>s.id!==stepId);
   await fsSet('courses', courseId, {steps:newSteps});
 }
 
@@ -14014,7 +14014,7 @@ initFirebase();
 <script src="textbook-shared-answers.js?v=20261216-shared-inbox"></script>
 <script src="alimtalk-templates.js?v=20261231c"></script>
 <script src="textbook-page-progress.js?v=20261231-partial"></script>
-<script src="lesson-planner.js?v=20261231-lanes"></script>
+<script src="lesson-planner.js?v=20261231-textbook"></script>
 <script src="video-watch.js?v=20261230"></script>
 <script src="monthly-schedule.js?v=20261224-rounded-star"></script>
 <script src="quick-school-scores.js?v=20261217"></script>

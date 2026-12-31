@@ -12,14 +12,15 @@ const results = []; const check = (n, ok, d) => { results.push(ok); console.log(
     document.getElementById('loginScreen').style.display = 'none'; document.getElementById('appShell').style.display = 'block';
     session = { mode: 'director' }; window.todayISO = () => '2026-12-31'; window.academicTodayISO = () => '2026-12-31';
     // 운영에는 미적분1이 '[고등] 미적분'으로, 확통보다 늦게 등록되어 있다
-    db.courses = SEED_DATA.courses.map((c, i) => ({ id: 'c' + i, name: c.name === '[고등] 미적분1' ? '[고등] 미적분' : c.name, steps: c.steps.map((n, j) => ({ id: 's' + i + '_' + j, name: n })) })).reverse();
+    db.courses = SEED_DATA.courses.map((c, i) => textbookCourse({ id: 'c' + i, name: c.name === '[고등] 미적분1' ? '[고등] 미적분' : c.name, steps: c.steps.map((n, j) => ({ id: 's' + i + '_' + j, name: n })) })).reverse();
+    window.__raw = Object.fromEntries(SEED_DATA.courses.map((c) => [c.name, c.steps]));
     db.students = [1, 2].map((n) => ({ id: 'stu_' + n, name: '가짜' + n, code: String(n), status: 'active', grade: '중1' }));
     db.classes = [{ id: 'cls_x', name: 'X반', dayGroup: 'mon-wed', studentIds: ['stu_1', 'stu_2'] }]; window.__store.classes = { cls_x: db.classes[0] };
     window.__order = ['초2-2학기', '초3-1학기', '초3-2학기', '초4-1학기', '초4-2학기', '초5-1학기', '초5-2학기', '초6-1학기', '초6-2학기', '중1-1학기', '중1-2학기', '중2-1학기', '중2-2학기', '중3-1학기', '중3-2학기', '공수 1', '공수 2', '대수', '미적분', '확통'];
     window.__want = {}; const all = [];
     window.__order.forEach((nm) => {
       const c = db.courses.find((x) => x.name.endsWith('] ' + nm)); if (!c) throw new Error('과정 없음 ' + nm);
-      const units = UNIT_LIST_OVERRIDES[c.name] || [...new Set(c.steps.map((s) => s.name.split('>')[0].trim()))], L = [];
+      const units = UNIT_LIST_OVERRIDES[c.name] || [...new Set(c.steps.map((s) => s.name.split('>')[0].trim()))].sort((a, b) => parseInt(a.slice(5)) - parseInt(b.slice(5))), L = [];
       units.forEach((u, i) => [2, 6, 10].forEach((n) => L.push({ title: `${['하', '가', '나', '다'][i % 4]}개념 ${n}. 설명`, videoType: '개념', unit: u })));
       ({ '초': ['개념책', '유형책', '연산책', '쎈', '최상위'], '중': ['개념책', '익힘책', '연산책', '최상위라이트', '일품'], '고': ['CODI', '라쎈', '마플시너지', '고쟁이'] })[courseGradeLevel(c.id)].forEach((b) => units.forEach((u) => ['유형 2 1번', '유형 2 10번', '유형 11 1번'].forEach((t) => L.push({ title: `${b} ${t}`, videoType: '유형', book: b, unit: u }))));
       L.forEach((v, i) => { v.id = `${c.id}_${i}`; v.courseId = c.id; v.url = 'https://v/' + v.id; }); window.__want[c.id] = L.map((v) => v.id); all.push(...L);
@@ -31,6 +32,13 @@ const results = []; const check = (n, ok, d) => { results.push(ok); console.log(
     window.render = () => {};
     return window.__order.map((nm) => db.courses.find((x) => x.name.endsWith('] ' + nm)).id);
   });
+  // 교과서 단원 순서: 번호와 순서가 함께 맞고, STEP은 하나도 빠지지 않는다
+  { const T = await page.evaluate(() => ['초5-1', '초5-2', '초6-1'].map((n) => { const c = db.courses.find((x) => x.name.includes(n)), ids = (L) => L.map((s) => s.id).sort().join();
+      return { u: courseUnitsList(c.id).join('|'), ok: ids(c.steps) === ids(c.rawSteps) && c.rawSteps.map((s) => s.name).join() === window.__raw[c.name].join() && textbookCourse(c).steps === c.steps }; }));
+    const W = ['Unit 1. 자연수의 혼합계산|Unit 2. 약수와 배수|Unit 3. 대응관계|Unit 4. 약분과 통분|Unit 5. 분수의 덧셈과 뺄셈 (통분)|Unit 6. 다각형의 둘레와 넓이', 'Unit 1. 수의 범위와 어림하기|Unit 2. 분수의 곱셈|Unit 3. 도형의 합동과 대칭|Unit 4. 소수의 곱셈|Unit 5. 직육면체와 정육면체|Unit 6. 평균과 가능성', 'Unit 1. 분수의 나눗셈|Unit 2. 각기둥과 각뿔|Unit 3. 소수의 나눗셈|Unit 4. 비와 비율|Unit 5. 여러가지 그래프|Unit 6. 부피와 겉넓이'];
+    check('초5-1·초5-2·초6-1 단원이 교과서 번호와 순서, STEP은 그대로', T.every((t, i) => t.ok && t.u === W[i]), JSON.stringify(T));
+    const others = await page.evaluate(() => db.courses.filter((c) => !c.rawSteps).every((c) => c.steps.map((s) => s.name).join() === window.__raw[c.name === '[고등] 미적분' ? '[고등] 미적분1' : c.name].join()) && db.courses.filter((c) => c.rawSteps).length === 3);
+    check('다른 17개 학년학기의 단원과 STEP은 바뀌지 않음', others); }
   const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]); const first = (a, b) => { const i = a.findIndex((x, k) => x !== b[k]); return `${i}번째 ${a[i]} ≠ ${b[i]}`; };
   const want = await page.evaluate(() => window.__want), wantAll = await page.evaluate(() => window.__wantAll);
   { const g = await page.evaluate(() => sortedCourses().map((c) => c.id)); check('학년학기 목록 20개: 초2-2 → … → 대수 → 미적분 → 확통', same(g, courses), g.join()); }
@@ -74,7 +82,7 @@ const results = []; const check = (n, ok, d) => { results.push(ok); console.log(
     Object.entries(VIDEO_MOTION_MAP).forEach(([s, [u, p]]) => p.split('|').forEach((_, i) => L.push({ id: s + '#' + (i + 1), title: `[모션] 이름 ${i + 1}. 내용`, url: `https://mathmaster0824.github.io/mnm-academy/motion/${s}/?c=${101 + i}`, courseId: C(s), unit: courseUnitsList(C(s))[u], videoType: '개념' })));
     return { n: L.length, got: sortVideos(window.__shuffle(L)).map((v) => v.id), empty: L.filter((v) => !v.unit).length };
   });
-  { const slugs = [...new Set(real.got.map((x) => x.split('#')[0]))], W = '4-1-1 4-1-2 4-1-3 4-1-4 4-1-5 4-1-6 5-1-1 5-1-2 5-1-4 5-1-5 5-1-3 5-1-6 6-1-1 6-1-3 6-1-4 6-1-5 6-1-2 6-1-6 m1-1-1 m1-1-2 m1-1-3 m1-1-4 m1-1-5 m2-1-1 m2-1-2 m2-1-3 m2-1-4 m2-1-5 m3-1-1 m3-1-2 m3-1-3 m3-1-4 h1-1-1 h1-1-2'.split(' ');
+  { const slugs = [...new Set(real.got.map((x) => x.split('#')[0]))], W = '4-1-1 4-1-2 4-1-3 4-1-4 4-1-5 4-1-6 5-1-1 5-1-2 5-1-3 5-1-4 5-1-5 5-1-6 6-1-1 6-1-2 6-1-3 6-1-4 6-1-5 6-1-6 m1-1-1 m1-1-2 m1-1-3 m1-1-4 m1-1-5 m2-1-1 m2-1-2 m2-1-3 m2-1-4 m2-1-5 m3-1-1 m3-1-2 m3-1-3 m3-1-4 h1-1-1 h1-1-2'.split(' ');
     const nums = slugs.every((s) => { const L = real.got.filter((x) => x.startsWith(s + '#')).map((x) => +x.split('#')[1]); return L.every((n, i) => n === i + 1); });
     check(`운영 모션 묶음 ${real.n}개: 교육과정 단원 순서, 묶음 번호 1, 2, … 순서`, same(slugs, W) && nums && !real.empty, slugs.join()); }
   // 이미 부여한 숙제: 뒤섞인 순서로 저장되어 있고, 옛 유튜브 영상(보관함에서 지워짐)과 모션 낱개·묶음이 섞여 있다

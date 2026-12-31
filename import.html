@@ -113,6 +113,7 @@
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore-compat.js"></script>
 <script src="https://accounts.google.com/gsi/client"></script>
 
+<script src="video-order.js?v=20261231b"></script>
 <script>
 const firebaseConfig = {
   apiKey: "AIzaSyA4Uf5jRBd5K9CKU-W4l0Rk5KvQDp-Rq2M",
@@ -155,7 +156,7 @@ async function loadData(){
     fsdb.collection('courses').get(),
     fsdb.collection('videos').get()
   ]);
-  db.courses = courseSnap.docs.map(d=>({id:d.id, ...d.data()}));
+  db.courses = courseSnap.docs.map(d=>textbookCourse({id:d.id, ...d.data()}));
   db.existingUrls = new Set(videoSnap.docs.map(d=>d.data().url).filter(Boolean));
   renderCourseSelects();
 }
@@ -184,7 +185,7 @@ function courseUnitsList(courseId){
   if(!course.steps) return [];
   const seen = new Set(); const units = [];
   course.steps.forEach(s=>{
-    const unit = s.split('>')[0].trim();
+    const unit = String(s?.name||s||'').split('>')[0].trim();
     if(!seen.has(unit)){ seen.add(unit); units.push(unit); }
   });
   return units;

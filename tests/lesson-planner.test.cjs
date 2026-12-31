@@ -143,3 +143,16 @@ test('limits forecasts to the selected STEP range and skips earlier verified tex
   assert.throws(()=>saveOverride(batch,trackId,today,['e'],courses,today),/현재 과정/);
   assert.equal(saveSettings(batch,trackId,{...settings,startDate:today},courses).tracks[trackId].endStepId,'d');
 });
+
+test('교과서 순서로 바뀐 과정: 예전 계획은 원래 범위의 STEP을 지키고 순서만 바뀌며, 새 계획은 교과서 순서의 범위를 쓴다',()=>{
+  const S=(id,u)=>({id,name:`Unit ${u} > STEP`});
+  const raw=[S('a',1),S('yak',3),S('bun',4),S('dae',5),S('da',6)], book=[raw[0],raw[3],raw[1],raw[2],raw[4]]; // 대응관계가 5 → 3단원
+  const changed=[{id:'original-course',steps:book,rawSteps:raw}];
+  const old={tracks:{[trackId]:{courseId:'original-course',startDate:'2026-12-01',startStepId:'yak',endStepId:'dae',stepsPerLesson:1,overrides:{}}}};
+  const run=student=>slots(forecast({student,trackId,courses:changed,cls,today,records:[]})).map(row=>row[1]);
+  assert.deepEqual(run(old),['dae','yak','bun']);
+  const fresh=saveSettings({},trackId,{...settings,startStepId:'dae'},changed);
+  assert.equal(fresh.tracks[trackId].stepOrder,'textbook');
+  assert.deepEqual(run(fresh),['dae','yak','bun','da']);
+  assert.equal(saveSettings({},trackId,settings,courses).tracks[trackId].stepOrder,undefined);
+});

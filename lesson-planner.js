@@ -44,10 +44,17 @@
     };
   }
   function planSteps(plan, courses) {
-    const steps = courses.find(course=>course.id===plan?.courseId)?.steps || [];
+    const course = courses.find(row=>row.id===plan?.courseId);
+    // 교과서 순서로 바뀐 과정(rawSteps): 그전에 세운 계획은 원래 범위의 STEP을 그대로 두고, 나오는 순서만 교과서대로 한다.
+    const before = course?.rawSteps && plan?.stepOrder!=='textbook';
+    const steps = (before ? course.rawSteps : course?.steps) || [];
     const origin = steps.findIndex(step=>step.id===plan?.startStepId);
     const end = plan?.endStepId ? steps.findIndex(step=>step.id===plan.endStepId) : steps.length-1;
-    return origin<0 || end<origin ? [] : steps.slice(origin,end+1);
+    if (origin<0 || end<origin) return [];
+    const range = steps.slice(origin,end+1);
+    if (!before) return range;
+    const ids = new Set(range.map(step=>step.id));
+    return course.steps.filter(step=>ids.has(step.id));
   }
   function actualProgress({student, records, courses, trackId, today, steps}) {
     const byTrack = new Map(Object.entries(student.tracks || {}).filter(([id])=>Object.hasOwn(tracks,id)).map(([id,plan])=>[
@@ -150,7 +157,7 @@
     const prior = student.tracks?.[trackId];
     const sameCourse=prior?.courseId===input.courseId;
     const endStepId=input.endStepId ?? (sameCourse?prior?.endStepId:'');
-    const plan={courseId:input.courseId,startDate:input.startDate,startStepId:input.startStepId,...(endStepId&&{endStepId})};
+    const plan={courseId:input.courseId,startDate:input.startDate,startStepId:input.startStepId,...(endStepId&&{endStepId}),...(course?.rawSteps&&{stepOrder:'textbook'})};
     if (!Object.hasOwn(tracks,trackId) || !validDate(input.startDate) || !planSteps(plan,courses).length ||
       !Number.isInteger(stepsPerLesson) || stepsPerLesson<1 || stepsPerLesson>course.steps.length) {
       throw new Error('과정, 시작일, STEP 범위, 회차당 STEP 수를 확인해 주세요.');
@@ -562,7 +569,7 @@
       const cls={...classSnap.data(),id:classSnap.id};
       const book={...bookSnap.data(),id:bookSnap.id};
       const uniqueTitle=books.filter(row=>bookTitle(row.title)===bookTitle(book.title)).length===1;
-      const courses=[{...courseSnap.data(),id:courseSnap.id}];
+      const courses=[textbookCourse({...courseSnap.data(),id:courseSnap.id})];
       const plan=saveSettings({},trackId,input,courses).tracks[trackId];
       const steps=planSteps(plan,courses);
       const mapped=new Set((book.progressPlans?.[roundFor(trackId)]?.ranges||[]).map(range=>range.stepId));
