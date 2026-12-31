@@ -30,6 +30,8 @@
       if(!p.group||!p.middleUnit)return at+'단원 정보가 없습니다.';
       if(!isImage(p.image)||(p.solutionImage&&!isImage(p.solutionImage)))return at+'이미지가 올바르지 않습니다.';
       if(p.type!=='constructed'&&!has(p.answer))return at+'정답이 없습니다.';
+      if(p.gradingGuide!==undefined&&(p.type!=='constructed'||typeof p.gradingGuide!=='string'||p.gradingGuide.length>2000))return at+'채점 기준 글이 올바르지 않습니다.';
+      if(p.type==='constructed'&&(p.autoGrade===true||p.answerSpec))return at+'직접 채점 문항은 자동 채점할 수 없습니다.';
       if(p.type==='mc'&&!/^[1-5]$/.test(p.answer))return at+'객관식 정답은 1~5여야 합니다.';
       if(whole&&!book.pageTotals[p.page])return at+'쪽 정보가 교재와 맞지 않습니다.';
       if(p.answerSpec){const e=AG.specError(p.answerSpec,p.type);if(e)return at+e;if(p.autoGrade===true&&AG.grade(p.answerSpec,p.answer)!=='correct')return at+'정답과 채점 기준이 서로 맞지 않습니다.'}
@@ -52,7 +54,7 @@
       occurrenceId:p.id,sourceKey,sourceKeys:[sourceKey],originTypes:['bundle'],dedupFingerprint:'bundle1:'+p.id,dedupFingerprintVersion:'bundle-1',dedupMode:'bundle',status:'active',createdAt:now,updatedAt:now};
     Object.assign(problem,TM.typeFields(p.id)||{});   // 원장이 확정한 유형표에 있는 문항만 유형을 연결한다
     problem.searchTokens=searchTokens(problem);
-    const key={problemId:p.id,answer,acceptedAnswers:answer?[answer]:[],explanation:'',explanationPhotos:solution?[solution.url]:[],autoGradeAllowed:p.autoGrade===true,answerVerify:p.autoGrade===true?'choice-or-number':'unverified',
+    const key={problemId:p.id,answer,acceptedAnswers:answer?[answer]:[],explanation:p.gradingGuide||'',explanationPhotos:solution?[solution.url]:[],autoGradeAllowed:p.autoGrade===true,answerVerify:p.autoGrade===true?'choice-or-number':'unverified',
       answerVerifyBasis:p.basis||'',answerSourceFile:book.title,answerSourcePage:p.page||null,answerLinkBasis:'student-teacher-overlay',updatedAt:now};
     if(p.answerSpec)key.answerSpec=p.answerSpec;   // 정답 종류별 채점 기준(answer-grading.js)
     return {problem,key};
@@ -68,6 +70,14 @@
     const f=TM.missingType(id,cur);if(!f)return false;
     await d.db.update('problems',id,f);
     if(stable(await d.db.get('problems',id))!==stable({...cur,...f}))throw new Error('유형 연결 뒤 다른 칸이 달라졌습니다');
+    return true;
+  }
+  // 이미 등록된 정답에 '단위 필수' 표시만 빠져 있으면 그 칸만 채운다. 정답·단위가 조금이라도 다르면 건드리지 않는다.
+  async function fillUnit(d,p){
+    if(!p.answerSpec||p.answerSpec.unitRequired!==true)return false;
+    const k=await d.db.get('problemKeys',p.id);if(!k||!k.answerSpec||'unitRequired' in k.answerSpec||stable({...k.answerSpec,unitRequired:true})!==stable(p.answerSpec))return false;
+    const f={answerSpec:{...k.answerSpec,unitRequired:true}};await d.db.update('problemKeys',p.id,f);
+    if(stable(await d.db.get('problemKeys',p.id))!==stable({...k,...f}))throw new Error('단위 표시 뒤 다른 칸이 달라졌습니다');
     return true;
   }
   async function linkTypes(d,onStep){
@@ -130,10 +140,10 @@
     // 로그인 없이 그림이 열리는 상태면 교재·정답 자료를 한 장도 올리지 않는다.
     if(d.storage.isLocked&&!await d.storage.isLocked())throw new Error('교재 그림 보호가 아직 켜지지 않아 등록하지 않았습니다. 저장된 것은 없습니다');
     const before=await snapshot(d.entries),fresh=b.problems.filter(p=>!before.has('problems/'+p.id)),test=testPick(fresh),testIds=new Set(test.map(p=>p.id));
-    const r={title:b.book.title,total:b.problems.length,saved:0,exists:0,keyFilled:0,typeFilled:0,failed:[],tested:test.length,testFailed:[],stopped:false,changedExisting:[]};
+    const r={title:b.book.title,total:b.problems.length,saved:0,exists:0,keyFilled:0,typeFilled:0,unitFilled:0,failed:[],tested:test.length,testFailed:[],stopped:false,changedExisting:[]};
     let done=0;const mine=new Set();
     const pool=async(rows,label)=>{let next=0,streak=0;await Promise.all(Array.from({length:PARALLEL},async()=>{while(next<rows.length&&!r.stopped){const p=rows[next++];
-      try{const s=await registerOne(d,b.book,p);r[s]++;if(s==='keyFilled')mine.add('problemKeys/'+p.id);if(s!=='saved'&&await fillType(d,p.id,await d.db.get('problems',p.id))){r.typeFilled++;mine.add('problems/'+p.id)}streak=0}catch(e){r.failed.push({id:p.id,reason:String(e&&e.message||e).slice(0,160)});if(++streak>=3)r.stopped=true}
+      try{const s=await registerOne(d,b.book,p);r[s]++;if(s==='keyFilled')mine.add('problemKeys/'+p.id);if(s!=='saved'&&await fillType(d,p.id,await d.db.get('problems',p.id))){r.typeFilled++;mine.add('problems/'+p.id)}if(s==='exists'&&await fillUnit(d,p)){r.unitFilled++;mine.add('problemKeys/'+p.id)}streak=0}catch(e){r.failed.push({id:p.id,reason:String(e&&e.message||e).slice(0,160)});if(++streak>=3)r.stopped=true}
       done++;onStep(done,r.total,label);if(done%20===0&&d.beat)await d.beat().catch(()=>{})}}))};
     await pool(test,'시험 등록');
     for(const p of test)if(!r.failed.some(f=>f.id===p.id)){const e=await verifyOne(d,p);if(e)r.testFailed.push({id:p.id,reason:e})}

@@ -2030,7 +2030,7 @@ function weekDates(weekStart){
    휴대폰은 앱 탭을 며칠씩 열어 둔 채로 쓰기 때문에, 고친 버전이 올라가도 예전 화면이 계속 돌 수 있다.
    예전 화면은 지금 보안 규칙과 맞지 않아 저장이 막힐 수 있으므로, 새 버전이 올라오면 새로 고침을 안내한다.
    (배포할 때마다 APP_BUILD 값을 바꾼다) */
-const APP_BUILD='2026-12-30a';
+const APP_BUILD='2026-12-31b';
 let newVersionReady=false, versionCheckAt=0;
 async function checkAppVersion(force){
   if(location.protocol==='file:') return false;
@@ -12844,7 +12844,7 @@ function renderProblemRepository(){
   const f=problemStore.filter, rows=problemFilteredItems(), selected=problemStore.selected.size;
   const grades=['초4','초5','초6','중1','중2','중3','고1','고2','고3'];
   return `<h1 class="page-title">🧩 문제저장소</h1><p class="page-sub">문제는 로그인 때 불러오지 않습니다. 검색 조건이 있으면 서버 인덱스로 후보를 좁힌 뒤 60개 단위로 조회합니다.</p><div class="tabs2"><span class="badge gray">검수 승인된 문제 DB</span><button onclick="goto('problemWorkshop')">🛠️ 문제공작소 열기</button></div>
-  ${typeof renderProblemAudit==='function'?renderProblemAudit():''}
+  ${typeof renderProblemAudit==='function'?renderProblemAudit():''}${typeof renderReviewAudit==='function'?renderReviewAudit():''}
   ${typeof renderProblemBundleImport==='function'?renderProblemBundleImport():''}
   <div class="card" style="margin-bottom:12px;"><div class="row" style="gap:8px;flex-wrap:wrap;align-items:end;">
     <label style="flex:2;min-width:180px;font-size:11px;">검색<input value="${escapeHtml(f.q)}" oninput="setProblemFilter('q',this.value)" placeholder="문제·교재·출처 검색" style="width:100%;margin-top:4px;"></label>
@@ -13093,6 +13093,11 @@ const ANSWER_UNKNOWN='모름';
 function isUnknownAnswer(value){return String(value??'').trim()===ANSWER_UNKNOWN;}
 function unknownAnswerResult(){return {state:'unknown',earnedPoints:0};}
 function answerResultLabel(state){return state==='correct'?'○':state==='wrong'?'×':state==='unknown'?'모름':'확인중';}
+// 확인중이던 문항이 원장 결정 없이 0점 오답으로 저장됐을 가능성. 고친 뒤 저장분에는 decided 표시가 있어 해당하지 않는다(판정만 하고 기록은 바꾸지 않는다).
+function silentZeroReview(sub,i){
+  const f=sub?.review?.finalResults?.[i],a=sub?.autoResults?.[i];
+  return !!f&&f.decided!==true&&f.state==='wrong'&&Number(f.earnedPoints||0)===0&&(!a||a.earnedPoints===null||a.earnedPoints===undefined);
+}
 function answerUnknownQuestionId(aid,sid,index){return 'answer_unknown_'+encodeURIComponent(JSON.stringify([aid,sid,index]));}
 function answerSheetDraft(aid,sid,index){
   const all=currentSubState.answerSheetDrafts||(currentSubState.answerSheetDrafts={});
@@ -13196,7 +13201,7 @@ function localGradeProblem(problem, answer){
   // 정답 종류가 정해진 문항은 그 기준으로 채점한다. 꼴이 다르거나 읽지 못한 답은 '확인중'으로 남긴다.
   if(problem.answerSpec){
     const state=MnmAnswerGrading.grade(problem.answerSpec,answer);
-    return {state,earnedPoints:state==='correct'?Number(problem.points||1):state==='wrong'?0:null};
+    return {state,earnedPoints:state==='correct'?Number(problem.points||1):state==='wrong'?0:null,...(state==='pending'&&MnmAnswerGrading.unitMissing(problem.answerSpec,answer)?{note:'unit'}:{})};
   }
   const accepted=candidates.map(normalizeAnswerValue);
   const correct=accepted.includes(given);
@@ -13236,8 +13241,9 @@ function renderOneStudentAnswerSheet(a,stuId){
   const results=(sub.review&&sub.review.finalResults)||sub.autoResults||[];
   const wrongIndexes=results.map((r,i)=>r&&r.state==='wrong'&&!isUnknownAnswer((sub.originalAnswers||[])[i])?i:-1).filter(i=>i>=0);
   const gradingPending=results.some(r=>r&&r.state==='grading');
+  const waiting=gradingPending?0:results.filter(r=>r&&r.state==='pending').length;
   const allReasons=!gradingPending && wrongIndexes.every(i=>sub.wrongReasons&&sub.wrongReasons[i]);
-  return `<div class="card"><div class="row between"><div><b>${escapeHtml(a.title||'문제세트')}</b><div style="font-size:11px;color:#8a8674;">${sub.review?.finalizedAt?'원장 최종확인 완료':gradingPending?'채점 결과 대기':'제출 완료'}</div></div>${sub.learningCompletedAt?'<span class="badge green">학습 완료</span>':gradingPending?'<span class="badge gray">채점중</span>':'<span class="badge yellow">오답 확인중</span>'}</div>
+  return `<div class="card"><div class="row between"><div><b>${escapeHtml(a.title||'문제세트')}</b><div style="font-size:11px;color:#8a8674;">${sub.review?.finalizedAt?'원장 최종확인 완료':gradingPending?'채점 결과 대기':'제출 완료'}</div></div>${sub.learningCompletedAt?'<span class="badge green">학습 완료</span>':gradingPending?'<span class="badge gray">채점중</span>':(waiting?`<span class="badge gray">선생님 확인중 ${waiting}문항</span>`:'')+(wrongIndexes.length?` <span class="badge yellow">오답 ${wrongIndexes.length}문항</span>`:'')}</div>
     <div style="margin-top:10px;">${problems.map((p,i)=>{const r=results[i]||{state:p.type==='constructed'?'pending':'pending'};const mark=answerResultLabel(r.state);const markColor=r.state==='correct'?'var(--green)':r.state==='wrong'||r.state==='unknown'?'var(--red)':'var(--gold)';return `<div style="padding:8px 0;border-bottom:1px solid var(--line);"><div class="row"><b style="width:42px;">${p.no||i+1}번</b><span style="min-width:90px;">${escapeHtml((sub.originalAnswers||[])[i]||'(서술형)')}</span><b style="color:${markColor};font-size:17px;">${mark}</b></div>${isUnknownAnswer((sub.originalAnswers||[])[i])?`<div style="margin:5px 0 0 42px;">${renderUnknownQuestionUpload(a.id,stuId,i)}</div>`:''}${r.state==='wrong'&&!isUnknownAnswer((sub.originalAnswers||[])[i])?`<select style="margin:6px 0 0 42px;" onchange="saveWrongReason('${a.id}','${stuId}',${i},this.value)"><option value="">틀린 이유 선택</option>${ANSWER_WRONG_REASONS.map(x=>`<option value="${x}" ${(sub.wrongReasons||{})[i]===x?'selected':''}>${x}</option>`).join('')}</select>`:''}</div>`;}).join('')}</div>
     ${!sub.learningCompletedAt?`<button class="btn gold" style="width:100%;margin-top:12px;" ${allReasons?'':'disabled'} onclick="completeAnswerLearning('${a.id}','${stuId}')">학습 완료</button>${gradingPending?'<div style="font-size:11px;color:#8a8674;margin-top:5px;">채점 결과를 기다리고 있어요.</div>':(!allReasons&&wrongIndexes.length?'<div style="font-size:11px;color:#a83b32;margin-top:5px;">×인 문제의 틀린 이유를 모두 선택하면 완료할 수 있어요.</div>':'')}`:''}</div>`;
 }
@@ -13324,7 +13330,7 @@ async function directorGradeAllPending(assignmentId){
 function renderDirectorAnswerReview(a,stuId){
   const id=answerSubmissionId(a.id,stuId), sub=db.answerSubmissions[id]; if(!sub)return '<div class="empty">아직 답지를 제출하지 않았어요.</div>';
   const results=(sub.review&&sub.review.finalResults)||sub.autoResults||[];
-  return `<div style="margin-top:8px;">${(a.problems||[]).map((p,i)=>{const r=results[i]||{};return `<div class="row" style="padding:6px 0;border-bottom:1px solid var(--line);"><b style="width:40px;">${p.no||i+1}번</b><span style="min-width:90px;">${escapeHtml((sub.originalAnswers||[])[i]||'(서술형)')}</span><span class="badge ${r.state==='correct'?'green':r.state==='wrong'?'red':'yellow'}">${answerResultLabel(r.state)}</span><input type="number" min="0" max="${p.points||1}" step="0.5" id="reviewPts_${id}_${i}" value="${r.earnedPoints??''}" placeholder="점수" style="width:70px;">${r.state==='pending'||r.state==='grading'||!r.state?`<button type="button" class="btn sm outline" onclick="document.getElementById('reviewPts_${id}_${i}').value='${Number(p.points||1)}'">○</button><button type="button" class="btn sm outline" onclick="document.getElementById('reviewPts_${id}_${i}').value='0'">×</button>`:''}${p.problemId?`<button type="button" class="btn sm outline" onclick="showReviewAnswerKey(this,'${a.id}',${i})">정답 보기</button>`:''}</div>`;}).join('')}<button class="btn sm gold" style="margin-top:8px;" onclick="finalizeAnswerReview('${a.id}','${stuId}')">최종 채점 저장</button></div>`;
+  return `<div style="margin-top:8px;">${(a.problems||[]).map((p,i)=>{const r=results[i]||{};return `<div class="row" style="padding:6px 0;border-bottom:1px solid var(--line);"><b style="width:40px;">${p.no||i+1}번</b><span style="min-width:90px;">${escapeHtml((sub.originalAnswers||[])[i]||'(서술형)')}</span><span class="badge ${r.state==='correct'?'green':r.state==='wrong'?'red':'yellow'}">${answerResultLabel(r.state)}</span>${r.note==='unit'?'<span class="badge yellow">값은 맞음 · 단위 누락</span>':''}${silentZeroReview(sub,i)?'<span class="badge yellow">확인중이었는데 0점으로 저장된 기록 · 다시 확인</span>':''}<input type="number" min="0" max="${p.points||1}" step="0.5" id="reviewPts_${id}_${i}" value="${silentZeroReview(sub,i)?'':r.earnedPoints??''}" placeholder="점수" style="width:70px;">${r.state==='pending'||r.state==='grading'||!r.state||silentZeroReview(sub,i)?`<button type="button" class="btn sm outline" onclick="document.getElementById('reviewPts_${id}_${i}').value='${Number(p.points||1)}'">○</button><button type="button" class="btn sm outline" onclick="document.getElementById('reviewPts_${id}_${i}').value='0'">×</button>`:''}${p.problemId?`<button type="button" class="btn sm outline" onclick="showReviewAnswerKey(this,'${a.id}',${i})">정답 보기</button>`:''}</div>`;}).join('')}<button class="btn sm gold" style="margin-top:8px;" onclick="finalizeAnswerReview('${a.id}','${stuId}')">최종 채점 저장</button></div>`;
 }
 // 원장 채점용: 정답과 풀이 그림을 그 자리에 보여 준다(학생 화면에는 없는 버튼, 정답은 원장만 읽을 수 있다).
 async function showReviewAnswerKey(btn,assignmentId,index){
@@ -13332,7 +13338,7 @@ async function showReviewAnswerKey(btn,assignmentId,index){
   btn.disabled=true;let html='';
   try{
     const doc=await fsdb.collection('problemKeys').doc(p.problemId).get(),k=doc.exists?doc.data()||{}:{};
-    html=(k.answer?`<b>정답</b> ${escapeHtml(k.answer)}`:'<b>정답 글자 없음</b> · 풀이를 보고 채점해 주세요')+(k.explanationPhotos||[]).map(x=>`<br><img src="${escapeHtml(photoSrc(x))}" style="max-width:100%;margin-top:6px;">`).join('');
+    html=(k.answer?`<b>정답</b> ${escapeHtml(k.answer)}`:'<b>정답 글자 없음</b> · 풀이를 보고 채점해 주세요')+(k.explanation?`<div style="white-space:pre-wrap;margin-top:4px;"><b>채점 기준</b>\n${escapeHtml(k.explanation)}</div>`:'')+(k.explanationPhotos||[]).map(x=>`<br><img src="${escapeHtml(photoSrc(x))}" style="max-width:100%;margin-top:6px;">`).join('');
   }catch(e){ console.error('정답 조회 실패',e);html='정답을 불러오지 못했어요. 다시 눌러주세요.';btn.disabled=false; }
   let box=btn.parentElement.nextElementSibling;
   if(!box?.hasAttribute('data-review-key')){box=document.createElement('div');box.setAttribute('data-review-key','');box.style.cssText='padding:8px 10px;background:#f6f4ec;border-radius:8px;font-size:13px;';btn.parentElement.after(box);}
@@ -13343,7 +13349,7 @@ async function finalizeAnswerReview(assignmentId,stuId){
   // 확인중 문항을 비워 둔 채 저장하면 0점 오답이 되므로, 원장이 정하기 전에는 저장하지 않는다.
   const open=(a.problems||[]).map((p,i)=>{const el=document.getElementById(`reviewPts_${id}_${i}`),auto=sub.autoResults?.[i];return el&&el.value===''&&(auto?.earnedPoints===undefined||auto?.earnedPoints===null)?`${p.no||i+1}번`:'';}).filter(Boolean);
   if(open.length){alert(`아직 정하지 않은 문항이 있어요: ${open.join(', ')}\n○ 또는 ×를 누르거나 점수를 입력해 주세요. 저장하지 않았습니다.`);return;}
-  const finalResults=(a.problems||[]).map((p,i)=>{const raw=document.getElementById(`reviewPts_${id}_${i}`)?.value;const max=Number(p.points||1);const earned=raw===''?(sub.autoResults?.[i]?.earnedPoints??0):Math.max(0,Math.min(max,Number(raw)));return {state:isUnknownAnswer((sub.originalAnswers||[])[i])&&earned===0?'unknown':earned>=max?'correct':'wrong',earnedPoints:earned,maxPoints:max};});
+  const finalResults=(a.problems||[]).map((p,i)=>{const raw=document.getElementById(`reviewPts_${id}_${i}`)?.value;const max=Number(p.points||1);const earned=raw===''?(sub.autoResults?.[i]?.earnedPoints??0):Math.max(0,Math.min(max,Number(raw)));return {state:isUnknownAnswer((sub.originalAnswers||[])[i])&&earned===0?'unknown':earned>=max?'correct':'wrong',earnedPoints:earned,maxPoints:max,decided:true};});
   const earned=finalResults.reduce((n,r)=>n+Number(r.earnedPoints||0),0), max=finalResults.reduce((n,r)=>n+Number(r.maxPoints||0),0);
   const review={finalResults,earnedPoints:earned,maxPoints:max,finalizedAt:new Date().toISOString()};
   const ok=await fsUpdate('answerSubmissions',id,{review}); if(ok){sub.review=review;render();}
@@ -14013,10 +14019,10 @@ function renderMonthlyReports(){
 /* ---------------- INIT ---------------- */
 initFirebase();
 </script>
-<script src="answer-grading.js?v=20261231"></script>
+<script src="answer-grading.js?v=20261231b"></script>
 <script src="private-photos.js?v=20261231"></script>
 <script src="problem-bundle-import.js?v=20261231"></script>
-<script src="problem-audit.js?v=20261231"></script>
+<script src="problem-audit.js?v=20261231b"></script>
 <script src="pdf-background-import.js?v=20261215-feedback"></script>
 <script src="book-tracker-areas.js?v=20261210-grade3"></script>
 <script src="book-tracker-print.js?v=20261207-queue"></script>

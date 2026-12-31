@@ -2,6 +2,7 @@
 /* 정답 종류별 채점 기준(problemKeys.answerSpec). 결과: 'correct' | 'wrong' | 'pending'
  * 확실할 때만 O/X를 매긴다. 값은 같은데 꼴이 다르거나 읽지 못한 답은 'pending'(확인중)으로 남겨 원장이 정한다.
  *  number     정수·분수·소수. 값이 같으면 정답. 약분하지 않은 분수·대분수처럼 꼴이 다르면 확인중
+ *             unit: 붙여 써도 되는 단위. unitRequired:true(문제가 단위를 알려 주지 않아 꼭 써야 하는 문항)면 단위 없는 답은 확인중 + '단위 누락'
  *  choice     선택지 번호 묶음. 답이 여럿이면 unordered:true(순서가 의미 없음을 확인한 문항)일 때만 순서 무관으로 채점
  *  labelSet   ㄱ·ㄴ·ㄷ 고르기. 채점 방식은 choice와 같다
  *  numberSet  두 근처럼 순서가 의미 없는 수 여러 개. unordered:true 필수
@@ -41,6 +42,7 @@
   // 기준 자체가 올바른지. 등록 전에 반드시 확인한다. 문제가 없으면 ''
   function specError(spec,type){
     if(!spec||!KINDS.includes(spec.kind))return '채점 기준 종류를 알 수 없습니다.';
+    if(spec.unitRequired&&(spec.kind!=='number'||!base(spec.unit)))return '필수 단위가 적혀 있지 않습니다.';
     if(spec.kind==='number'){const n=readNumber(spec.value);return !n?'숫자 정답을 읽을 수 없습니다.':n.plain?'':'정답 분수가 약분되지 않았습니다.';}
     if(spec.kind==='expression')return base(spec.value)?'':'정답이 비어 있습니다.';
     if(LISTS.includes(spec.kind)){
@@ -55,15 +57,20 @@
     if(list.length>1&&spec.unordered!==true)return '순서가 의미 없는 문항인지 확인되지 않았습니다.';
     return type==='mc'&&list.length>1?'답이 여러 개인 문항은 하나만 고르는 객관식으로 등록할 수 없습니다.':'';
   }
+  // ㎡·m²·m^2 는 같은 단위로 읽는다
+  const unit=v=>base(v).replace(/㎡/g,'m^2').replace(/㎥/g,'m^3').replace(/㎠/g,'cm^2').replace(/㎤/g,'cm^3').replace(/²/g,'^2').replace(/³/g,'^3').replace(/㎝/g,'cm').replace(/㎏/g,'kg').toLowerCase();
+  // 값은 맞고 단위만 빠졌는지. 원장이 확인중 문항을 정할 때 이유로 보여 준다
+  function unitMissing(spec,answer){return !!(spec&&spec.kind==='number'&&spec.unit&&spec.unitRequired===true)&&readNumber(answer)!==null&&grade({...spec,unitRequired:false},answer)==='correct'}
   function grade(spec,answer){
     if(specError(spec))return 'pending';
     if(!base(answer))return 'pending';
     if(spec.kind==='number'){
       const key=readNumber(spec.value);let given=readNumber(answer);
-      if(!given&&spec.unit){const t=base(answer),u=base(spec.unit);if(t.endsWith(u))given=readNumber(t.slice(0,-u.length));}
+      const bare=!!given;
+      if(!given&&spec.unit){const t=unit(answer),u=unit(spec.unit);if(t.endsWith(u))given=readNumber(t.slice(0,-u.length));}
       if(!given)return 'pending';
       if(given.n!==key.n||given.d!==key.d)return 'wrong';
-      return given.plain?'correct':'pending';
+      return given.plain&&!(bare&&spec.unitRequired)?'correct':'pending';
     }
     if(LISTS.includes(spec.kind)){
       const many=spec.kind==='tupleSet',given=many?readTuples(answer):readList(answer);if(!given)return 'pending';
@@ -76,6 +83,6 @@
     if(!given)return 'pending';
     return given.size===spec.value.length&&spec.value.every(v=>given.has(String(v)))?'correct':'wrong';
   }
-  const api={grade,specError,readNumber};
+  const api={grade,unitMissing,specError,readNumber};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.MnmAnswerGrading=api;
 })(typeof self!=='undefined'?self:this);

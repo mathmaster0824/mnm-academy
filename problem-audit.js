@@ -93,4 +93,41 @@ function renderProblemAudit(){
   return `<div class="card" id="problemAuditCard" style="margin-bottom:12px;"><div class="row between"><div><b>문제 DB 점검</b><div style="font-size:12px;color:#6f6a59;margin-top:3px;">등록된 문항과 정답 연결을 세어 봅니다. 읽기만 하며 아무것도 바꾸지 않습니다.</div></div><button class="btn sm outline" onclick="runProblemAudit()" ${problemAudit.busy?'disabled':''}>${problemAudit.busy?'점검 중':'점검하기'}</button></div>
   <div id="problemAuditStatus" role="status" style="font-size:12px;margin-top:6px;">${escapeHtml(problemAudit.message)}</div>${r?`<pre style="white-space:pre-wrap;font:inherit;font-size:13px;line-height:1.7;margin:8px 0;">${escapeHtml(problemAuditText(r))}</pre><button class="btn sm gold" onclick="copyProblemAudit(this)">결과 복사</button>`:''}</div>`;
 }
-if(typeof module!=='undefined')module.exports={problemAuditReport,problemAuditText};
+/* 채점 기록 점검(읽기 전용): 확인중이던 문항이 원장 결정 없이 0점 오답으로 저장됐는지 찾는다. 기록은 고치지 않는다.
+ * 예전 기록에는 '비워 두고 저장'과 '0점을 직접 입력'이 똑같이 남아 있어, 찾은 것은 확정이 아니라 다시 볼 목록이다. */
+const reviewAudit={busy:false,message:'',report:null};
+function reviewAuditReport(subs,assignments,isSuspect){
+  const by=new Map(assignments.map(a=>[a.id,a])),r={total:subs.length,finalized:0,waiting:0,waitingItems:0,suspects:[],suspectItems:0,completed:0,kinds:{constructed:0,keyMissing:0,grading:0,other:0}};
+  for(const s of subs){
+    if(!s.review?.finalizedAt){const n=(s.autoResults||[]).filter(x=>x&&(x.state==='pending'||x.state==='grading')).length;if(n){r.waiting++;r.waitingItems+=n;}continue;}
+    r.finalized++;const a=by.get(s.assignmentId),nos=[];
+    (s.review.finalResults||[]).forEach((_,i)=>{if(!isSuspect(s,i))return;const p=a?.problems?.[i],x=s.autoResults?.[i];nos.push(String(p?.no||i+1));r.kinds[p?.type==='constructed'?'constructed':x?.keyMissing?'keyMissing':x?.state==='grading'?'grading':'other']++;});
+    if(nos.length){r.suspectItems+=nos.length;if(s.learningCompletedAt)r.completed++;r.suspects.push({title:a?.title||'삭제된 문제세트',studentId:s.studentId,nos,at:s.review.finalizedAt});}
+  }
+  r.suspects.sort((a,b)=>String(b.at).localeCompare(String(a.at)));return r;
+}
+// 복사하는 글에는 학생 이름을 넣지 않는다.
+function reviewAuditText(r){
+  return ['M&m 채점 기록 점검 결과 (읽기 전용, 고친 기록 없음)',r.at||'','',`제출 답지 ${r.total}건 · 최종 채점 저장 ${r.finalized}건`,`아직 확인중: ${r.waiting}건 (${r.waitingItems}문항)`,
+    `확인중이었는데 0점 오답으로 저장된 의심: ${r.suspects.length}건 (${r.suspectItems}문항)`,...(r.suspectItems?[`- 서술형 ${r.kinds.constructed} · 정답 연결 없음 ${r.kinds.keyMissing} · 채점 전 저장 ${r.kinds.grading} · 그 밖 ${r.kinds.other}`,`- 그중 학생이 학습 완료를 누른 답지 ${r.completed}건`,'※ 원장님이 직접 0점을 준 문항도 섞여 있을 수 있어 다시 보셔야 합니다.']:[]),...r.suspects.map((s,i)=>`${i+1}) ${s.title}: ${s.nos.join(', ')}번`)].join('\n');
+}
+async function runReviewAudit(){
+  if(!problemAuditAllowed()||reviewAudit.busy)return;
+  Object.assign(reviewAudit,{busy:true,report:null,message:'채점 기록을 읽는 중…'});render();
+  try{
+    const [subs,as]=(await Promise.all(['answerSubmissions','assignments'].map(c=>fsdb.collection(c).get({source:'server'})))).map(s=>s.docs.map(d=>({...d.data(),id:d.id})));
+    const r=reviewAuditReport(subs,as,silentZeroReview);r.at=new Date().toLocaleString('ko-KR',{timeZone:'Asia/Seoul'});Object.assign(reviewAudit,{report:r,message:''});
+  }catch(e){console.error('review audit',e);reviewAudit.message='점검하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.';}
+  finally{reviewAudit.busy=false;render();}
+}
+async function copyReviewAudit(btn){
+  try{await navigator.clipboard.writeText(reviewAuditText(reviewAudit.report));btn.textContent='복사했습니다';}
+  catch(_){btn.textContent='아래 글을 길게 눌러 복사해 주세요';}
+}
+function renderReviewAudit(){
+  if(!problemAuditAllowed())return '';
+  const r=reviewAudit.report;
+  return `<div class="card" id="reviewAuditCard" style="margin-bottom:12px;"><div class="row between"><div><b>채점 기록 점검</b><div style="font-size:12px;color:#6f6a59;margin-top:3px;">확인중 문항이 0점 오답으로 저장된 적이 있는지 찾습니다. 읽기만 하며 기록을 고치지 않습니다.</div></div><button type="button" class="btn sm outline" ${reviewAudit.busy?'disabled':''} onclick="runReviewAudit()">${reviewAudit.busy?'점검 중…':'점검 시작'}</button></div>
+  <div role="status" style="font-size:12px;margin-top:6px;">${escapeHtml(reviewAudit.message)}</div>${r?`<pre style="white-space:pre-wrap;font:inherit;font-size:13px;line-height:1.7;margin:8px 0;">${escapeHtml(reviewAuditText(r))}</pre>${r.suspects.length?`<div style="font-size:12px;margin-bottom:8px;"><b>학생 이름(이 화면에만 표시)</b>${r.suspects.map((s,i)=>`<div>${i+1}) ${escapeHtml(studentById(s.studentId)?.name||'이름 없음')}</div>`).join('')}</div>`:''}<button type="button" class="btn sm gold" onclick="copyReviewAudit(this)">결과 복사</button>`:''}</div>`;
+}
+if(typeof module!=='undefined')module.exports={problemAuditReport,problemAuditText,reviewAuditReport,reviewAuditText};

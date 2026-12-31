@@ -48,3 +48,19 @@ test('맞지 않는 묶음은 거절한다',()=>{
   bad(b=>{b.book.totalProblems=29},/전체 문항 수/);bad(b=>{b.holds[0].id=b.problems[0].id},/중복/);bad(b=>{b.problems[0].page=99},/쪽 정보/);bad(b=>{delete b.problems[0].answerSpec},/채점 기준이 없/);
   bad(b=>{b.problems[1].answerSpec.value=[4]},/서로 맞지/);bad(b=>{b.problems[1].answerSpec={kind:'choice',unordered:true,value:[3,4]}},/하나만/);bad(b=>{b.problems[1].answerSpec.value=[3,4]},/순서가 의미 없는/);bad(b=>{b.holds[0].reason=''},/보류 이유/);bad(b=>{delete b.book.totalProblems;delete b.book.pageTotals},/전체 문항 수가 없/);
 });
+test('원장 직접 채점 문항은 채점 기준과 함께 등록되고 자동 채점되지 않는다',async()=>{
+  const db=memdb(),o=new Office({db,storage:storage(),engine,owner:'a'}),{autoGrade,answerSpec,answer,...base}=ready(20),item={...base,type:'constructed',gradingGuide:'양쪽을 계산해 같음을 보이면 정답'};
+  await run(o,pack({problems:[],holds:[hold(20)]}));assert.equal((await o.stats()).partial[0].held,1);
+  const {r}=await run(o,pack({problems:[item]}));assert.equal(r.state,'done',r.error);
+  const p=db.s.problems.get(id(20)),k=db.s.problemKeys.get(id(20));assert.equal(p.type,'constructed');assert.ok(!JSON.stringify(p).includes('양쪽을'),'문제 쪽에는 채점 기준이 없다');
+  assert.equal(k.explanation,item.gradingGuide);assert.equal(k.autoGradeAllowed,false);assert.equal(k.answer,'');assert.equal(db.s.problemHolds.get(id(20)).status,'registered');
+  const s=await o.stats();assert.deepEqual([s.all.registered,s.all.usable,s.all.gradable],[1,1,0]);
+  for(const x of [{...item,autoGrade:true},{...item,answerSpec:{kind:'number',value:'1'}},{...item,gradingGuide:3},{...ready(20),gradingGuide:'x'}])assert.notEqual(B.bundleError(pack({problems:[x]})),'');
+});
+test('단위 필수 표시는 이미 등록된 정답의 그 칸만 채우고 나머지는 그대로 둔다',async()=>{
+  const db=memdb(),o=new Office({db,storage:storage(),engine,owner:'a'}),unit=(i,o={})=>({...ready(i),answer:i+'m',answerSpec:{kind:'number',value:String(i),unit:'m',...o}});
+  await run(o,pack({problems:[unit(2),unit(4),unit(6)]}));await db.update('problemKeys',id(4),{answerSpec:{kind:'number',value:'44',unit:'m'}});
+  const all=()=>cp([...db.s.problems,...db.s.problemKeys]),a=all(),need=[unit(2,{unitRequired:true}),unit(4,{unitRequired:true}),unit(6)],{r}=await run(o,pack({problems:need}));assert.equal(r.state,'done',r.error);assert.match(r.message,/단위 필수 표시 1/);
+  const b=all(),diff=b.filter((x,i)=>JSON.stringify(x)!==JSON.stringify(a[i]));assert.equal(diff.length,1);assert.equal(diff[0][0],id(2));
+  const {answerSpec,...rest}=diff[0][1],{answerSpec:was,...old}=a.find(x=>x[0]===id(2)&&x[1].answerSpec)[1];assert.deepEqual(rest,old);assert.deepEqual(answerSpec,{...was,unitRequired:true});
+});
