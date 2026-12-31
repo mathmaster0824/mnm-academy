@@ -11,7 +11,8 @@
 // - 지우기: 원장은 모두, 학생은 자기가 올린 사진만.
 // - AI 분석: 원장만.
 // - 교재·문제·정답 그림과 원본 보기: 원장 로그인만.
-// - 그 밖의 사진 보기(GET /photo): <img> 태그는 증표를 보낼 수 없으므로 그대로 둔다. 주소에 무작위 문자열이 있어 짐작할 수 없다.
+// - 그 밖의 사진 보기(GET /photo): 기본은 지금까지와 같다(주소에 무작위 문자열이 있어 짐작할 수 없다).
+//   STUDENT_PHOTO_LOCK=ON 이면 로그인해야만 열린다. 원장은 모두, 학생은 자기가 올린 사진과 자기 질문에 붙은 답변 사진만.
 
 const DIRECTOR_UID = "bcCt2VfFy2dyS786zXGpH0fuHIi2";
 const DEFAULT_PROJECT_ID = "math-master-6a888";
@@ -156,6 +157,39 @@ async function runAnalysisModel(env, input) {
     await env.AI.run(ANALYSIS_MODEL, { prompt: "agree" });
     return await env.AI.run(ANALYSIS_MODEL, input);
   }
+}
+
+// ---------- 학생 사진 보호(STUDENT_PHOTO_LOCK=ON 일 때만) ----------
+const studentPhotoLock = (env) => String(env?.STUDENT_PHOTO_LOCK || "").trim().toUpperCase() === "ON";
+// index.html 의 AUTO_ANSWER_TEXT_PREFIX 와 같아야 한다.
+const AUTO_ANSWER_TEXT_PREFIX = "학습보관함에서 출처가 정확히 일치하는 풀이를 연결했어요";
+// Firestore 값(사진 객체 또는 주소 글자) → 보관소 이름
+function photoValueKey(v) {
+  const f = v?.mapValue?.fields || {}, own = f.storageKey?.stringValue || f.key?.stringValue || "";
+  if (own) return safeKey(own);
+  const link = v?.stringValue || f.url?.stringValue || "";
+  if (link.startsWith("data:")) return "";
+  try { return safeKey(new URL(link, "https://x.invalid").searchParams.get("key") || ""); } catch { return ""; }
+}
+// 학생이 볼 수 있는 사진인지. 문서는 학생 본인의 로그인표로 읽으므로 남의 질문은 보안 규칙에서 막힌다.
+async function studentMayView(env, auth, key, questionId, token) {
+  if (key.startsWith(`mnm/${safeKey(auth.studentId)}/`)) return true;
+  if (!key.startsWith("mnm/director/") || !questionId || questionId.length > 500) return false;   // 다른 학생 폴더는 어떤 경우에도 열지 않는다
+  const r = await firestoreGet(env, "questions/" + encodeURIComponent(questionId), token);
+  if (!r.ok) return false;
+  const q = (await r.json().catch(() => null))?.fields || {};
+  if (q.studentId?.stringValue !== auth.studentId) return false;
+  if (!(q.answerPhotos?.arrayValue?.values || []).some(v => photoValueKey(v) === key)) return false;
+  // 원장이 답했거나 확인한 답변. 학생은 답변 칸과 확인 표시를 고칠 수 없다(firestore.rules).
+  if (!String(q.answerText?.stringValue || "").startsWith(AUTO_ANSWER_TEXT_PREFIX) || q.autoAnswerSeen?.booleanValue === true) return true;
+  // 원장 확인 전 자동 답변: 그 질문의 출처와 정확히 같은 학습보관함 사진일 때만
+  const sourceKey = q.sourceKey?.stringValue; if (!sourceKey) return false;
+  const s = await fetch(`https://firestore.googleapis.com/v1/projects/${projectId(env)}/databases/(default)/documents:runQuery`, {
+    method: "POST", headers: { Authorization: "Bearer " + token, "content-type": "application/json" },
+    body: JSON.stringify({ structuredQuery: { from: [{ collectionId: "solutionPhotos" }], where: { fieldFilter: { field: { fieldPath: "sourceKey" }, op: "EQUAL", value: { stringValue: sourceKey } } }, limit: 20 } }),
+  });
+  if (!s.ok) return false;
+  return (await s.json().catch(() => [])).some(x => photoValueKey(x?.document?.fields?.photo) === key);
 }
 
 function safeKey(value = "") {
@@ -457,6 +491,13 @@ export default {
           if (!auth) return unauthorized();
           if (auth.role !== "director") return forbidden();
         }
+        const guarded = !locked && studentPhotoLock(env);
+        if (guarded) {
+          const auth = await authorize(request, env);
+          if (!auth) return unauthorized();
+          const token = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+          if (auth.role !== "director" && !await studentMayView(env, auth, key, url.searchParams.get("q") || "", token)) return forbidden();
+        }
 
         const object = await env.PHOTOS.get(key);
         if (!object) return json({ ok: false, error: "Photo not found" }, 404, corsHeaders);
@@ -464,7 +505,7 @@ export default {
         const headers = new Headers(corsHeaders);
         object.writeHttpMetadata(headers);
         headers.set("etag", object.httpEtag);
-        headers.set("cache-control", locked ? "private, no-store" : "private, max-age=3600");
+        headers.set("cache-control", locked || guarded ? "private, no-store" : "private, max-age=3600");
 
         return new Response(object.body, { headers });
       } catch (err) {

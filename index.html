@@ -1506,7 +1506,7 @@ async function downloadLightboxImage(e){
     if(src.startsWith('data:')){
       const res=await fetch(src); blob=await res.blob();
     }else{
-      const res=await fetch(src,{credentials:'omit',cache:'no-store'});
+      const res=await MnmPrivatePhotos.open(src,{credentials:'omit',cache:'no-store'});
       if(!res.ok) throw new Error('download '+res.status);
       blob=await res.blob();
     }
@@ -1527,7 +1527,7 @@ async function downloadAllPhotos(photos, baseName, btn){
   if(photos.length===1){
     const src=photoSrc(photos[0]);
     try{
-      const res=await fetch(src,{credentials:'omit',cache:'no-store'});
+      const res=await MnmPrivatePhotos.open(src,{credentials:'omit',cache:'no-store'});
       if(!res.ok) throw new Error('photo download failed');
       const url=URL.createObjectURL(await res.blob());
       const a=document.createElement('a'); a.href=url; a.download=`${baseName}.jpg`; a.rel='noopener';
@@ -1548,7 +1548,7 @@ async function downloadAllPhotos(photos, baseName, btn){
         const base64 = src.split(',')[1] || '';
         zip.file(`${baseName}_${i+1}.jpg`, base64, {base64:true});
       }else if(src){
-        const res=await fetch(src);
+        const res=await MnmPrivatePhotos.open(src);
         if(!res.ok) throw new Error('photo download failed');
         zip.file(`${baseName}_${i+1}.jpg`, await res.blob());
       }
@@ -1576,7 +1576,9 @@ document.addEventListener('touchend', e=>{
 }, {passive:true});
 
 /* ---------------- IMAGE HELPERS (legacy dataURL + future object-storage refs) ---------------- */
-function photoSrc(photo, preferThumb=false){
+// 화면에 보여 줄 주소. 로그인으로 받아 둔 사진이 있으면 그것을 쓴다(다시 그릴 때 깜빡이지 않게).
+function photoSrc(photo, preferThumb=false){ const src=rawPhotoSrc(photo,preferThumb); return MnmPrivatePhotos.isShared(src)?MnmPrivatePhotos.now(src):src; }
+function rawPhotoSrc(photo, preferThumb=false){
   if(!photo) return '';
   let src='';
   if(typeof photo==='string') src=photo; // legacy Firestore dataURL / URL
@@ -1615,7 +1617,7 @@ async function photoApiToken(){
   return await user.getIdToken();
 }
 function absolutePhotoUrl(photo){
-  const src=photoSrc(photo);
+  const src=rawPhotoSrc(photo);
   if(!src) return '';
   if(/^https?:\/\//i.test(src) || src.startsWith('data:') || src.startsWith('blob:')) return src;
   return PHOTO_API_BASE ? PHOTO_API_BASE.replace(/\/$/,'') + (src.startsWith('/')?'':'/') + src : src;
@@ -1740,6 +1742,7 @@ async function storePhotoFile(file, options={}){
       const form=new FormData();
       form.append('file',file,file.name||'photo.jpg');
       form.append('kind',options.kind||'photo');
+      if(options.studentId) form.append('studentId',options.studentId); // 원장이 학생 대신 올리면 그 학생 폴더에 둔다
       const ctl=(typeof AbortController!=='undefined')?new AbortController():null;
       const abortTimer=ctl?setTimeout(()=>ctl.abort(),UPLOAD_FETCH_TIMEOUT_MS):null;
       let res;
@@ -4782,7 +4785,7 @@ async function uploadWeekendPhoto(input,stuId,wk,slot){
     let photos = existing ? (existing.photos || (existing.photo ? [existing.photo] : [])) : [];
     for(const file of files){
       const params = photos.length>=6 ? {maxW:340, quality:0.3} : photos.length>=3 ? {maxW:420, quality:0.35} : {maxW:480, quality:0.4};
-      const photo = await storePhotoFile(file, params);
+      const photo = await storePhotoFile(file, {...params,studentId:stuId});
       photos.push(photo);
     }
     const sizeKB = firestorePayloadSizeKB(photos);
@@ -14020,7 +14023,7 @@ function renderMonthlyReports(){
 initFirebase();
 </script>
 <script src="answer-grading.js?v=20261231b"></script>
-<script src="private-photos.js?v=20261231"></script>
+<script src="private-photos.js?v=20261231-lock"></script>
 <script src="problem-bundle-import.js?v=20261231"></script>
 <script src="problem-audit.js?v=20261231b"></script>
 <script src="pdf-background-import.js?v=20261215-feedback"></script>

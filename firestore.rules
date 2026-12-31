@@ -137,7 +137,12 @@ service cloud.firestore {
     match /questions/{d} {
       allow get: if isDirector() || (isStudent() && ownsExisting());
       allow list: if isDirector() || (isStudent() && resource.data.studentId == me());
-      allow create, update: if isDirector() || (isStudent() && ownsExisting() && ownsNew());
+      // 학생은 답변 칸과 원장 확인 표시를 만들거나 고칠 수 없다. 단, 출처가 같은 학습보관함 풀이의 자동 답변은 질문할 때 함께 저장된다.
+      allow create: if isDirector() || (isStudent() && ownsNew() && !('autoAnswerSeen' in request.resource.data)
+        && (request.resource.data.get('answerPhotos', []).size() == 0
+          || (request.resource.data.get('sourceKey', '') != '' && request.resource.data.get('answerText', '').matches('^학습보관함에서 출처가 정확히 일치하는 풀이를 연결했어요.*'))));
+      allow update: if isDirector() || (isStudent() && ownsExisting() && ownsNew()
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['answerPhotos', 'answerText', 'autoAnswerSeen', 'autoAnswerSeenAt', 'studentId']));
       allow delete: if isDirector();
     }
     match /stadApplications/{d} {
