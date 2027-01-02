@@ -672,7 +672,7 @@ async function ensureClassDateData(clsId,date,force){
   // 금요일 보강은 저장·표시 모두 '<반ID>_<그 주 월요일>' 문서(renderFridaySupp/updateFriday)이므로 같은 키로 읽는다.
   // (이전에는 고른 날짜 그대로 읽어서, 로그인 때 읽지 않은 지난 주의 기록이 있어도 비어 보였다)
   const cls=classById(clsId);
-  const weeks=[...new Set([wk,...(cls?homeworkDateRangeDates(cls.dayGroup,date):[]).map(weekStartISO)])];
+  const weeks=[...new Set([wk,...(cls?classHomeworkDates(cls,date):[]).map(weekStartISO)])];
   const wants=[['classRecords',clsId+'_'+date],...weeks.map(w=>['weeklyPlans',clsId+'_'+w]),['fridaySupp',clsId+'_'+wk]];
   await Promise.all(wants.map(async ([col,key])=>{
     if(!force && db[col] && db[col][key]!==undefined) return;
@@ -1128,7 +1128,7 @@ function studentLessonRecords(stuId){
     const date = key.slice(-10);
     const clsId = key.slice(0, key.length-11);
     const cls = classById(clsId);
-    if(!cls || !isLessonDay(cls.dayGroup, date)) return; // 실제 수업 요일이 아닌 날은 제외 (오탐 경고 방지)
+    if(!cls || !isClassLessonDay(cls, date)) return; // 실제 수업 요일이 아닌 날은 제외 (오탐 경고 방지)
     const k = date+'_'+clsId;
     if(seen.has(k)) return;
     seen.add(k);
@@ -1249,9 +1249,9 @@ function homeworkReviewLabel(sub,date,stuId){
 
 function lessonHadHomeworkSubmission(stuId, clsId, date){
   const cls = classById(clsId);
-  const range = cls ? homeworkDateRangeDates(cls.dayGroup, date) : [];
-  if(!range.length) return submissionIsApproved(db.submissions[stuId+'_'+date]);
-  return range.some(d => homeworkCountsAsCompleted(db.submissions[stuId+'_'+d],d));
+  const range = cls ? classHomeworkDates(cls,date,stuId) : [];
+  if(!range.length) return isSpecialClass(cls)?false:submissionIsApproved(db.submissions[stuId+'_'+date]);
+  return range.some(d => homeworkCountsAsCompleted(isSpecialClass(cls)?subForClass(stuId,clsId,d):db.submissions[stuId+'_'+d],d));
 }
 function addDaysISO(dateISO, delta){
   const d = new Date(dateISO+'T00:00:00');
@@ -1269,7 +1269,7 @@ function homeworkStatusRowsForStudent(stuId){
   const addLesson = (date, clsId)=>{
     if(!date || !clsId || date>today) return;
     const cls = classById(clsId);
-    if(!cls || !isLessonDay(cls.dayGroup,date)) return;
+    if(!cls || !isClassLessonDay(cls,date)) return;
     const k=clsId+'|'+date;
     if(seenLesson.has(k)) return;
     seenLesson.add(k);
@@ -1278,12 +1278,13 @@ function homeworkStatusRowsForStudent(stuId){
   studentLessonRecords(stuId).forEach(r=>addLesson(r.date,r.clsId));
   const s=studentById(stuId);
   const cls=s&&s.classId?classById(s.classId):null;
-  if(cls && isLessonDay(cls.dayGroup,today)) addLesson(today,cls.id);
+  if(cls && isClassLessonDay(cls,today)) addLesson(today,cls.id);
+  classesForStudent(stuId).filter(isSpecialClass).forEach(c=>{ if(isClassLessonDay(c,today)) addLesson(today,c.id); });
   lessons.sort((a,b)=>a.date.localeCompare(b.date));
 
   const byDate=new Map();
   for(const l of lessons){
-    for(const d of homeworkDateRangeDates(l.dayGroup,l.date)){
+    for(const d of classHomeworkDates(classById(l.clsId),l.date,stuId)){
       // 아직 지나지 않은 날짜(오늘 포함)는 미제출로 확정하지 않는다.
       if(d >= today) continue;
       const sub = subForClass(stuId,l.clsId,d);
@@ -1855,10 +1856,12 @@ function subForClass(stuId,clsId,date){
   if(slot!==stuId){
     const sec=db.submissions[slot+'_'+date];
     if(sec) return sec;
+    if(isSpecialClass(classById(clsId))) return undefined;
     const legacy=db.submissions[stuId+'_'+date];
     return (legacy && !legacy.classId) ? legacy : undefined;
   }
   const base=db.submissions[stuId+'_'+date];
+  if(isSpecialClass(classById(clsId)) && base?.classId!==clsId) return undefined;
   if(base && base.classId && base.classId!==clsId) return undefined;
   return base;
 }
@@ -1884,7 +1887,9 @@ function sortedCourses(){
 }
 function sortedClasses(){
   return [...db.classes].sort((a,b)=>{
-    if(a.dayGroup!==b.dayGroup) return a.dayGroup==='mon-wed' ? -1 : 1;
+    const groupRank=c=>isSpecialClass(c)?2:c.dayGroup==='mon-wed'?0:1;
+    if(groupRank(a)!==groupRank(b)) return groupRank(a)-groupRank(b);
+    if(isSpecialClass(a)&&isSpecialClass(b)) return a.name.localeCompare(b.name,'ko');
     const ta = parseInt((a.name.match(/\d+/)||['0'])[0],10);
     const tb = parseInt((b.name.match(/\d+/)||['0'])[0],10);
     return ta-tb;
@@ -1988,6 +1993,7 @@ function defaultFutureDirectionText(studentId){
 const DAY_KEYS = ['sun','mon','tue','wed','thu','fri','sat'];
 const DAY_LABEL = {sun:'일',mon:'월',tue:'화',wed:'수',thu:'목',fri:'금',sat:'토'};
 function homeworkRangeForClassDate(dayGroup, dateISO){
+  if(!['mon-wed','tue-thu'].includes(dayGroup)) return [];
   const dow = new Date(dateISO+'T00:00:00').getDay();
   const lessonDays = dayGroup==='mon-wed' ? [1,3] : [2,4];
   if(!lessonDays.includes(dow)) return [];
@@ -2002,6 +2008,7 @@ function homeworkRangeForClassDate(dayGroup, dateISO){
   return result;
 }
 function homeworkDateRangeDates(dayGroup, dateISO){
+  if(!['mon-wed','tue-thu'].includes(dayGroup)) return [];
   const dow = new Date(dateISO+'T00:00:00').getDay();
   const lessonDays = dayGroup==='mon-wed' ? [1,3] : [2,4];
   if(!lessonDays.includes(dow)) return [];
@@ -2030,7 +2037,7 @@ function weekDates(weekStart){
    휴대폰은 앱 탭을 며칠씩 열어 둔 채로 쓰기 때문에, 고친 버전이 올라가도 예전 화면이 계속 돌 수 있다.
    예전 화면은 지금 보안 규칙과 맞지 않아 저장이 막힐 수 있으므로, 새 버전이 올라오면 새로 고침을 안내한다.
    (배포할 때마다 APP_BUILD 값을 바꾼다) */
-const APP_BUILD='2027-01-01a';
+const APP_BUILD='2027-01-02-special-classes';
 let newVersionReady=false, versionCheckAt=0;
 async function checkAppVersion(force){
   if(location.protocol==='file:') return false;
@@ -2655,17 +2662,17 @@ function ensureDashWeekPlans(wk){
 }
 // 대시보드 "수업 기준" 숙제 확인: 오늘 수업하는 반마다 "지난 수업 후 ~ 어제" 숙제(월수반 수요일=월·화, 월요일=수~일)를 한 화면에서 본다.
 function dashClassHw(lessonDate){
-  const classes=sortedClasses().filter(c=>isLessonDay(c.dayGroup,lessonDate));
+  const classes=sortedClasses().filter(c=>isClassLessonDay(c,lessonDate));
   const hiddenKey='class_'+lessonDate;
   let loading=homeworkRecentLoadState!=='ready';
   const weeks=new Set();
-  classes.forEach(c=>homeworkDateRangeDates(c.dayGroup,lessonDate).forEach(d=>weeks.add(weekStartISO(d))));
+  classes.forEach(c=>classHomeworkDates(c,lessonDate).forEach(d=>weeks.add(weekStartISO(d))));
   weeks.forEach(wk=>{ if(ensureDashWeekPlans(wk)) loading=true; });
   if(ensureDashHwHidden(hiddenKey)) loading=true;
   const hiddenIds=new Set(dashHwHidden[hiddenKey]||[]);
   const blocks=[]; let notDoneCount=0, planned=0;
   classes.forEach(c=>{
-    const range=homeworkDateRangeDates(c.dayGroup,lessonDate);
+    const range=classHomeworkDates(c,lessonDate);
     const rows=[], hidden=[]; let plannedInClass=0;
     (c.studentIds||[]).map(studentById).filter(s=>s&&s.status!=='withdrawn').forEach(s=>{
       const days=[];
@@ -2719,7 +2726,7 @@ function dashClassHwCard(cm,btns){
 }
 function renderDashboard(){
   const dow = new Date().getDay();
-  const todaysClasses = db.classes.filter(c=> (c.dayGroup==='mon-wed'&&(dow===1||dow===3)) || (c.dayGroup==='tue-thu'&&(dow===2||dow===4)) );
+  const todaysClasses = db.classes.filter(c=>isClassLessonDay(c,todayISO()));
   let pendingHw=0, pendingQ=0, autoUnseenQ=0;
   Object.values(db.submissions).forEach(s=>{ if(submissionIsPending(s)) pendingHw++; });
   // 문항별로 분리된 원래 질문(splitQuestionIds)은 질문 게시판에서 숨겨지므로 개수에도 넣지 않는다. (게시판과 같은 기준)
@@ -2738,10 +2745,10 @@ function renderDashboard(){
   const homeworkRowsToday = [];
   todaysClasses.forEach(c=>{
     (c.studentIds||[]).map(studentById).filter(s=>s && s.status!=='withdrawn').forEach(s=>{
-      const range = homeworkDateRangeDates(c.dayGroup,today);
+      const range = classHomeworkDates(c,today,s.id);
       if(!range.length) return;
       const days = range.map(d=>{
-        const sub=db.submissions[s.id+'_'+d];
+        const sub=isSpecialClass(c)?subForClass(s.id,c.id,d):db.submissions[s.id+'_'+d];
         return {date:d, sub, approved:homeworkCountsAsCompleted(sub,d), state:homeworkEffectiveState(sub,d,s.id)};
       });
       const submittedCount = days.filter(x=>x.approved).length;
@@ -2762,7 +2769,7 @@ function renderDashboard(){
   const hwToday = academicTodayISO();
   // 오늘 숙제는 아이들이 오늘 밤에 하므로, 검사는 보통 어제(기본) → 그저께 숙제다.
   // 오늘 수업하는 반이 있으면 기본은 "수업 기준"(그 반의 지난 수업 이후 숙제 전부), 수업이 없는 날은 어제.
-  const hasLessonToday = db.classes.some(c=>isLessonDay(c.dayGroup,hwToday));
+  const hasLessonToday = db.classes.some(c=>isClassLessonDay(c,hwToday));
   const hwWhich = ['class','today','yesterday','before'].includes(currentSubState.dashHwDay) && (currentSubState.dashHwDay!=='class'||hasLessonToday) ? currentSubState.dashHwDay : (hasLessonToday?'class':'yesterday');
   const hwIsToday = hwWhich==='today';
   const hwDay = addDaysISO(hwToday, (hwWhich==='today'||hwWhich==='class') ? 0 : hwWhich==='yesterday' ? -1 : -2);
@@ -2982,7 +2989,7 @@ function promptLoadSeed(){
 /* ---------------- CLASSES ---------------- */
 function renderClasses(){
   // 반 관리를 열면 오늘 수업하는 반 중 가장 이른 시간 반(월·수=월수330, 화·목=화목430)으로 시작한다. 수업 없는 날은 맨 앞 반.
-  const defaultClass = ()=>{ const sc=sortedClasses(); return (sc.find(c=>isLessonDay(c.dayGroup,academicTodayISO()))||sc[0]||db.classes[0]||{}).id; };
+  const defaultClass = ()=>{ const sc=sortedClasses(); return (sc.find(c=>isClassLessonDay(c,academicTodayISO()))||sc[0]||db.classes[0]||{}).id; };
   const selId = currentSubState.classId || defaultClass();
   currentSubState.classId = selId;
   const cls = classById(selId);
@@ -2992,7 +2999,7 @@ function renderClasses(){
   <div class="card">
     <div class="row between">
       <div class="row">${sortedClasses().map(c=>`<button class="btn sm ${c.id===selId?'':'outline'}" onclick="openClass('${c.id}')">${c.name}</button>`).join('') || '<span style="color:#9c9880;font-size:13px;">등록된 반이 없어요.</span>'}</div>
-      <button class="btn sm gold" onclick="promptNewClass()">+ 반 등록</button>
+      <div class="row"><button class="btn sm outline" onclick="createRequestedSpecialClasses(this)" ${SPECIAL_CLASS_PRESETS.every(([id,name])=>db.classes.some(c=>isSpecialClass(c)&&c.name===name))?'disabled':''}>특강반 3개 만들기</button><button class="btn sm gold" onclick="promptNewClass()">+ 반 등록</button></div>
     </div>
   </div>
   ${db.classes.length===0 ? `<div class="card" style="border-color:var(--gold);">
@@ -3008,6 +3015,34 @@ function renderClasses(){
   `;
 }
 function openClass(id){ currentSubState.classId = id; currentSubState.classDate = currentSubState.classDate || todayISO(); render(); }
+const SPECIAL_CLASS_PRESETS=[['special-algebra','대수특강'],['special-common1','공수1특강'],['special-intensive','강화특강']];
+async function createRequestedSpecialClasses(button){
+  if(session?.mode!=='director'||!listenersReady.classes||button.disabled)return;
+  button.disabled=true;
+  try{
+    const snapshot=await fsdb.collection('classes').get({source:'server'});
+    const current=snapshot.docs.map(d=>({id:d.id,...d.data()}));
+    if(SPECIAL_CLASS_PRESETS.some(([id,name])=>current.some(c=>(c.id===id||c.name===name)&&(!isSpecialClass(c)||c.name!==name)))){
+      alert('같은 이름 또는 ID의 기존 반이 있어요. 기존 반을 바꾸지 않았습니다.');return;
+    }
+    const missing=SPECIAL_CLASS_PRESETS.filter(([id,name])=>!current.some(c=>c.name===name&&isSpecialClass(c)));
+    await fsdb.runTransaction(async transaction=>{
+      const refs=missing.map(([id])=>fsdb.collection('classes').doc(id));
+      const docs=await Promise.all(refs.map(ref=>transaction.get(ref)));
+      docs.forEach((doc,i)=>{
+        const [id,name]=missing[i];
+        if(doc.exists){
+          if(doc.data().name!==name||!isSpecialClass(doc.data()))throw Error('기존 반 충돌');
+        }else transaction.set(refs[i],{name,dayGroup:'flex',studentIds:[],videoLessonSchedule:{time:'',breaks:[],extras:[]}});
+      });
+    });
+    // Only set selection; listeners update the actual data.
+    currentSubState.classId=current.find(c=>c.name===SPECIAL_CLASS_PRESETS[0][1]&&isSpecialClass(c))?.id||SPECIAL_CLASS_PRESETS[0][0];
+    alert('특강반 3개가 준비되었습니다. 학생과 실제 수업 날짜를 배정해주세요.');
+    render();
+  }catch(e){console.error('[특강반 생성]',e);alert('특강반 생성에 실패했어요. 기존 반은 변경하지 않았습니다. 다시 확인해주세요.');}
+  finally{button.disabled=false;}
+}
 async function promptNewClass(){
   const name = prompt('반 이름을 입력해주세요 (예: 월수 A반)');
   if(!name) return;
@@ -3023,6 +3058,7 @@ function deleteClass(id){
   });
 }
 function toggleDayGroup(clsId, currentGroup){
+  if(isSpecialClass(classById(clsId)))return;
   const newGroup = currentGroup==='mon-wed' ? 'tue-thu' : 'mon-wed';
   const newLabel = newGroup==='mon-wed' ? '월수반' : '화목반';
   openConfirm('요일그룹을 바꿀까요?', `이 반이 ${newLabel}(으)로 바뀌면서, 앞으로 숙제 검사 범위(수목금토일 vs 목금토일월 등)가 새 기준으로 계산돼요. 지난 기록은 그대로 남아있어요.`, async ()=>{
@@ -3031,9 +3067,38 @@ function toggleDayGroup(clsId, currentGroup){
 }
 
 function isLessonDay(dayGroup, dateISO){
+  if(!['mon-wed','tue-thu'].includes(dayGroup)) return false;
   const dow = new Date(dateISO+'T00:00:00').getDay();
   const lessonDays = dayGroup==='mon-wed' ? [1,3] : [2,4];
   return lessonDays.includes(dow);
+}
+
+function isSpecialClass(cls){ return cls?.dayGroup==='flex'; }
+function specialLessonDates(cls){
+  return [...new Set((cls?.videoLessonSchedule?.extras||[]).map(x=>x.date).filter(validVideoLessonDate))].sort();
+}
+function isClassLessonDay(cls,date){
+  return !!cls && (isSpecialClass(cls)?specialLessonDates(cls).includes(date):isLessonDay(cls.dayGroup,date));
+}
+function classHomeworkDates(cls,date,stuId,plans,lookup){
+  if(!cls)return [];
+  if(!isSpecialClass(cls))return homeworkDateRangeDates(cls.dayGroup,date);
+  const dates=specialLessonDates(cls),index=dates.indexOf(date);
+  // The first meeting has no preceding meeting to check. No homework is inferred on days off.
+  if(index<=0)return [];
+  const result=[];
+  for(let day=dates[index-1];day<date;day=addDaysISO(day,1)){
+    if(!stuId){result.push(day);continue;}
+    const week=weekStartISO(day),key=DAY_KEYS[new Date(day+'T00:00:00').getDay()];
+    const plan=plans?plans.find(p=>p.clsId===cls.id&&p.weekStart===week)?.plan:db.weeklyPlans[cls.id+'_'+week];
+    const sub=lookup?lookup(day):subForClass(stuId,cls.id,day);
+    if(String(plan?.[stuId]?.[key]||'').trim()||sub)result.push(day);
+  }
+  return result;
+}
+function candidateHomeworkLessons(cls,date){
+  if(isSpecialClass(cls))return specialLessonDates(cls).filter(d=>d>date).slice(0,1);
+  return Array.from({length:7},(_,i)=>addDaysISO(date,i+1));
 }
 
 const VIDEO_LESSON_TIME=/^(?:[01]\d|2[0-3]):[0-5]\d$/;
@@ -3057,6 +3122,13 @@ function videoClassStartTime(cls){
 function nextVideoLessonAt(cls,assignedAt){
   if(!cls || !Number.isFinite(assignedAt)) return null;
   const schedule=cls.videoLessonSchedule||{};
+  if(isSpecialClass(cls)){
+    const day=videoKoreaDate(assignedAt);
+    const next=(schedule.extras||[]).filter(x=>validVideoLessonDate(x.date)&&
+      (x.date>day||(x.date===day&&VIDEO_LESSON_TIME.test(x.time)&&Date.parse(x.date+'T'+x.time+':00+09:00')>assignedAt)))
+      .sort((a,b)=>a.date.localeCompare(b.date))[0];
+    return next&&VIDEO_LESSON_TIME.test(next.time)?Date.parse(next.date+'T'+next.time+':00+09:00'):null;
+  }
   const extras=(schedule.extras||[]).filter(lesson=>validVideoLessonDate(lesson.date) && VIDEO_LESSON_TIME.test(lesson.time));
   const toTime=(date,time)=>Date.parse(date+'T'+time+':00+09:00');
   const extraTimes=extras.map(lesson=>toTime(lesson.date,lesson.time)).filter(time=>time>assignedAt);
@@ -3071,7 +3143,7 @@ function nextVideoLessonAt(cls,assignedAt){
     if(closed){
       day=addDaysISO(closed,1);
     }else{
-      if(at>assignedAt && isLessonDay(cls.dayGroup,day) && !extras.some(lesson=>lesson.date===day)) return at;
+      if(at>assignedAt && isClassLessonDay(cls,day) && !extras.some(lesson=>lesson.date===day)) return at;
       day=addDaysISO(day,1);
     }
   }
@@ -3087,6 +3159,7 @@ function videoHomeworkDeadline(v,key,now=Date.now()){
   return `${now>=at?'마감 지남 · ':'마감 '}${fmtDate(day)} ${time}`;
 }
 function renderVideoLessonSchedule(cls){
+  if(isSpecialClass(cls))return renderSpecialSchedule(cls);
   const schedule=cls.videoLessonSchedule||{};
   return `<details${currentSubState.videoScheduleSaved===cls.id?' open':''} style="margin-top:10px;">
     <summary>동영상 과제 수업 일정</summary>
@@ -3102,6 +3175,80 @@ function renderVideoLessonSchedule(cls){
       <span role="status">${currentSubState.videoScheduleSaved===cls.id?'일정을 저장했습니다.':''}</span>
     </form>
   </details>`;
+}
+function renderSpecialSchedule(cls){
+  const lessons=(cls.videoLessonSchedule?.extras||[]).slice().sort((a,b)=>a.date.localeCompare(b.date));
+  return `<div class="card" style="margin:12px 0 0;padding:12px;">
+    <h3 style="margin:0 0 6px">특강 수업일 · ${lessons.length}일 등록</h3>
+    <p style="font-size:12px;color:#8a8674">요일 고정 없음. 실제 수업일을 추가하고 쉬는 날은 제외해요. 시간은 선택이며 입력하면 동영상 과제 마감에 사용됩니다.</p>
+    <form onsubmit="saveSpecialSchedule(event,'${cls.id}')" style="max-width:600px">
+      <div class="row"><input type="date" name="newDate" value="${todayISO()}" aria-label="추가할 수업일"><input type="time" name="newTime" aria-label="수업 시간 (선택)"><button type="button" class="btn sm outline" onclick="appendSpecialDate(this.form)">날짜 추가</button></div>
+      <div class="row" style="margin-top:6px"><label>기간 시작 <input type="date" name="rangeStart"></label><label>끝 <input type="date" name="rangeEnd"></label><button type="button" class="btn sm outline" onclick="appendSpecialRange(this.form)">기간 전체 추가</button></div>
+      <label style="display:block;margin-top:8px">수업일 목록 (줄마다 날짜 또는 날짜 시간, 여러 날 한꺼번에 입력 가능)
+        <textarea name="dates" rows="5" style="width:100%" placeholder="2027-01-06
+2027-01-07 14:00">${escapeHtml(lessons.map(x=>x.date+(x.time?' '+x.time:'')).join('\n'))}</textarea>
+      </label>
+      <div class="row"><button type="submit" class="btn sm gold">수업일 저장</button><span style="font-size:12px">쉬는 날은 목록에서 삭제 후 저장</span></div>
+    </form>
+    <div class="row" style="margin-top:8px;gap:5px;flex-wrap:wrap">${lessons.map(x=>`<button type="button" class="btn sm ${currentSubState.classDate===x.date?'gold':'outline'}" onclick="setClassDate('${cls.id}','${x.date}')">${fmtDate(x.date)} ${escapeHtml(x.time||'')}</button>`).join('')}</div>
+  </div>`;
+}
+function appendSpecialDate(form){
+  const date=form.elements.newDate.value,time=form.elements.newTime.value;
+  if(!validVideoLessonDate(date))return;
+  const field=form.elements.dates,lines=field.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+  const text=date+(time?' '+time:'');
+  const previous=lines.findIndex(line=>line.split(/\s+/)[0]===date);
+  if(previous<0)lines.push(text);else lines[previous]=text;
+  field.value=lines.sort().join('\n');
+}
+function appendSpecialRange(form){
+  const start=form.elements.rangeStart.value,end=form.elements.rangeEnd.value,time=form.elements.newTime.value;
+  if(!validVideoLessonDate(start)||!validVideoLessonDate(end)||end<start||end>addDaysISO(start,365)){alert('366일 이내의 올바른 기간을 선택해주세요.');return;}
+  try{
+    const existing=parseSpecialSchedule(form.elements.dates.value);
+    const byDate=new Map(existing.map(x=>[x.date,x]));
+    for(let date=start;date<=end;date=addDaysISO(date,1))if(!byDate.has(date))byDate.set(date,{date,time});
+    if(byDate.size>366)throw Error('수업일은 한 반에 366일까지 등록할 수 있어요.');
+    form.elements.dates.value=[...byDate.values()].sort((a,b)=>a.date.localeCompare(b.date)).map(x=>x.date+(x.time?' '+x.time:'')).join('\n');
+  }catch(e){alert(e.message);}
+}
+function parseSpecialSchedule(text){
+  const extras=String(text).split(/\r?\n/).map(x=>x.trim()).filter(Boolean).map(line=>{
+    const [date,time='',...other]=line.split(/\s+/);
+    if(other.length||!validVideoLessonDate(date)||(time&&!VIDEO_LESSON_TIME.test(time)))throw Error('날짜 또는 시간 형식을 확인해주세요.');
+    return {date,time};
+  });
+  if(new Set(extras.map(x=>x.date)).size!==extras.length)throw Error('중복 날짜를 지워주세요.');
+  if(extras.length>366)throw Error('수업일은 한 반에 366일까지 등록할 수 있어요.');
+  return extras.sort((a,b)=>a.date.localeCompare(b.date));
+}
+async function saveSpecialSchedule(event,clsId){
+  event.preventDefault();
+  const cls=classById(clsId),form=event.currentTarget;
+  if(session?.mode!=='director'||!isSpecialClass(cls))return;
+  const button=form.querySelector('button[type=submit]');
+  if(button.disabled)return;
+  button.disabled=true;
+  try{
+    const extras=parseSpecialSchedule(form.elements.dates.value);
+    const ref=fsdb.collection('classes').doc(clsId);
+    const before=JSON.stringify(cls.videoLessonSchedule?.extras||[]);
+    const schedule={time:'',breaks:[],extras};
+    await fsdb.runTransaction(async transaction=>{
+      const doc=await transaction.get(ref);
+      if(!doc.exists||!isSpecialClass(doc.data()))throw Error('특강반이 변경되었습니다. 다시 열어주세요.');
+      if(JSON.stringify(doc.data().videoLessonSchedule?.extras||[])!==before)throw Error('다른 화면에서 일정이 변경됐어요. 새로고침 후 다시 저장해주세요.');
+      const removed=specialLessonDates(doc.data()).filter(date=>!extras.some(x=>x.date===date));
+      const records=await Promise.all(removed.map(date=>transaction.get(fsdb.collection('classRecords').doc(clsId+'_'+date))));
+      if(records.some(doc=>doc.exists&&Object.keys(doc.data()||{}).length))throw Error('이미 수업 기록이 있는 날짜는 삭제하지 않았습니다.');
+      transaction.update(ref,{videoLessonSchedule:schedule});
+    });
+    cls.videoLessonSchedule=schedule;
+    currentSubState._classDateLoaded={};
+    render();
+  }catch(e){alert(e.message||'저장에 실패했어요. 다시 시도해주세요.');}
+  finally{button.disabled=false;}
 }
 async function saveVideoLessonSchedule(event,clsId){
   event.preventDefault();
@@ -3155,7 +3302,9 @@ function renderClassDetail(cls){
     setTimeout(()=>ensureClassDateData(cls.id,date,true),0);
   }
   const videoHistory = ensureVideoHomeworkArchive(cls.id);
-  const dayGroupLabel = cls.dayGroup==='mon-wed' ? '월수반' : '화목반';
+  const special=isSpecialClass(cls);
+  const showDaily=!special||(isClassLessonDay(cls,date)&&date<=todayISO());
+  const dayGroupLabel = special?'특강 · 자유 일정':cls.dayGroup==='mon-wed' ? '월수반' : '화목반';
   const students = (cls.studentIds||[]).map(studentById).filter(Boolean);
   const bulkTrack=bulkTrackDraft(cls.id);
   const {presets,bundles}=selectedBulkTrackBundle(cls.id);
@@ -3164,7 +3313,7 @@ function renderClassDetail(cls){
   const unassigned = db.students.filter(s=>!(cls.studentIds||[]).includes(s.id) && s.status!=='withdrawn');
 
   currentSubState._attSeeded = currentSubState._attSeeded || {};
-  if(!currentSubState._attSeeded[key] && isLessonDay(cls.dayGroup, date)){
+  if(!currentSubState._attSeeded[key] && showDaily && isClassLessonDay(cls, date)){
     currentSubState._attSeeded[key] = true;
     seedDefaultAttendance(cls.id, date, students);
   }
@@ -3179,15 +3328,15 @@ function renderClassDetail(cls){
     <div class="row between">
       <div><h3 style="margin:0;">${cls.name} <span class="badge gray">${dayGroupLabel}</span></h3></div>
       <div class="row">
-        <button class="btn sm outline" onclick="toggleDayGroup('${cls.id}','${cls.dayGroup}')">요일그룹 ${cls.dayGroup==='mon-wed'?'화목반으로 변경':'월수반으로 변경'}</button>
+        ${special?'':`<button class="btn sm outline" onclick="toggleDayGroup('${cls.id}','${cls.dayGroup}')">요일그룹 ${cls.dayGroup==='mon-wed'?'화목반으로 변경':'월수반으로 변경'}</button>`}
         <button class="btn sm danger" onclick="deleteClass('${cls.id}')">반 삭제</button>
       </div>
     </div>
     <div class="row" style="margin-top:10px;">
       <label style="font-size:12px;color:#8a8674;">수업 날짜</label>
       <input type="date" value="${date}" onchange="setClassDate('${cls.id}',this.value)">
-      ${window.lessonPlanner?.bulkButton(cls,date)||''}
-      <button type="button" class="btn sm outline" onclick="checkClassVideoRecords('${cls.id}','${date}')">동영상 저장 확인</button>
+      ${showDaily?(window.lessonPlanner?.bulkButton(cls,date)||''):''}
+      ${showDaily?`<button type="button" class="btn sm outline" onclick="checkClassVideoRecords('${cls.id}','${date}')">동영상 저장 확인</button>`:''}
       <span style="flex:1;"></span>
       <select id="addStuSel"><option value="">학생 배정...</option>${unassigned.map(s=>`<option value="${s.id}">${s.name} (${s.grade})</option>`).join('')}</select>
       <button class="btn sm outline" onclick="assignStudent('${cls.id}')">배정</button>
@@ -3198,7 +3347,7 @@ function renderClassDetail(cls){
     ${videoHistory.error?`<div role="status" style="font-size:12px;color:var(--red);margin-top:8px;">이전 동영상 과제를 불러오지 못했어요. <button type="button" class="btn sm outline" onclick="delete currentSubState.videoHistoryLoads['${cls.id}']; render();">다시 불러오기</button></div>`:videoHistory.loading?'<div role="status" style="font-size:12px;margin-top:8px;">이전 미완료 동영상 과제를 확인 중이에요.</div>':''}
   </div>
 
-  <div class="card" id="bulkVideoAssignment">
+  ${showDaily?`<div class="card" id="bulkVideoAssignment">
     <h3 style="margin-top:0;">🎬 동영상 과제 배정 (학생 선택)</h3>
     <p style="font-size:12px;color:#8a8674;margin:0 0 8px;">받을 학생을 체크하세요(기본 전원). 전원·일부·1명 모두 가능해요. 기존에 배정된 영상과 인증 기록은 그대로 유지됩니다.</p>
     ${renderBulkVideoStudentPick(cls.id,date)}
@@ -3276,15 +3425,16 @@ function renderClassDetail(cls){
     }).join('') : `<div class="empty">이 반에 배정된 학생이 없어요.</div>`}
   </div>
 
+  `:`<div class="card"><h3 style="margin-top:0">특강 학생 · ${students.length}명</h3><p>${isClassLessonDay(cls,date)?'예정된 수업일입니다. 수업일 당일부터 기록할 수 있어요.':'선택한 날짜는 수업일이 아닙니다. 수업일 목록에서 날짜를 선택해주세요.'}</p>${students.map(stu=>`<div class="row between" style="padding:6px"><b>${escapeHtml(stu.name)}</b><button class="btn sm outline" onclick="unassignStudent('${cls.id}','${stu.id}')">반에서 해제</button></div>`).join('')}</div>`}
   <div class="card">
     <h3 style="margin-top:0;">요일별 숙제 계획표</h3>
     ${renderWeeklyPlan(cls, date)}
   </div>
 
-  <div class="card" style="overflow-x:auto;">
+  ${special?'':`<div class="card" style="overflow-x:auto;">
     <div class="row between"><h3 style="margin:0;">금요일 보강 체크</h3><button class="btn sm outline" onclick="openFridayBoard('${date}')">전용 페이지에서 기록</button></div>
     ${renderFridaySupp(cls, date)}
-  </div>
+  </div>`}
   `;
 }
 function buildDailyReportText(s, date, r, dayGroup, clsId){ return dailyReportParts(s, date, r, dayGroup, clsId).text; }
@@ -3293,7 +3443,7 @@ function dailyReportParts(s, date, r, dayGroup, clsId){
   const trafficEmoji = {green:'🟢',yellow:'🟡',red:'🔴'}[dailyTrafficForStudentDate(s.id, date)] || '⚪';
   const lessonLines = mrLessonLines(r, lessonLabelOf);
   // 숙제완성도는 수업기록의 수기 등급이 아니라 실제 submissions 인증 기록으로 계산.
-  const hwDates = homeworkDateRangeDates(dayGroup, date);
+  const hwDates = clsId&&classById(clsId)?classHomeworkDates(classById(clsId),date,s.id):homeworkDateRangeDates(dayGroup,date);
   const subOf = d => clsId ? subForClass(s.id,clsId,d) : db.submissions[s.id+'_'+d];
   const hwActiveDates=hwDates.filter(d=>homeworkClaimState(subOf(d),r.homeworkNoDecisions?.[d])!=='approved');
   const hwApproved = hwActiveDates.filter(d=>homeworkCountsAsCompleted(subOf(d),d));
@@ -3839,9 +3989,8 @@ function homeworkClaimState(sub,decision){
 }
 function homeworkClaimDecision(stuId,clsId,date){
   const cls=classById(clsId);if(!cls)return '';
-  for(let n=1;n<=7;n++){
-    const lesson=addDaysISO(date,n);
-    if(homeworkDateRangeDates(cls.dayGroup,lesson).includes(date))
+  for(const lesson of candidateHomeworkLessons(cls,date)){
+    if(classHomeworkDates(cls,lesson,baseStudentId(stuId)).includes(date))
       return db.classRecords[clsId+'_'+lesson]?.[baseStudentId(stuId)]?.homeworkNoDecisions?.[date]||'';
   }
   return '';
@@ -3897,7 +4046,7 @@ function homeworkQualityWithDefault(rec,evidence){
 async function reviewHomeworkNoClaim(clsId,lesson,stuId,date,decision){
   if(session?.mode!=='director'||!['approved','rejected'].includes(decision))return;
   const cls=classById(clsId);
-  if(!cls||!homeworkDateRangeDates(cls.dayGroup,lesson).includes(date)||!homeworkNoClaim(subForClass(stuId,clsId,date)))return;
+  if(!cls||!classHomeworkDates(cls,lesson,stuId).includes(date)||!homeworkNoClaim(subForClass(stuId,clsId,date)))return;
   const key=clsId+'_'+lesson,rec=db.classRecords[key]?.[stuId]||{};
   const next={...(rec.homeworkNoDecisions||{}),[date]:decision};
   await updateClassRec(clsId,lesson,stuId,'homeworkNoDecisions',next);
@@ -3907,7 +4056,7 @@ async function saveHomeworkQuality(clsId,date,stuId,button){
   const cls=classById(clsId);if(!cls)return;
   const wrap=button.closest('[data-homework-quality]'),raw=wrap.querySelector('[data-quality-adjust]').value;
   const rec=db.classRecords[clsId+'_'+date]?.[stuId]||{};
-  const evidence=homeworkScoreEvidence(homeworkDateRangeDates(cls.dayGroup,date),d=>subForClass(stuId,clsId,d),stuId,undefined,date,rec.homeworkNoDecisions||{});
+  const evidence=homeworkScoreEvidence(classHomeworkDates(cls,date,stuId),d=>subForClass(stuId,clsId,d),stuId,undefined,date,rec.homeworkNoDecisions||{});
   if(raw===''&&!evidence.noSubmission){alert('실제 숙제 확인 결과를 선택해 주세요.');return;}
   const value=calculateHomeworkQuality(evidence,raw===''?0:Number(raw));
   if(!value){alert('숙제 없음 신청 및 미확인 날짜를 먼저 확인해 주세요.');return;}
@@ -3931,9 +4080,9 @@ function renderClassRow(cls, s, date, rec, hwText, bookNames, focusRecommended=f
   const r = rec[s.id] || {attendance:'출석', dailyTestScore:'', stepId:'', videoAssignments:[], homeworkCompletionLevel:'', studyCompletionLevel:'', note:''};
   const key=cls.id+'_'+date;
   // 당일 과제를 먼저, 이전 과제를 뒤에 두고 각각 학습 순서로
-  const assigned = [...sortAssignedVideos(videoRecordsAt(key,s.id,rec[s.id]?.videoAssignments?rec[s.id]:undefined)),...sortAssignedVideos(previousVideoAssignments(s.id,date))];
+  const assigned = [...sortAssignedVideos(videoRecordsAt(key,s.id,rec[s.id]?.videoAssignments?rec[s.id]:undefined)),...sortAssignedVideos(previousVideoAssignments(s.id,date).filter(item=>{const source=classById(item.key.slice(0,-11));return source?.id===cls.id||(!isSpecialClass(cls)&&!isSpecialClass(source));}))];
   const doneCount = assigned.filter(({status})=>status.done).length;
-  const hwDateRange = homeworkDateRangeDates(cls.dayGroup, date);
+  const hwDateRange = classHomeworkDates(cls,date,s.id);
   const canVerify = !!session && session.mode==='director';
   const dayChecklist = hwDateRange.map(d=>{ const _hwBadge=(()=>{
     const daySub = subForClass(s.id,cls.id,d);
@@ -7327,15 +7476,14 @@ function hwVerifyUiSet(k,v,clearMs){
 // 명시적으로 수동 인증을 변경하면 해당 검사 기간의 확정 점수도 기존 실제 평가를 유지한 채 재계산한다.
 async function syncHomeworkQualityAfterVerification(clsId,stuId,date){
   const cls=classById(clsId);if(!cls)return;
-  for(let n=1;n<=7;n++){
-    const lesson=addDaysISO(date,n);
-    if(!homeworkDateRangeDates(cls.dayGroup,lesson).includes(date))continue;
+  for(const lesson of candidateHomeworkLessons(cls,date)){
+    if(!classHomeworkDates(cls,lesson,stuId).includes(date))continue;
     if(lesson<HOMEWORK_ZERO_BASE_START||lesson>todayISO())return;
     const key=clsId+'_'+lesson;
     let rec=db.classRecords[key]?.[stuId];
     if(!rec){try{const snap=await fsdb.collection('classRecords').doc(key).get({source:'server'});if(snap.exists){db.classRecords[key]=snap.data();rec=db.classRecords[key]?.[stuId];}}catch(e){console.warn('[숙제 점수 조회 실패]',e?.code||e);return;}}
     if(homeworkScoreValue(rec)===null)return;
-    const evidence=homeworkScoreEvidence(homeworkDateRangeDates(cls.dayGroup,lesson),d=>subForClass(stuId,clsId,d),stuId,undefined,lesson,rec.homeworkNoDecisions||{});
+    const evidence=homeworkScoreEvidence(classHomeworkDates(cls,lesson,stuId),d=>subForClass(stuId,clsId,d),stuId,undefined,lesson,rec.homeworkNoDecisions||{});
     const value=calculateHomeworkQuality({...evidence,defaultPreview:true},rec.homeworkQualityScore.adjustment);
     if(value&&value.base!==rec.homeworkQualityScore.base){
       const prior=rec.homeworkQualityScore;
@@ -7916,7 +8064,7 @@ function homeworkGlanceRowsForStudent(stuId, limitDays){
   const addLesson = (date, clsId)=>{
     if(!date || !clsId || date>today) return;
     const cls = classById(clsId);
-    if(!cls || !isLessonDay(cls.dayGroup,date)) return;
+    if(!cls || !isClassLessonDay(cls,date)) return;
     const k=clsId+'|'+date;
     if(seenLesson.has(k)) return;
     seenLesson.add(k);
@@ -7928,14 +8076,15 @@ function homeworkGlanceRowsForStudent(stuId, limitDays){
   // 원장님이 그 반의 최근 수업 페이지를 아직 안 열어봤어도, 반 스케줄만으로 "가장 최근 수업일"을
   // 항상 계산해서 추가한다 — 학생마다 범위가 들쭉날쭉해 보이지 않도록 일관되게 맞추기 위함.
   if(cls){
-    const recent = mostRecentLessonDateOnOrBefore(cls.dayGroup, today);
+    const recent = isSpecialClass(cls)?specialLessonDates(cls).filter(d=>d<=today).pop():mostRecentLessonDateOnOrBefore(cls.dayGroup,today);
     if(recent) addLesson(recent, cls.id);
   }
+  classesForStudent(stuId).filter(isSpecialClass).forEach(c=>{const recent=specialLessonDates(c).filter(d=>d<=today).pop();if(recent)addLesson(recent,c.id);});
   lessons.sort((a,b)=>a.date.localeCompare(b.date));
 
   const byDate=new Map(), perClass=new Map(); // perClass: 날짜 → 그날 숙제가 있는 반별 상태(복수 반 학생용 표시)
   for(const l of lessons){
-    for(const d of homeworkDateRangeDates(l.dayGroup,l.date)){
+    for(const d of classHomeworkDates(classById(l.clsId),l.date,stuId)){
       const sub = subForClass(stuId,l.clsId,d);
       const st = homeworkEffectiveState(sub, d, stuId);
       if(!perClass.has(d)) perClass.set(d,new Map());
@@ -7971,10 +8120,10 @@ function currentMissedStreakForStudent(stuId){
 function homeworkUpcomingRowsForStudent(stuId, skipDates){
   const today=todayISO(), byDate=new Map(), allByDate=new Map();
   classesForStudent(stuId).forEach(c=>{
-    let next=null;
-    for(let i=1;i<=7 && !next;i++){ const d=addDaysISO(today,i); if(isLessonDay(c.dayGroup,d)) next=d; }
+    let next=isSpecialClass(c)?specialLessonDates(c).find(d=>d>today):null;
+    if(!isSpecialClass(c))for(let i=1;i<=7 && !next;i++){ const d=addDaysISO(today,i); if(isClassLessonDay(c,d)) next=d; }
     if(!next) return;
-    homeworkDateRangeDates(c.dayGroup,next).filter(d=>d<=today && !skipDates.has(d)).forEach(d=>{
+    classHomeworkDates(c,next,stuId).filter(d=>d<=today && !skipDates.has(d)).forEach(d=>{
       const st=homeworkEffectiveState(subForClass(stuId,c.id,d),d,stuId);
       if(!allByDate.has(d)) allByDate.set(d,new Map());
       allByDate.get(d).set(c.id,{clsId:c.id,state:st,content:homeworkContentForDate(stuId,c.id,d)});
@@ -8873,7 +9022,7 @@ function queueFeedbackDailyLoad(stuId,date){
 
 function homeworkPlanTextForStudentDate(stuId, cls, date){
   if(!cls) return '-';
-  const days=homeworkDateRangeDates(cls.dayGroup,date);
+  const days=classHomeworkDates(cls,date,stuId);
   const rows=days.map(d=>{
     const day=DAY_KEYS[new Date(d+'T00:00:00').getDay()];
     const value=db.weeklyPlans[cls.id+'_'+weekStartISO(d)]?.[stuId]?.[day];
@@ -8927,8 +9076,8 @@ function dailyTrafficForStudentDate(stuId, date){
   // 해당 수업일 기준 확인 대상 숙제 중 미인증이 있으면 '주의(노랑)' 요소로 반영한다.
   const cls = classForStudent(stuId) || classById(s.classId);
   const dayGroup = cls && cls.dayGroup;
-  const hwDates = dayGroup ? homeworkDateRangeDates(dayGroup, date) : [];
-  const hwNotApprovedCount = hwDates.filter(d=>!homeworkCountsAsCompleted(db.submissions[stuId+'_'+d],d)).length;
+  const hwDates = cls ? classHomeworkDates(cls,date,stuId) : [];
+  const hwNotApprovedCount = hwDates.filter(d=>!homeworkCountsAsCompleted(isSpecialClass(cls)?subForClass(stuId,cls.id,d):db.submissions[stuId+'_'+d],d)).length;
   const homeworkTraffic = hwNotApprovedCount > 0 ? 'yellow' : 'green';
 
   // 3. 일일테스트 + 숙제 중 더 강한 상태를 최종 신호등으로 사용.
@@ -9821,7 +9970,7 @@ function monthlyAttendanceRate(stuId, yearMonth){
     if(!date.startsWith(yearMonth)) return;
     const clsId = key.slice(0, key.length-11);
     const cls = classById(clsId);
-    if(!cls || !isLessonDay(cls.dayGroup, date)) return;
+    if(!cls || !isClassLessonDay(cls, date)) return;
     rows.push(rec.attendance || '출석');
   });
   if(!rows.length) return null;
@@ -9836,9 +9985,9 @@ function monthlyHomeworkRate(stuId, yearMonth){
   lessons.forEach(l=>{
     const cls = classById(l.clsId);
     if(!cls) return;
-    const range = homeworkDateRangeDates(cls.dayGroup, l.date);
+    const range = classHomeworkDates(cls,l.date,stuId);
     totalExpected += range.length;
-    totalSubmitted += range.filter(d=>homeworkCountsAsCompleted(db.submissions[stuId+'_'+d],d)).length;
+    totalSubmitted += range.filter(d=>homeworkCountsAsCompleted(isSpecialClass(cls)?subForClass(stuId,cls.id,d):db.submissions[stuId+'_'+d],d)).length;
   });
   if(!totalExpected) return null;
   return Math.round(totalSubmitted/totalExpected*100);
@@ -10389,7 +10538,7 @@ function gridSubmitCount(stuId){
   let n=0;
   classesForStudent(stuId).forEach(c=>{
     const plan=(db.weeklyPlans[c.id+'_'+wk]||{})[stuId]||{};
-    ['mon','tue','wed','thu','fri','sat','sun'].forEach((k,i)=>{ if(gridCanSubmitDate(addDaysISO(wk,i)) && !isLegacyHomeworkDate(addDaysISO(wk,i))) n++; });
+    ['mon','tue','wed','thu','fri','sat','sun'].forEach((k,i)=>{ if(gridCanSubmitDate(addDaysISO(wk,i)) && !isLegacyHomeworkDate(addDaysISO(wk,i)) && (!isSpecialClass(c)||isClassLessonDay(c,addDaysISO(wk,i))||plan[k]||subForClass(stuId,c.id,addDaysISO(wk,i)))) n++; });
   });
   return n;
 }
@@ -10406,7 +10555,7 @@ function renderWeekPlanGrids(stuId,title,withSubmit){
     const cells=['mon','tue','wed','thu','fri','sat','sun'].map((k,i)=>{
       const date=addDaysISO(wk,i);
       let btn='';
-      if(withSubmit && c && gridCanSubmitDate(date) && !isLegacyHomeworkDate(date)){
+      if(withSubmit && c && gridCanSubmitDate(date) && !isLegacyHomeworkDate(date) && (!isSpecialClass(c)||isClassLessonDay(c,date)||plan[k]||subForClass(stuId,c.id,date))){
         const sub=subForClass(stuId,c.id,date);
         const claim=homeworkClaimState(sub,homeworkClaimDecision(stuId,c.id,date));
         const st=sub?submissionReviewState(sub,date,stuId):'none';
@@ -10426,14 +10575,14 @@ function renderWeekPlanGrids(stuId,title,withSubmit){
       ${isCur?'':`<button class="btn sm outline" onclick="moveGridWeek(1)">다음 주 ▶</button><button class="btn sm gold" onclick="currentSubState.gridWeek=null;moveGridWeek(0)">이번 주로</button>`}
     </div>` : '';
     return `<div class="card">
-    <h3 style="margin-top:0;">${withSubmit&&!isCur?title.replace('이번 주','지난'):title}${many?` · <span style="color:var(--navy2);">${escapeHtml(c.name)}</span>`:''}</h3>
+    <h3 style="margin-top:0;">${withSubmit&&!isCur?title.replace('이번 주','지난'):title}${(many||isSpecialClass(c))?` · <span style="color:var(--navy2);">${escapeHtml(c.name)}</span>`:''}</h3>
     ${nav}
     ${loadingPlan?`<div style="font-size:12px;color:#9c9880;margin-bottom:6px;">숙제 계획을 불러오는 중…</div>`:''}
     <div class="weekgrid" style="grid-template-columns:70px repeat(7,1fr);">
       <div></div>${['mon','tue','wed','thu','fri','sat','sun'].map(k=>`<div class="hd">${DAY_LABEL[k]}</div>`).join('')}
       <div></div>${cells}
     </div>
-    ${withSubmit && c? `<div style="font-size:11.5px;color:#8a8674;margin-top:8px;">숙제 내용이 적혀 있지 않아도 해당 날짜의 📸 올리기 버튼으로 숙제를 제출할 수 있어요. 이번 주 숙제는 미리 해서 올려도 돼요.<span class="hwlegend" style="display:none;margin-top:3px;">📸 올리기 · ⏳ 검토중 · ✅ 완료 · 🔁 다시 올리기</span></div>`:''}
+    ${withSubmit && c? `<div style="font-size:11.5px;color:#8a8674;margin-top:8px;">${isSpecialClass(c)?'특강 수업일 또는 숙제표에 지정된 날짜에 제출할 수 있어요.':'숙제 내용이 적혀 있지 않아도 해당 날짜의 📸 올리기 버튼으로 숙제를 제출할 수 있어요. 이번 주 숙제는 미리 해서 올려도 돼요.'}<span class="hwlegend" style="display:none;margin-top:3px;">📸 올리기 · ⏳ 검토중 · ✅ 완료 · 🔁 다시 올리기</span></div>`:''}
   </div>${panel}`;}).join('');
 }
 function openGridSubmission(clsId,date){
@@ -13897,13 +14046,16 @@ async function mrFetchMonthData(ym){
   const r=mrMonthRange(ym), fp=firebase.firestore.FieldPath.documentId();
   const classes=db.classes||[], weeks=mrWeekStartsOfMonth(ym);
   const recs={}, plans=[];
+  let qualityStart=mrAddDays(r.start,-7);
+  classes.filter(isSpecialClass).forEach(c=>{const dates=specialLessonDates(c),i=dates.findIndex(d=>d>=r.start&&d<r.endEx);if(i>0&&dates[i-1]<qualityStart)qualityStart=dates[i-1];});
   await Promise.all(classes.map(async c=>{
     const snap=await fsdb.collection('classRecords').where(fp,'>=',c.id+'_'+r.start).where(fp,'<',c.id+'_'+r.endEx).get();
     recs[c.id]=snap.docs.map(d=>({date:d.id.slice(-10),data:d.data()}));
-    await Promise.all(weeks.map(async w=>{ const doc=await fsdb.collection('weeklyPlans').doc(c.id+'_'+w).get(); if(doc.exists) plans.push({clsId:c.id,weekStart:w,plan:doc.data()}); }));
+    const planWeeks=new Set(weeks);
+    if(isSpecialClass(c))specialLessonDates(c).filter(d=>d>=r.start&&d<r.endEx).forEach(d=>classHomeworkDates(c,d).forEach(x=>planWeeks.add(weekStartISO(x))));
+    await Promise.all([...planWeeks].map(async w=>{ const doc=await fsdb.collection('weeklyPlans').doc(c.id+'_'+w).get(); if(doc.exists) plans.push({clsId:c.id,weekStart:w,plan:doc.data()}); }));
   }));
   // Include the preceding lesson's homework dates at month boundaries, from the server (not a partial cache).
-  const qualityStart=mrAddDays(r.start,-7);
   const ss=await fsdb.collection('submissions').where('date','>=',qualityStart).where('date','<',r.endEx).get({source:'server'});
   const subs=ss.docs.map(d=>({key:d.id,date:d.data().date||d.id.slice(-10),...d.data()}));
   return {recs,plans,subs,qualityStart,qualityEnd:r.endEx};
@@ -13911,7 +14063,7 @@ async function mrFetchMonthData(ym){
 function mrInputForStudent(s,ym,raw){
   const classIds=new Set(classesForStudent(s.id).map(c=>c.id));
   const records=[];
-  Object.keys(raw.recs).forEach(cid=>raw.recs[cid].forEach(x=>{ if(x.data&&x.data[s.id]){ classIds.add(cid); records.push({clsId:cid,date:x.date,rec:x.data[s.id]}); } }));
+  Object.keys(raw.recs).forEach(cid=>raw.recs[cid].forEach(x=>{ if(x.data&&x.data[s.id]&&(!isSpecialClass(classById(cid))||(x.date<=todayISO()&&isClassLessonDay(classById(cid),x.date)))){ classIds.add(cid); records.push({clsId:cid,date:x.date,rec:x.data[s.id]}); } }));
   const classes=[...classIds].map(classById).filter(Boolean).map(c=>({id:c.id,name:c.name}));
   const ownSubs=raw.subs.filter(x=>{
     const sid=x.studentId||'';
@@ -13920,11 +14072,11 @@ function mrInputForStudent(s,ym,raw){
   // The report uses the same provisional zero as the class card without altering saved class records.
   if(raw.qualityStart&&raw.qualityEnd)for(const row of records){
     const cls=classById(row.clsId);if(!cls)continue;
-    const dates=homeworkDateRangeDates(cls.dayGroup,row.date);
     const lookup=d=>{
-      const matches=ownSubs.filter(x=>x.date===d&&(x.classId===row.clsId||(!x.classId&&(x.key===s.id+'_'+d||x.key===hwSlotId(s.id,row.clsId)+'_'+d))));
+      const matches=ownSubs.filter(x=>x.date===d&&(x.classId===row.clsId||(!isSpecialClass(cls)&&!x.classId&&(x.key===s.id+'_'+d||x.key===hwSlotId(s.id,row.clsId)+'_'+d))));
       return matches.find(homeworkSubmittedByStudent)||matches[0];
     };
+    const dates=classHomeworkDates(cls,row.date,s.id,raw.plans,lookup);
     row.rec=homeworkQualityWithDefault(row.rec,homeworkScoreEvidence(dates,lookup,s.id,d=>d>=raw.qualityStart&&d<raw.qualityEnd,row.date,row.rec.homeworkNoDecisions||{}));
   }
   // Extra lookback records are only used for the quality default, never counted as this month's submissions.
