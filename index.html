@@ -1512,7 +1512,8 @@ async function downloadLightboxImage(e){
       blob=await res.blob();
     }
     const url=URL.createObjectURL(blob);
-    const a=document.createElem.download=fileName; a.rel='noopener';
+    const a=document.createElement('a');
+    a.href=url; a.download=fileName; a.rel='noopener';
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(()=>URL.revokeObjectURL(url),5000);
   }catch(err){
@@ -2141,7 +2142,7 @@ async function fsSet(col, id, data, merge=true){
       const tooLarge=firestorePayloadSizeKB(data)>950 || /resource.exhausted|maximum size|too large|exceeds.*size/i.test(code+' '+msg);
       const detail=tooLarge
         ? '제출 데이터 용량이 너무 큽니다. 사진은 삭제하지 말고 선생님께 알려주세요.'
-        : /permission.denied|unaunticated/i.test(code)
+        : /permission.denied|unauthenticated/i.test(code)
           ? '저장 권한 또는 로그인 인증을 확인해야 합니다. 사진은 삭제하지 말고 선생님께 알려주세요.'
           : /unavailable|deadline.exceeded|network/i.test(code+' '+msg)
             ? '서버 연결이 원활하지 않습니다. 사진을 유지한 채 잠시 후 다시 시도해주세요.'
@@ -2669,7 +2670,7 @@ function dashClassHw(lessonDate){
   weeks.forEach(wk=>{ if(ensureDashWeekPlans(wk)) loading=true; });
   if(ensureDashHwHidden(hiddenKey)) loading=true;
   const hiddenIds=new Set(dashHwHidden[hiddenKey]||[]);
-  colocks=[]; let notDoneCount=0, planned=0;
+  const blocks=[]; let notDoneCount=0, planned=0;
   classes.forEach(c=>{
     const range=classHomeworkDates(c,lessonDate);
     const rows=[], hidden=[]; let plannedInClass=0;
@@ -3042,7 +3043,7 @@ async function createRequestedSpecialClasses(button){
   }catch(e){console.error('[특강반 생성]',e);alert('특강반 생성에 실패했어요. 기존 반은 변경하지 않았습니다. 다시 확인해주세요.');}
   finally{button.disabled=false;}
 }
-async functimptNewClass(){
+async function promptNewClass(){
   const name = prompt('반 이름을 입력해주세요 (예: 월수 A반)');
   if(!name) return;
   const dayGroup = confirm('월수반이면 확인, 화목반이면 취소를 눌러주세요.') ? 'mon-wed' : 'tue-thu';
@@ -3503,7 +3504,7 @@ ${r.practiceBook? `· 문제 적용: ${r.practiceBook}${r.practiceRange? ' '+r.p
 ${r.note? `· 특이사항: ${r.note}` : ''}${warnTxt}${bookDoneTxt}`;
   return {text,traffic:trafficEmoji,attendance:r.attendance||'',kmm:todayKmm?{score:Number(todayKmm.score)}:null,score:hasScore?Number(r.dailyTestScore):null,
     laneConflicts,step:laneList(dayLanes.filter(l=>lessonStepText(l)).map(l=>`${l.name} · ${lessonStepText(l)}`)),detail:laneList(lessonLines.filter(l=>l.detail).map(l=>bothLanes?`${l.name}: ${l.detail}`:l.detail)),practice:practiceTxt,textbooks:textbookLines?textbookLines.split('\n'):[],
-    homework:hwCompletionText,quality:hwQualiteos:[videos.replace('· 동영상 숙제: ',''),earlierVideoChecks?`이전 숙제 직접 확인 ${earlierVideoChecks}건`:''].filter(Boolean).join(' · '),
+    homework:hwCompletionText,quality:hwQualityTxt,videos:[videos.replace('· 동영상 숙제: ',''),earlierVideoChecks?`이전 숙제 직접 확인 ${earlierVideoChecks}건`:''].filter(Boolean).join(' · '),
     note:r.note||'',warnings:datedWarnings.length?`${datedWarnings.length}회${todayWarnings.length?' · 당일 사유 '+todayWarnings.join(' / '):''}`:'',booksDone:doneToday.map(t=>t.book).join(', ')};
 }
 function allStepOptions(){
@@ -3938,7 +3939,7 @@ function toggleAddExtraPractice(clsId,date,stuId){
   currentSubState._addingExtraPractice[rowKey] = !currentSubState._addingExtraPractice[rowKey];
   if(currentSubState._addingExtraPractice[rowKey]){
     currentSubState._extraPracticeDraft = currentSubState._extraPracticeDraft || {};
-    currentSubState._extraPracticeDraft[roy] = {book:'', range:'', custom:false};
+    currentSubState._extraPracticeDraft[rowKey] = {book:'', range:'', custom:false};
   }
   render();
 }
@@ -4310,7 +4311,7 @@ async function assignVideosForStudent(key,stuId,vids,assignedAt,review=false){
   const mirrors=snap.docs.map(doc=>doc.data());
   const mirroredKeys=new Set(mirrors.map(record=>record.classKey));
   const prior=mirrors.filter(record=>record.classKey!==key).flatMap(record=>record.rec?.videoAssignments||[]);
-  prior.push(...storedVideoAssigns(stuId).filter(item=>item.key!==key && !mirroredKeys.has(item.key)).map(item=>item.v));
+  prior.push(...storedVideoAssignments(stuId).filter(item=>item.key!==key && !mirroredKeys.has(item.key)).map(item=>item.v));
   const request=sortVideos(vids).map(video=>({video,assignmentId:uid('videoAssignment')}));
   return saveVideoAssignments(key,stuId,items=>{
     let added=0;
@@ -4892,7 +4893,7 @@ function renderWeekendStudyAdmin(){
                 const sub=weekendSubmission(s.id,wk,x.id);
                 const photoCount = sub ? (sub.photos ? sub.photos.length : (sub.photo?1:0)) : 0;
                 const key = weekendSubmissionKey(s.id,wk,x.id);
-                if(photoCount>0) return `<td><span class="badge green" style="cursor:pointer;" onclick="openLightboxSet('weekend','${key}','photos',0)">○ 인증${photoCount>1?` (${photoCount}장)`:''}</span></td>`
+                if(photoCount>0) return `<td><span class="badge green" style="cursor:pointer;" onclick="openLightboxSet('weekend','${key}','photos',0)">○ 인증${photoCount>1?` (${photoCount}장)`:''}</span></td>`;
                 if(sub && sub.manual) return `<td><span class="badge yellow" style="cursor:pointer;" onclick="toggleWeekendManualApprove('${s.id}','${wk}','${x.id}')" title="눌러서 수동인정 취소">○ 수동인정</span></td>`;
                 return `<td><span class="badge gray" style="cursor:pointer;" onclick="toggleWeekendManualApprove('${s.id}','${wk}','${x.id}')" title="눌러서 사진 없이 바로 인정 처리">×</span></td>`;
               }).join('')}
@@ -5387,7 +5388,7 @@ function renderStadAdmin(){
     <h3 style="margin-top:0;">② ${targetMonth.replace('-','년 ')}월 참여 신청</h3>
     <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px;"><span class="badge yellow">승인 대기 ${targetPending.length}명</span><span class="badge green">참여 확정 ${nextApproved.length}명</span></div>
     ${targetPending.length?targetPending.map(pendingRow).join(''):'<div class="empty" style="padding:10px 0;">대기 중인 신청이 없어요.</div>'}
-    ${nextApproved.length? `<div style="margin-top:10px;font-size:12px;font-weight:700;">다음 달 참여 확정</divpproved.map(x=>`<div class="row between" style="padding:6px 0;font-size:12px;"><div><b>${escapeHtml(x.s.name)}</b> <span class="muted">${x.paymentConfirmed?'· 입금확인됨':''}</span></div><button class="btn sm outline" onclick="cancelStadApproval('${x.studentId}','${targetMonth}')">참여 취소</button></div>`).join('')}`:''}
+    ${nextApproved.length? `<div style="margin-top:10px;font-size:12px;font-weight:700;">다음 달 참여 확정</div>${nextApproved.map(x=>`<div class="row between" style="padding:6px 0;font-size:12px;"><div><b>${escapeHtml(x.s.name)}</b> <span class="muted">${x.paymentConfirmed?'· 입금확인됨':''}</span></div><button class="btn sm outline" onclick="cancelStadApproval('${x.studentId}','${targetMonth}')">참여 취소</button></div>`).join('')}`:''}
     ${otherPending.length?`<details style="margin-top:12px;"><summary>다른 달 신청 대기 ${otherPending.length}명 (기존 기록)</summary>${otherPending.map(pendingRow).join('')}</details>`:''}
   </div>
 
@@ -5802,7 +5803,7 @@ async function syncExistingSolutionPhotosToProblemRepo(){
   const s=solutionLibraryProblemRepoSummary();
   if(!s.eligible||currentSubState._solProblemRepoSync?.active) return;
   const rows=(db.solutionPhotos||[]).filter(p=>p?.courseId&&p?.book&&p?.page&&p?.problemNo&&!p.problemId&&!p.problemDraftId);
-  if(!confirm(`출처가 완성된 기존 자료 $ngth}개를 문제저장소에 연결할까요?\n\n같은 교재·페이지·문제번호는 하나의 후보로 묶이며, 원본 자료는 그대로 유지됩니다. 출처 정보가 부족한 자료는 건너뜁니다.`)) return;
+  if(!confirm(`출처가 완성된 기존 자료 ${rows.length}개를 문제저장소에 연결할까요?\n\n같은 교재·페이지·문제번호는 하나의 후보로 묶이며, 원본 자료는 그대로 유지됩니다. 출처 정보가 부족한 자료는 건너뜁니다.`)) return;
   const run=currentSubState._solProblemRepoSync={active:true,total:rows.length,done:0,linked:0,failed:0,message:'연결을 시작했어요.'};
   render();
   for(const row of rows){
@@ -6304,7 +6305,7 @@ async function loadHomeworkDatesForRow(date){
     const fp=firebase.firestore.FieldPath.documentId();
     for(let i=0;i<ids.length;i+=10){
       const snap=await fsdb.collection('submissions').where(fp,'in',ids.slice(i,i+10)).get({source:'server'});
-      snap.docs.forEach(d=>{found[d.id]=d.d;});
+      snap.docs.forEach(d=>{found[d.id]=d.data();});
     }
     if(gen!==homeworkLoadGen) return;
     Object.assign(db.submissions,found);
@@ -6817,7 +6818,7 @@ async function removeVideoPhoto(key,stuId,idx,pi){
       const photos=current.photos.filter((_,i)=>i!==index);
       return {...current,photos,...(!photos.length&&session?.mode==='student'?{done:false}:{})};
     });
-    try{ await deleteStorremoved); }catch(e){ console.warn('[영상 사진 삭제]',e); }
+    try{ await deleteStoredPhoto(removed); }catch(e){ console.warn('[영상 사진 삭제]',e); }
   }catch(e){ console.warn('[영상 사진 삭제]',e); alert('사진을 지우지 못했어요. 다시 시도해주세요.'); }
   render();
 }
@@ -7225,7 +7226,8 @@ function renderHomeworkReview(){
       ${(r.practicePhotos||[]).length>1 ? `<button class="btn sm outline" style="margin-top:6px;" onclick="downloadAllPhotos(db.submissions['${r.key}'].practicePhotos, '${s?s.name:'student'}_${r.date}_풀이연습장', this)">📥 풀이연습장 사진 모두 받기</button>` : ''}
       <div style="margin-top:6px;font-size:12px;color:#8a8674;">타이머 사진</div>
       <div class="thumbs">${(r.timerPhotos||[]).map((p,i)=>`<img src="${photoSrc(p,true)}" onclick="openLightboxSet('sub','${r.key}','timerPhotos',${i})">`).join('') || '-'}</div>
-      ${(r.timerPhotos||[]).length>1 ? `<button class="btn sm outline" style="margin-top:6px;" onclick="downloadAllPhotos(db.submissions['${r.key}'].timerPhotos, '${s?s.name:'student'}_${r.date}_타이머', this)">📥 타이머 사진 모두 받기</but  ${(r.errorTypes||[]).length? `<div style="margin-top:8px;font-size:12px;color:#8a8674;">오답유형: ${r.errorTypes.map(e=>`${e.type} ${e.percent}%`).join(', ')}</div>` : ''}
+      ${(r.timerPhotos||[]).length>1 ? `<button class="btn sm outline" style="margin-top:6px;" onclick="downloadAllPhotos(db.submissions['${r.key}'].timerPhotos, '${s?s.name:'student'}_${r.date}_타이머', this)">📥 타이머 사진 모두 받기</button>` : ''}
+      ${(r.errorTypes||[]).length? `<div style="margin-top:8px;font-size:12px;color:#8a8674;">오답유형: ${r.errorTypes.map(e=>`${e.type} ${e.percent}%`).join(', ')}</div>` : ''}
       ${submissionIsRejected(r,r.date) ? `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:#fff3f1;color:#a83b32;font-size:12px;"><b>${submissionIsFinalRejected(r)?'최종 불합격':'수정 필요 사유'}</b>: ${r.reviewReason||'사유 미입력'}</div>` : ''}
       ${renderTeacherCommentBox(r.studentId, r.date, r.teacherComment)}
     </div>`;
@@ -7726,7 +7728,8 @@ function renderSubmissionForm(stuId,date,sub){
     <label class="btn sm outline" style="cursor:${homeworkUploadState.active?'wait':'pointer'};opacity:${homeworkUploadState.active?'.55':'1'};">📷 카메라로 촬영<input type="file" accept="image/*" capture="environment" ${homeworkUploadState.active?'disabled':''} onchange="uploadSubPhoto(this,'timerPhotos')" style="display:none;"></label>
     <label class="btn sm outline" style="cursor:${homeworkUploadState.active?'wait':'pointer'};opacity:${homeworkUploadState.active?'.55':'1'};">🖼️ 갤러리에서 선택<input type="file" accept="image/*" multiple ${homeworkUploadState.active?'disabled':''} onchange="uploadSubPhoto(this,'timerPhotos')" style="display:none;"></label>
   </div>
-  <div class="thumbs">${draft.timerPhotos.map((p,i)=>`<div class="thumb-wrap"><img src="${photoSrc(p,true)}" onclick="openLightboxSet('draft','timerPhotos','',${i})"><button class="thumb-x" onclick="removeDraftPhoto('timerPhotos',${i})">✕</button></div>`).join('')}</ id="homeworkPracticeUpload" style="font-size:12px;color:#8a8674;margin:10px 0 4px;">풀이연습장 사진 <span style="color:var(--red);font-weight:700;">(프린트·연산·서술노트 과제 외 필수)</span></div>
+  <div class="thumbs">${draft.timerPhotos.map((p,i)=>`<div class="thumb-wrap"><img src="${photoSrc(p,true)}" onclick="openLightboxSet('draft','timerPhotos','',${i})"><button class="thumb-x" onclick="removeDraftPhoto('timerPhotos',${i})">✕</button></div>`).join('')}</div>
+  <div id="homeworkPracticeUpload" style="font-size:12px;color:#8a8674;margin:10px 0 4px;">풀이연습장 사진 <span style="color:var(--red);font-weight:700;">(프린트·연산·서술노트 과제 외 필수)</span></div>
   <div style="font-size:11px;color:#8a8674;margin-bottom:5px;">서술노트는 작성한 노트를 위 숙제 사진 칸에 첨부하면 별도 풀이연습장 사진은 필요 없어요.</div>
   <div class="row">
     <label class="btn sm outline" style="cursor:${homeworkUploadState.active?'wait':'pointer'};opacity:${homeworkUploadState.active?'.55':'1'};">📷 카메라로 촬영<input type="file" accept="image/*" capture="environment" ${homeworkUploadState.active?'disabled':''} onchange="uploadSubPhoto(this,'practicePhotos')" style="display:none;"></label>
@@ -8248,7 +8251,7 @@ function textbookSourceKey(courseId,book,page,problemNo){
 function courseIdForStep(stepId){
   if(!stepId) return '';
   for(const c of db.courses||[]){
-    if((c.steps||[]).some(st=>st.id===stepId)) ret;
+    if((c.steps||[]).some(st=>st.id===stepId)) return c.id;
   }
   return '';
 }
@@ -8648,7 +8651,7 @@ async function splitQuestionForDirector(qId){
       if(q.answerText||(q.answerPhotos||[]).length)throw new Error('기존 답변이 있는 질문은 자동 분리하지 않습니다. 답변이 어느 문항의 것인지 먼저 확인해야 합니다.');
       const ids=numbers.map(n=>qId+'_item_'+n),refs=ids.map(id=>fsdb.collection('questions').doc(id));
       const prior=await Promise.all(refs.map(r=>tx.get(r)));
-      if(prior.some(x=>x.exists))throw new Error('같은 분리 문항이 이미 있습니다. 새로해주세요.');
+      if(prior.some(x=>x.exists))throw new Error('같은 분리 문항이 이미 있습니다. 새로고침 후 확인해주세요.');
       numbers.forEach((n,i)=>{
         const child={studentId:q.studentId,date:q.date,text:q.text||'',photos:q.photos||[],
           sourceType:q.sourceType||'TEXTBOOK',sourceCourseId:q.sourceCourseId||'',sourceBook:q.sourceBook||'',
@@ -9240,7 +9243,8 @@ function normalizeSchoolExamDate(e){
   // Firestore Timestamp 호환
   if(raw && typeof raw==='object'){
     if(typeof raw.toDate==='function'){
-      const d =   if(d && !isNaN(d.getTime())){
+      const d = raw.toDate();
+      if(d && !isNaN(d.getTime())){
         return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
       }
     }
@@ -9745,7 +9749,7 @@ function deleteSchoolExam(id){
 function renderExamScoreEntry(exam){
   const students = db.students.filter(s=>s.status!=='withdrawn' && s.school===exam.school && extractGradeNumber(s.grade)===exam.grade);
   if(!students.length){
-    return `<div class="empty" style="padding:10px;font-size:12px;">"${exam.school}" ${exam.grade}학년으로 등록된 학생이 없어요. 학생 상세 페이지에서 "재학 먼저 입력해주세요.</div>`;
+    return `<div class="empty" style="padding:10px;font-size:12px;">"${exam.school}" ${exam.grade}학년으로 등록된 학생이 없어요. 학생 상세 페이지에서 "재학 학교"를 먼저 입력해주세요.</div>`;
   }
   return `<div style="margin-top:8px;padding:8px 10px;background:#f6f4ec;border:1px solid var(--line);border-radius:8px;font-size:11px;color:#6f6958;">
     점수를 입력하면 해당 학생의 개인 페이지 <b>내신 성적 누적</b>에 자동으로 연결됩니다.
@@ -10296,7 +10300,7 @@ function renderBackup(){
     <div id="backupVerifyStatus" role="status" style="font-size:12.5px;overflow-wrap:anywhere;"></div>
     <div id="backupTextArea" hidden style="margin-top:12px;">
       <p id="backupTextNote" style="font-size:12px;" hidden>큰 파일은 앞부분만 표시해요. 전체 내용은 파일로 저장하거나 복사할 수 있어요.</p>
-      <textarea id="backupTextContent" readonly rows="8" style="width:100%;font-size:10px;fotarea>
+      <textarea id="backupTextContent" readonly rows="8" style="width:100%;font-size:10px;font-family:monospace;"></textarea>
       <button class="btn sm gold" id="backupCopyBtn" style="margin-top:8px;" onclick="copyBackupText()">전체 복사하기</button>
     </div>
   </div>
@@ -10848,7 +10852,7 @@ function problemAiQuality(d){
 }
 function problemDraftStatus(d){
   if(d.status==='saved'||d.status==='superseded'||d.status==='error'||d.status==='analyzing'||d.status==='queued') return d.status;
-  if(d.workshopClassificationRequired&&!(d.grade&&d.semester&&d.majorUnit&&d.middleUnit&&d.curriculumId&&d.primaryUnitId&&d.primaryTypeId&&d.problemTypeName&&d.diffmed)) return 'review';
+  if(d.workshopClassificationRequired&&!(d.grade&&d.semester&&d.majorUnit&&d.middleUnit&&d.curriculumId&&d.primaryUnitId&&d.primaryTypeId&&d.problemTypeName&&d.difficultyConfirmed)) return 'review';
   if(d.analysis?.needsVision && d.analysis?.status==='vision-pending') return 'review';
   const aq=problemAiQuality(d);
   if(aq.analyzed && !aq.valid) return 'review';
@@ -12946,7 +12950,7 @@ async function loadProblemPage(reset=true){
   }finally{ problemStore.loading=false; render(); }
 }
 function ensureProblemRepositoryLoaded(){ if(!problemStore.loaded&&!problemStore.loading) setTimeout(()=>loadProblemPage(true),0); }
-function sProblemFilter(key,value){
+function setProblemFilter(key,value){
   problemStore.filter[key]=value;
   const nextToken=problemPrimarySearchToken(problemStore.filter);
   if(nextToken!==problemStore.queryToken){
@@ -13193,7 +13197,7 @@ function printExamPaper(teacher=false){
   // 문제 그림은 원장 로그인으로만 열리므로 먼저 받아 둔 뒤 인쇄 화면을 만든다.
   win.document.write('<p style="font-family:sans-serif;padding:20px">문제 그림을 불러오는 중…</p>');
   const photos=new Map();let lost=0;
-  const ready=Promise.all([...new Set(items.map(x=>x.problemSnapshot?.imageUrl).filter(Booleanmap(async url=>{try{photos.set(url,await MnmPrivatePhotos.load(url));}catch(e){lost++;}}))
+  const ready=Promise.all([...new Set(items.map(x=>x.problemSnapshot?.imageUrl).filter(Boolean))].map(async url=>{try{photos.set(url,await MnmPrivatePhotos.load(url));}catch(e){lost++;}}))
     .then(()=>{if(lost)alert(`문제 그림 ${lost}개를 불러오지 못했어요. 인쇄하기 전에 확인하고 다시 열어 주세요.`);});
   if(!teacher){ready.then(()=>renderDoc({},photos));return;}
   ready.then(()=>Promise.all(items.map(async x=>{try{const d=await fsdb.collection('problemKeys').doc(x.problemId).get();return [x.problemId,d.exists?d.data():{}];}catch(e){return [x.problemId,{}];}}))).then(rows=>renderDoc(Object.fromEntries(rows),photos));
@@ -13468,7 +13472,7 @@ async function problemWithGradingKey(problem){
   try{
     const doc=await fsdb.collection('problemKeys').doc(problem.problemId).get();
     if(doc.exists){ const k=doc.data()||{};
-      // 검증되지 않은 추출 정답은 자동채점에 쓰지 않는다'확인중'으로 남겨 원장이 직접 채점(필드가 없는 기존 문항은 그대로 채점)
+      // 검증되지 않은 추출 정답은 자동채점에 쓰지 않는다 → '확인중'으로 남겨 원장이 직접 채점(필드가 없는 기존 문항은 그대로 채점)
       if(k.autoGradeAllowed===false) return problem;
       return {...problem, answer:k.answer, acceptedAnswers:k.acceptedAnswers, ...(k.answerSpec?{answerSpec:k.answerSpec}:{})}; }
   }catch(e){ console.error('정답키 조회 실패',problem.problemId,e); }
@@ -13909,7 +13913,7 @@ function mrBuildMonthlyReport(input) {
     version: MR_VERSION, month: input.month, studentId: input.student.id,
     attendance: att, progress: progress, homework: { totals: hwTotals, hasPlan: hwHasPlan, perClass: perClassHw, submittedDays: Object.keys(submittedDays).length },
     completeness: { '상': comp['상'], '중': comp['중'], '하': comp['하'], unrated: comp.unrated },
-    scores: { dailyTests: tests, average: avg, kmm: kmm }, notes: notes, nextDirectionir,
+    scores: { dailyTests: tests, average: avg, kmm: kmm }, notes: notes, nextDirection: dir,
     perClass: multi ? perClass : []
   };
   // 점수가 있는 달에만 넣어, 등급만 쓰던 기존 리포트는 '변화 없음'으로 그대로 남는다.
